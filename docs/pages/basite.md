@@ -87,6 +87,34 @@ The verbs work by address or by name: `Present[@Order.Count]`, `IsPresent('Count
 `[TChoice('Group')]` puts properties into a choice group; `Chosen('Group')` returns the present member's object, `ChosenProperty`
 the property itself.
 
+## Copies and comparison
+
+Every Basite object can be copied and compared by its content, with no code of your own:
+
+```pascal
+var copy := order.Clone<TOrder>; // a new object, yours to free
+try
+  copy.Count := 5;
+  Writeln(copy.SameAs(order)); // FALSE
+finally
+  copy.Free;
+end;
+```
+
+- **`Clone` and `Clone<T>`** give a new object of the same class with the same content. A list item of a derived class
+  stays its class; a lazy object not created yet stays so.
+- **`Assign`** makes an existing object a copy of another: it clears it, then copies. Between an ancestor and a descendant,
+  the properties both have are copied; an unrelated class raises `EConvertError`.
+- What is copied: values with their presence, objects, lists of objects and of values. An Xmlite element also takes its
+  XML: the name, attributes, text, `xs:any` and the elements kept as read, in their order.
+- **`SameAs`** compares content as it would be written: the same class, the same properties present, equal values, lists
+  item by item (an Xmlite element adds its XML). Two NaN values are equal, and so are 0 and -0.
+- **`ContentHash`** agrees with `SameAs`, and `ContentComparer<T>` puts both into a dictionary keyed by content:
+  `TDictionary<TOrder, integer>.Create(TOrder.ContentComparer<TOrder>)`.
+
+`Equals` and `GetHashCode` are not overridden, so lists still find an object by its address. Compare by content only where
+you ask for it.
+
 ## MetaBank: the metadata
 
 The first time a class is used, Basite reads its RTTI once into a `TMetaBasite` and keeps it in `TMetaBank`:

@@ -9,168 +9,119 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Highlights
 
+- Calcite, new: Excel workbooks (.xlsx) in plain Delphi - no Excel, no COM, no generator. Open, edit and save with nothing
+  lost: a part not changed is saved as the same bytes
+- Calcite speaks Excel's object model: `Sheet['B5'].Value`, `Formula`, `NumberFormat`, `Font`, `Interior`, `Borders`,
+  merged cells, widths and heights
+- Calcite inserts and deletes rows, columns and sheets as Excel does: formulas, names, tables, charts and pivot tables follow
+- Calcite refuses what Excel would not open and says why in `Issues`: no "We found a problem with some content"
+- Calcite is fast: half a million cells read in under a second
+- A TDataSet to a sheet in one call: `ExportDataSet(Query, Sheet)`
 - Reading and writing XML about twice as fast: the FHIR sample's Bundle of 1,003 resources read 274 -> 163 ms and
   written 282 -> 120 ms, a UBL invoice read 0.37 -> 0.15 ms
+- The XML readers say why a read failed, with the line and column, instead of raising
 
 ### ProRock (library)
 
 #### Added
-- `ProRock.Calcite`, Excel workbooks (.xlsx), first steps: a workbook opened and saved with nothing lost - a part not changed
-  is saved as the same bytes, a changed one from its generated objects (`Workbook.Xlsx.Workbook`, `.Styles`,
-  `.SharedStrings`, `Worksheets[1].Xlsx.Worksheet`). `Open` and `Save` return False with the reason in `Error` (no such file, a
-  file open in Excel, not a workbook), they do not raise. `Open` knows the format by the content, `SaveAs` refuses a name Excel would not
-  open: a workbook with macros as .xlsx, a template as .xlsm, another format's .ods or .csv
-- Calcite's cells: `Sheet['B5']`, `Sheet['A1:C10']`, `Sheet.Cells[5, 'B']` (Excel's order, from 1; a range's `LastRow` and
-  `LastColumn`) read and write `Value` (a Variant) or
-  `AsString`, `AsFloat`, `AsInteger`, `AsDateTime`, `AsBoolean`, as Excel keeps them - text as a shared string found or
-  added, a date as a number in a date format (when the cell had none: Excel's built-in short date, `nfShortDate`, which each
-  reader sees in their own form, 31.12.2026 or 12/31/2026; `Workbook.DateFormat := 'dd.mm.yyyy'` and `DateTimeFormat` fix
-  one for every reader, `ExportDataSet` takes them too), Excel recalculating formulas on open;
-  text stays text (`'=A1'`, `'00123'`). `ClearContents` keeps a formatted cell
-- Calcite's formulas, as Excel's own properties: `Formula` reads `=SUM(A1:A3)` (a shared formula's cells too, moved from its
-  first one) and writes one, the `=` optional; one formula written to several cells moves its relative references to each, as
-  Excel fills, a reference off the sheet becoming `#REF!`; `HasFormula`, `HasArray`, `CurrentArray` and `FormulaArray` for array
-  formulas, changed only as a whole as in Excel. A formula Excel would not open (a bracket left open, `ROUND(1)`: Excel's own
-  functions take their numbers of arguments, `ROW(1)`: some take only references) is refused and listed in `Issues`; a
-  function Excel does not have (`SUMME`: names are English) is written with a warning. Excel's prefixes (`_xlfn.XLOOKUP`, a
-  `LET`'s `_xlpm.x`) are added on write and dropped on read, as Excel's `Formula` shows it. A formula written has no value
-  until Excel calculates it, which it does when the file opens
-- Calcite's new workbooks: `TWorkbook.Create` gives one as Excel's own new workbook - `Sheet1`, ready to write and `SaveAs`
-  (`Open` replaces it; a failed `Open` leaves it). `Worksheets.Add` adds a sheet at the end, named or Excel's next `SheetN`; a
-  name Excel would not open (more than 31 characters, `[ ] : * ? / \`, `'` at either end, taken in any case) is listed in
-  `Issues` and the sheet gets the next `SheetN`. A sheet made this way can be renamed until formulas are written
-- Calcite's formatting, as Excel's own properties: `NumberFormat` (`'0.00'`, `'#,##0.00'`, `'dd.mm.yyyy'`; Excel's built-in
-  ones found by their names, others added once and found again, a whole column or row formatted as Excel does it; a format
-  Excel would not open, like `[Foo]0` or digits and dates in one section, is refused and listed in `Issues`; one typed in
-  another language's notation, `TT.MM.JJJJ`, `aaaa-mm-dd`, `#.##0,00`, gets a warning: the codes are English, as in Delphi's
-  `FormatFloat`, and each reader sees them in their own), `Font.Bold`,
-  `ColumnWidth` in Excel's characters, `Columns.AutoFit` (Excel's widths for Latin letters, digits and signs in Calibri and Aptos
-  Narrow, other fonts as Calibri, other scripts estimated; numbers and dates a digit wider, never `####`),
-  and `Sheet.FreezePanes := 'A2'`, written as Excel writes it
-- Calcite's cell formatting, as Excel's own properties: `Font` (`Name`, `Size`, `Color`, `Bold`, `Italic`, `Underline` with
-  Excel's five kinds, `Strikethrough`, and `Style` for the four at once with Delphi's `fsBold`...), `Interior.Color` (a solid
-  fill; `clNone` removes it), `Borders[beLeft]` and the other edges, the inside ones too (`LineStyle`, `Weight`, `Color`, paired
-  as Excel pairs them; an edge shared with the neighbouring cell, as Excel keeps it), `Borders` for all of them, `BorderAround`,
-  `HorizontalAlignment`, `VerticalAlignment`, `WrapText`. Colors are `TColor`, Excel's own order; theme colors with their
-  tints and the old palette read as Excel shows them. Each format is found in the workbook's styles or added once
-- Calcite's whole columns and rows, as Excel's: `Sheet.Columns[2]`, `Columns['B:D']`, `Sheet.Rows[200]`, `Rows['5:7']`, a
-  range's own (`Range['C1:E5'].Columns[2]` is D1:D5), `EntireRow`, `EntireColumn` - formatted before they hold anything;
-  their `Address` is Excel's, `B:D` and `5:7`
-- Calcite's layout, as Excel's own properties: `RowHeight` in points (0 hides), `Rows.AutoFit` (Excel fits the rows when it
-  opens the file; hidden rows shown again, as `Columns.AutoFit` shows hidden columns, as Excel does), `Hidden` for whole
-  rows and columns (a height or width comes back when shown again), a sheet's `Visible`
-  (`svHidden`, `svVeryHidden`; the last visible sheet stays, hiding the active one makes the next active). Merged cells:
-  `Merge` (across too), `UnMerge`, `MergeCells`, `MergeArea` - the first value kept in the top-left cell, every cell given its
-  format, merged areas met joined into one (Excel opens no file with overlapping ones); a value written to a covered cell is
-  not written (a warning), `ClearContents` clears a merged area it touches whole; merging over an array formula, a table or
-  a pivot table is refused
-- Calcite's `Insert` and `Delete` of whole rows and columns, as Excel's (`Sheet.Rows['5:7'].Insert`,
-  `Range['B5'].EntireColumn.Delete`): cells, heights, widths, merged areas, conditional formats, data validation, hyperlinks,
-  the autofilter and frozen panes move; formulas on every sheet (tables' calculated columns and totals, Excel 2010's
-  conditional formats and validation on the other sheets too), defined names, print areas and titles change as Excel
-  changes them (a deleted reference becomes `#REF!`); new rows and columns take the format of the row above or the column
-  left. Tables, pivot tables and their sources, drawings, charts' series (on every sheet and chart sheet) and notes move as
-  Excel moves them (a table from a query keeps its fields as Excel keeps them). A dynamic array moves with its formula's cell and spills from there as before (gone with that cell;
-  folded into it when a delete leaves its formula naming `#REF!`, as Excel shows it);
-  automatic row heights left for Excel to fit again when columns move cells, as Excel fits them. Refused with nothing
-  changed (`EInvalidOpException`, an Error in `Issues` too), as Excel refuses: part of a legacy array formula, cells pushed off the sheet, a
-  table's header row, part of a pivot table; refused for now: Excel 2010's conditional formats, validation and sparklines,
-  a table from an XML map, embedded objects, controls, threaded comments, Excel 2016's chart kinds, a part of a kind Calcite does not know (cells
-  mapped to XML, named sheet views, real-time data and a shared workbook's revisions among them). An extension Calcite does
-  not know on the sheet is kept as it was or dropped (`Workbook.UnknownExtensions`), a warning in `Issues` either way. Cells
-  shifted within rows or columns come later
-- Calcite's `Sheet.Delete`, as Excel's `Worksheet.Delete`: what names the sheet on the other sheets - formulas, defined
-  names, charts, conditional formats and validation (Excel 2010's too), tables' formulas - becomes `#REF!` as Excel writes it
-  (a 3-D range's end on it moves to the next worksheet, a name of it another sheet uses stays as the workbook's, a dynamic
-  array naming it gives `#REF!` alone); its names, print areas, tables, pivot tables, drawings, notes and the pivot caches
-  only it used go with it; the next visible sheet becomes active. The sheet object is freed. Refused with nothing changed
-  (`EInvalidOpException`, an Error in `Issues` too), as Excel refuses: the last visible sheet, a very hidden one;
-  refused for now: a sheet with slicers or timelines
-- `ProRock.Calcite.Data`: `ExportDataSet(DataSet, Sheet)` writes a TDataSet's visible fields to a sheet - a bold header from
-  `DisplayLabel`, each value as its type (null left empty), number formats from the fields (`DisplayFormat`, currency,
-  decimals, dates), the columns fitted and the header frozen
-- `ToXml` and `ToXmlFile` take write options for that call, whatever `TBasite.Pretty` says: `[]` compact, `[woPretty]`
-  indented, `woBooleanDigits` writes `xs:boolean` as `1` and `0`, as Office does
+- `ProRock.Calcite`, Excel workbooks (.xlsx): `TWorkbook.Create` starts one as Excel's own new workbook, `Open` reads one,
+  `Save` and `SaveAs` write it with nothing lost. They return False with the reason in `Error`, like a file open in Excel,
+  instead of raising; `SaveAs` refuses a name Excel would not open, as a workbook with macros saved as .xlsx
+- Calcite's cells and ranges, addressed as in Excel: `Sheet['B5']`, `Sheet['A1:C10']`, `Sheet.Cells[5, 'B']` with the row
+  first, whole `Columns['B:D']` and `Rows['5:7']`, `EntireRow`, `EntireColumn`
+- Calcite's values: `Value` and `AsString`, `AsFloat`, `AsInteger`, `AsDateTime`, `AsBoolean`, kept as Excel keeps them - a
+  date is a `TDateTime` in a date format, text stays text even as `'=A1'`; `Workbook.DateFormat` sets one date format for
+  every reader
+- Calcite's formulas: `Formula` reads and writes `=SUM(A1:A3)`, written to several cells it moves its references as Excel
+  fills; array formulas through `HasArray`, `CurrentArray` and `FormulaArray`. A formula Excel would not open is refused
+- Calcite's formats, as Excel's own properties: `NumberFormat`, `Font`, `Interior.Color`, `Borders`, `BorderAround`,
+  `HorizontalAlignment`, `VerticalAlignment`, `WrapText`; colors are `TColor`. Each format is found in the workbook's styles
+  or added once
+- Calcite's layout: `ColumnWidth`, `RowHeight`, `Columns.AutoFit` with Excel's own widths, `Rows.AutoFit`, `Hidden`,
+  `FreezePanes`, a sheet's `Visible`; merged cells through `Merge`, `UnMerge` and `MergeArea`
+- Calcite's `Insert` and `Delete` of whole rows and columns, as Excel's: cells, formats, merged areas, formulas on every
+  sheet, names, tables, pivot tables, charts, drawings and notes move as Excel moves them, a deleted reference becomes
+  `#REF!`. What Excel refuses, or Calcite cannot move yet, raises `EInvalidOpException` with nothing changed. Shifting cells
+  within a row or column comes later
+- Calcite's sheets: `Worksheets.Add` adds one, named or as Excel's next `SheetN`; `Sheet.Delete` deletes one as Excel does,
+  what names it on other sheets becoming `#REF!`
+- Calcite's `Issues` and `OnIssue`: a write Excel would refuse, like a part of an array formula, leaves the cell as it was
+  and is listed with its reason, the rest is saved
+- Calcite's `Workbook.Properties`: the title, author, dates and the rest of Excel's File > Info as plain values
+- What Calcite does not cover yet stays one step away, in the workbook's generated objects: `Workbook.Xlsx.Styles`,
+  `Sheet.Xlsx.Worksheet` and the other parts
+- `ProRock.Calcite.Data`: `ExportDataSet(DataSet, Sheet)` writes a TDataSet's visible fields to a sheet - a bold header,
+  each value as its type, number formats from the fields, the columns fitted and the header frozen
+- Sample `ProRock.Calcite.Basics`: a tab for each Calcite feature, a button for each task, each handler the code to copy
+- `ProRock.Office.Ooxml`: `TPackageOoxml` opens and saves any Office file (.xlsx, .docx, .pptx) with nothing lost, a part
+  read on first use into its generated classes; `Properties` gives File > Info's core properties as plain values
+- The XML readers say what went wrong: `FromXml`, `FromXmlFile` and the others take a `TIssues` and list why a read
+  returned False with its line and column, values that do not fit their type and content not in the schema. These overloads
+  return False instead of raising; `OnIssue` hears each issue
+- Objects copied and compared by their content: `Assign`, `Clone` and `Clone<T>` copy values, presence, objects and
+  lists, an Xmlite element its XML too; between an ancestor and a descendant, the properties both have. `SameAs` compares
+  content as written, `ContentHash` agrees with it, `ContentComparer<T>` keys a dictionary by content
+- `ToXml` and `ToXmlFile` take write options for one call: `[woPretty]` indents, `woBooleanDigits` writes booleans as `1`
+  and `0`, as Office does
 - `TXmliteClass = class of TXmlite`: an object of a class known only at run time, without ProRock.Basite
-- The readers tell what went wrong: `FromXml`, `FromXmlInPlace`, `FromXmlFile` and `FromXmlBytes` take a `TIssues` (a record,
-  nothing to free) and list why a read returned False with its line and column, values kept that do not fit their type and
-  content not in the schema; these overloads answer instead of raising (a missing file is False too), `OnIssue` hears each
-- Calcite's `Issues` and `OnIssue`: a write Excel would refuse (a part of an array formula, a table's header, NaN) leaves the
-  cell as it was and is listed, the rest is saved
-- Sample `ProRock.Calcite.Basics`: Excel workbooks with Calcite - a tab for each feature, a button for each thing, each
-  handler the code to copy ([the Calcite page](https://prorock.rocks/calcite/) shows them word for word)
-- `ProRock.Office.Ooxml`, Office files (.xlsx, .docx, .pptx - any OPC package): `TPackageOoxml` opens and saves one with
-  nothing lost - a part is read on first use into its generated classes (`Part<T>`, `EditPart<T>`), a part not changed is saved
-  as the same bytes; `Relationships`, `HasPart`, `ContentType`, `AddPart`, `RemovePart`, `Signed`; `Version` changes when a part's objects read before may be gone. `Properties`: the core properties Office
-  shows in File > Info as plain values (dates in UTC, an empty value removes the element); a save that changes something sets
-  `Modified`, as Office does
-- Calcite's `Workbook.Properties`: the workbook's title, author, dates and the rest of File > Info, as plain values
-  (`Workbook.Xlsx.CoreProperties` for the rest of the part)
 
 #### Changed
-- `RegisterNamespace` raises when a namespace is registered again (two units for one namespace in a program): the second unit's
-  classes were left unknown to the reader without a word
-- The SpreadsheetML, DrawingML, package relationships and document properties (core, app, Dublin Core) units moved from the
-  samples to `Source`: if your project lists the samples' copies, remove them from it
-- The samples ship no third-party schemas or WSDLs any more, only the units generated from them: each sample's README
-  says where to get the files and the command that generates its units again
-- The samples' projects are named without `ProRock.` and `Sample`: `Calcite.Basics`, `Soapite.Calculator` and so on; their
-  folders keep their names
-- The sample `ProRock.Xmlite.Spreadsheet` is gone: `ProRock.Calcite.Basics` shows Excel workbooks now; the SpreadsheetML
-  units it read them into are in `Source`
-- The DocumentProperties sample is built on `ProRock.Office.Ooxml`: its `OfficeDocument.pas` is gone; app.xml is still read
-  into its generated classes
-- `XmlContent` is read-only (`Count`, `Items[]`, `for in`): `Add<T>`, `AddText` and `Remove` change it, as before. Its items
-  are `TXmliteContentItem` of kinds `xckText`, `xckElement`, `xckKept`; `TXmliteNode`, `TXmliteNodeKind` and `xnk...` stay
-  as deprecated names until 2.0
-- Reading XML is about a third faster: an element that declares no namespaces shares its parent's `Xmlns` (the namespaces in
-  scope, for prefixed values) instead of a copy of its own. `Xmlns` is read-only: `Xmlns['x']`, `TryGetValue`, `ContainsKey`,
-  `Count` and `for in` as before; it is no dictionary to change any more. `SameAs` leaves out the declarations
-  around an element, as its written XML does: the same font under two producers' roots is the same. A start tag cut short
-  inside a document reports where it ends (`the text ends inside <item>`)
+- For the faster reading and writing, two classes changed: `Xmlns` is read-only, read as before through `Xmlns['x']`,
+  `TryGetValue` and `for in`; `TWriterXmlite` is no longer a `TStreamWriter`, its `Write`, `WriteLine`, `Flush` and `Text`
+  stay
+- `XmlContent` is read-only: `Add<T>`, `AddText` and `Remove` change it, as before. Its items are `TXmliteContentItem` of
+  kinds `xckText`, `xckElement` and `xckKept`; `TXmliteNode` and its kinds stay as deprecated names until 2.0
+- `RegisterNamespace` raises when two units in a program register one namespace; before, the second unit's classes were
+  silently unknown to the reader
+- `TXmliteComponentType` and `TTagType` are scoped enums: write `TXmliteComponentType.xctElement`
 - `TReaderXmlite` moved from `ProRock.Xmlite.Utility` to `ProRock.Xmlite`
-- Writing XML is more than twice as fast: UTF-8 goes straight into a buffer. `TWriterXmlite` is no longer a `TStreamWriter`:
-  `Write`, `WriteLine`, `Flush` and `Text` stay
-- `IsPresent`, `SetPresent` and `Clear` by a property's name in the code (`IsPresent('UnitPrice')`) find it as fast as by its
-  data name; writing cells in Calcite is about a third faster
-- Creating objects, and with it reading, is about 15% faster: no enumerator object for each loop over a class's properties,
-  no bookkeeping for nested objects in a class whose objects are all created on first use
+- The SpreadsheetML, DrawingML, package relationships and document properties units moved from the samples to `Source`: if
+  your project lists the samples' copies, remove them
+- The samples ship no third-party schemas or WSDLs, only the units generated from them; each README says where to get the
+  files and how to generate the units again
+- The samples' projects are named without `ProRock.` and `Sample`, as `Calcite.Basics`; their folders keep their names
+- The sample `ProRock.Xmlite.Spreadsheet` is gone: `ProRock.Calcite.Basics` shows Excel workbooks now. The DocumentProperties
+  sample is built on `ProRock.Office.Ooxml`
 
 #### Fixed
-- Compiling ProRock.Xmlite gives no hints any more (H2443, an inline function not expanded)
-- `xs:double` and `xs:float` are read and written exactly on every platform: on Win64 a 17-digit value (Excel writes many) could
-  read as the next Double, and some were written as text that reads back as another; a Single always gets the nearest value
-- Namespaces in one unit that refer to each other's global elements or attributes (VML and Office): a member naming one of
-  the namespace registered second took its owner's namespace, so it was written with the wrong prefix (Office's `o:lock` in a
-  VML shape as `v:lock`). Such members are now bound when their namespace registers; units generated before need no change
-- `[TName]` on a class of no namespace names its element too (a document's own root, as `<xml>` of Excel's VML); it was
-  written by its class name
-- An ordered element (`[TOrdered]`, `[TMixed]`): a child deleted through its list (`Clear`, `Delete`, `Extract`) now leaves
-  the order as `Remove` does. Before, it could crash on write or in `InnerText` (mostly on Win64), and a child added next
-  could be written in its place; `Clear` tells the element once, so a long list clears as fast as before
-- A tag with a prefix and no name (`<a:>`) fails the read as not well-formed; it was read as an element without a name
+- `xs:double` and `xs:float` are read and written exactly on every platform: on Win64 a 17-digit value, as Excel writes
+  many, could read as the next Double, and some were written as text that read back as another
+- An ordered element, `[TOrdered]` or `[TMixed]`, could crash on write after a child was deleted through its list with
+  `Clear`, `Delete` or `Extract`, mostly on Win64, and a child added next could be written in its place
+- Units whose namespaces refer to each other's global elements, as VML and Office: such a member was written with the
+  wrong prefix, Office's `o:lock` as `v:lock`. Units generated before need no change
+- `[TName]` on a class with no namespace names its element too, as Excel's VML root `<xml>`; it was written by its class
+  name
+- A Boolean with a default of True, `[TDefault(True)]`: an empty element read as neither True nor False, and True set in
+  code was written out though it is the default
+- A tag with a prefix and no name, `<a:>`, fails the read as not well-formed; it was read as an element without a name
+- Compiling ProRock.Xmlite gives no H2443 hints
 
 ### ProRocket (generator)
 
+#### When you regenerate
+Units generated by ProRocket 1.7 and earlier work with ProRock 1.8 as they are and need no regeneration.
+
 #### Added
-- `--skip-namespace <uri>` (CLI): an imported namespace is not followed and not reported missing - its elements are left out
-  (kept as read in a document), its types are strings. For a schema importing a large one it does not need: VML for Excel
-  without WordprocessingML, which the unit's header names
+- Transitional VML generates and compiles, its namespaces in their own units: `Ooxml.Vml` with Office's, `Ooxml.VmlExcel`,
+  `Ooxml.VmlWord`, `Ooxml.VmlPowerpoint`
+- `--skip-namespace <uri>` (CLI): an imported namespace is not followed - its elements are left out, kept as read in a
+  document, its types are strings. For a schema importing a large one it does not need, as VML for Excel without
+  WordprocessingML
 
 #### Changed
-- Transitional VML's namespaces get their own unit names: `Ooxml.Vml` (with Office's, they import each other), `Ooxml.VmlExcel`,
-  `Ooxml.VmlWord`, `Ooxml.VmlPowerpoint`. Namespaces that import each other, none of them given, share the unit of the one a
-  given schema imports: from `vml-main.xsd`, WordprocessingML is `Ooxml.Wml`, the same unit as from `wml.xsd` alone
-- A generated unit opens folded where there is nothing to read: the forward declarations and the method bodies (getters, SOAP
-  calls) are regions, the classes and their properties stay open. Units generated before need no regeneration
+- A generated unit opens folded where there is nothing to read: the forward declarations and the method bodies are regions,
+  the classes and their properties stay open
+- Namespaces that import each other, none of them given, share the unit of the one a given schema imports: from
+  `vml-main.xsd`, WordprocessingML is `Ooxml.Wml`, as from `wml.xsd` alone
 
 #### Fixed
-- Namespaces sharing one unit no longer declare a Delphi name twice: VML's and Office's `ST_FillType`, WordprocessingML's and
-  its drawing's `CT_TxbxContent` - such a unit did not compile. The second keeps its whole name, `TSTFillTypeST`
-- A group or attribute group of another namespace is read with its own schema's prefixes: its types fell back to `string`
-  (OOXML Math's runs, VML's `v:ext` in Office's shapes)
-- A namespace used only inside nested groups, choices or sequences counts as imported: OOXML Math and WordprocessingML, which
-  import each other that way, come out in one unit and compile
+- Namespaces sharing one unit declared a Delphi name twice, as VML's and Office's `ST_FillType`, and the unit did not
+  compile; the second now keeps its whole name, `TSTFillTypeST`
+- A group or attribute group of another namespace is read with its own schema's prefixes: its types fell back to `string`,
+  as in OOXML Math's runs
+- A namespace used only inside nested groups, choices or sequences counts as imported: OOXML Math and WordprocessingML,
+  which import each other that way, come out in one unit and compile
 
 ## [1.7.0] - 2026-11-11
 
