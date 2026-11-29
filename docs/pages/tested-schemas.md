@@ -7,7 +7,8 @@ hide:
 # Tested schemas
 
 The real schemas ProRock is tested on. For each of them the units are generated, compared with the expected
-result and compiled with every change, except where the table says otherwise. The documents are from the last full check, in 1.7.
+result and compiled with every change, except where the table says otherwise. The documents are read and written back in a
+full check before each release.
 
 !!! tip "Your schema is not in the list?"
     Coverage grows through real schemas. Try it: if something does not work, please
@@ -17,20 +18,20 @@ result and compiled with every change, except where the table says otherwise. Th
 
 | Schema | Field | Where to see it | Generated lines | Compiles in | Real documents read and written back |
 |---|---|---|---:|---:|---:|
-| HL7 FHIR R4, all 146 resource types + XHTML for the narratives | healthcare | [sample](samples.md#fhir-resources) | 49,063 | 13 s | 17 |
+| HL7 FHIR R4, all 146 resource types + XHTML for the narratives | healthcare | [sample](samples.md#fhir-resources) | 49,063 | 12 s | 19 |
 | HL7 CDA R2 with the SDTC extensions, from `CDA_SDTC.xsd` alone | healthcare | tested only | 9,619 | 2 s | 3 |
-| UBL 2.4 (Peppol, XRechnung) | e-invoicing | [sample](samples.md#electronic-invoices) | 42,618 | 15 s | 62 |
-| UN/CEFACT CII D16B (ZUGFeRD, Factur-X, XRechnung) | e-invoicing | [sample](samples.md#electronic-invoices) | 9,082 | 2 s | 957 |
-| ISO 20022 pain.001.001.09, camt.053.001.08 | banking | checked for 1.7, not in every run | 7,139 | 2 s | 5 |
-| BMEcat 2005.2 | product catalogs | checked for 1.7, not in every run | 6,704 | 4 s |  |
-| GAEB DA XML 3.3, bill of quantities (X83) | construction | checked for 1.7, not in every run | 4,400 | 2 s |  |
-| GPX 1.1 | GPS tracks | checked for 1.7, not in every run | 506 | 1 s |  |
-| ECMA-376 SpreadsheetML and DrawingML | Office | built into ProRock, [sample](samples.md#excel-workbook) | 29,463 | 5 s | 45 parts |
-| OPC core and extended properties, Dublin Core | Office | built into ProRock, [sample](samples.md#office-document-properties) | 1,718 | 1 s |  |
+| UBL 2.4 (Peppol, XRechnung) | e-invoicing | [sample](samples.md#electronic-invoices) | 42,618 | 15 s | 614 |
+| UN/CEFACT CII D16B (ZUGFeRD, Factur-X, XRechnung) | e-invoicing | [sample](samples.md#electronic-invoices) | 9,082 | 2 s | 405 |
+| ISO 20022 pain.001.001.09, camt.053.001.08 | banking | tested only | 7,149 | 2 s | 4 |
+| BMEcat 2005.2 | product catalogs | tested only | 6,709 | 4 s |  |
+| GAEB DA XML 3.3, bill of quantities (X83) | construction | tested only | 4,406 | 2 s |  |
+| GPX 1.1 | GPS tracks | tested only | 511 | 1 s |  |
+| ECMA-376 SpreadsheetML and DrawingML | Office | built into ProRock, [sample](samples.md#excel-workbook) | 29,463 | 5 s | 32 parts |
+| OPC core and extended properties, Dublin Core | Office | built into ProRock, [sample](samples.md#office-document-properties) | 1,718 | 1 s | 12 parts |
 | EU VIES VAT service (WSDL) | SOAP | [sample](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Soapite.CheckVatService) | 277 | 1 s |  |
 | WS-Security 1.0 | SOAP headers | [sample](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Soapite.WsSecurity) | 312 | 1 s |  |
 | ebMS 3.0 / AS4 headers | SOAP headers | tested only | 467 | 1 s |  |
-| SAML 2.0 assertions, protocol, metadata + XML Encryption, XML Signature | single sign-on | checked for 1.7, not in every run | 3,162 | 2 s |  |
+| SAML 2.0 assertions, protocol, metadata + XML Encryption, XML Signature | single sign-on | tested only | 3,187 | 2 s |  |
 | MSBuild project files (`.dproj`), from `Microsoft.Build.xsd` alone | build tools | tested only | 5,131 | 1 s | 5 |
 | XML Schema, WSDL 1.1, SOAP 1.1 and 1.2 | the standards | built into ProRock | 4,330 |  |  |
 
