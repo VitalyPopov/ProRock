@@ -6,9 +6,8 @@ hide:
 
 # Tested schemas
 
-The real schemas ProRock is tested on. For each of them the units are generated, compared with the expected
-result and compiled with every change, except where the table says otherwise. The documents are read and written back in a
-full check before each release.
+The real schemas ProRock is tested on. Before each release, every schema's units are generated, compared with the expected
+result and compiled, and the documents are read and written back.
 
 !!! tip "Your schema is not in the list?"
     Coverage grows through real schemas. Try it: if something does not work, please
