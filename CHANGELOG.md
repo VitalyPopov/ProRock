@@ -161,6 +161,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Transitional VML's namespaces get their own unit names: `Ooxml.Vml` (with Office's, they import each other), `Ooxml.VmlExcel`,
   `Ooxml.VmlWord`, `Ooxml.VmlPowerpoint`. Namespaces that import each other, none of them given, share the unit of the one a
   given schema imports: from `vml-main.xsd`, WordprocessingML is `Ooxml.Wml`, the same unit as from `wml.xsd` alone
+- A generated unit opens folded where there is nothing to read: the forward declarations and the method bodies (getters, SOAP
+  calls) are regions, the classes and their properties stay open. Units generated before need no regeneration
 
 #### Fixed
 - Namespaces sharing one unit no longer declare a Delphi name twice: VML's and Office's `ST_FillType`, WordprocessingML's and

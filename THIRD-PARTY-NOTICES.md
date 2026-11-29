@@ -27,11 +27,14 @@ Samples:
   https://docs.oasis-open.org/wss/2004/01/ (`ProRock.Xmlite.Schema.WsSecurity`, `.WsSecurityUtility`) - [OASIS](#oasis);
   the schemas are not included
 - `Source` - units ProRocket generates from schemas of ECMA-376 Part 4, 5th edition (October 2016, Transitional Migration
-  Features: `sml.xsd`, `dml-spreadsheetDrawing.xsd`, `dml-main.xsd`, `shared-relationshipReference.xsd`,
-  `shared-commonSimpleTypes.xsd`, `shared-documentPropertiesExtended.xsd`, `shared-documentPropertiesVariantTypes.xsd`;
-  `ProRock.Xmlite.Schema.Ooxml.Sml`, `.DmlSheet`, `.DmlMain`, `.Rel`, `.SimpleTypes`, `.PropExt`, `.PropVar`) and from the OPC
-  schemas of ECMA-376 Part 2, 5th edition (December 2021: `opc-relationships.xsd`, `opc-coreProperties.xsd`;
-  `ProRock.Xmlite.Schema.Relationships`, `.CoreProperties`) - [Ecma International](#ecma-international) - and from the Dublin
+  Features: `sml.xsd`, `dml-spreadsheetDrawing.xsd`, `dml-main.xsd`, `dml-chart.xsd`, `dml-chartDrawing.xsd`,
+  `vml-main.xsd`, `vml-officeDrawing.xsd`, `vml-spreadsheetDrawing.xsd`, `vml-presentationDrawing.xsd`,
+  `vml-wordprocessingDrawing.xsd`, `shared-relationshipReference.xsd`, `shared-commonSimpleTypes.xsd`,
+  `shared-documentPropertiesExtended.xsd`, `shared-documentPropertiesVariantTypes.xsd`; `ProRock.Xmlite.Schema.Ooxml.Sml`,
+  `.DmlSheet`, `.DmlMain`, `.DmlChart`, `.DmlChartDraw`, `.Vml`, `.VmlExcel`, `.VmlPowerpoint`, `.VmlWord`, `.Rel`,
+  `.SimpleTypes`, `.PropExt`, `.PropVar`) and from the OPC schemas of ECMA-376 Part 2, 5th edition (December 2021:
+  `opc-relationships.xsd`, `opc-coreProperties.xsd`, `opc-contentTypes.xsd`; `ProRock.Xmlite.Schema.Relationships`,
+  `.CoreProperties`, `.ContentTypes`) - [Ecma International](#ecma-international) - and from the Dublin
   Core schemas of DCMI (http://dublincore.org/schemas/xmls/qdc/2003/04/02/ `dc.xsd`, `dcterms.xsd`, `dcmitype.xsd`;
   `ProRock.Xmlite.Schema.Dc.Elements`, `.Terms`, `.Types`) - [DCMI](#dcmi). The schemas themselves are not included
 - `Samples/ProRock.Xmlite.Fhir` - units ProRocket generates from the XML schemas of the HL7® FHIR® R4 standard (version
@@ -203,8 +206,8 @@ https://ecma-international.org/publications-and-standards/standards/ecma-376/. T
 PDFs and schema files) carry no copyright page. Ecma's text copyright policy
 (https://www.ecma-international.org/policies/by-ipr/ecma-text-copyright-policy) gives the default notice of Ecma standards,
 reproduced here as it appears in ECMA-376 Part 3, 5th edition (verbatim but the year). The generated units are works of kind
-(iv): they implement the functionality of the specification (reading and writing its core properties and relationships,
-reading the application's properties).
+(iv): they implement the functionality of the specification (reading and writing workbooks and the package around them:
+its parts, relationships and properties).
 
 > COPYRIGHT NOTICE
 >
