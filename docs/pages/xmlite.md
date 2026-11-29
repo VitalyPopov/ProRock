@@ -41,6 +41,23 @@ end;
   `ToXmlFile` writes UTF-8 without a BOM. `FromXml` and `ToXml` take and give a string, for text you have already.
 - `TXmlite.ObjectToXml(obj)` writes any object, also one that is not a root element.
 
+## Why a read failed: issues
+
+Each reader has an overload with a `TIssues` (a record, nothing to free). It says why the read
+returned `False`, with the line and column:
+
+```pascal
+var issues: TIssues;
+if not order.FromXmlFile('order.xml', issues) then
+  Writeln(issues.Text); // Error at line 4, column 1: </order> expected, </ordr> found
+```
+
+- These overloads answer instead of raising: a file that cannot be read is `False` too, its reason in `issues`.
+- A read that succeeds lists what is worth knowing: values kept that do not fit their type (warnings), content not in the
+  schema (hints, once a name).
+- Each issue has `Severity`, `Code` (stable, for code), `Where` and `Message`; `HasErrors` and `for in` too. `OnIssue`
+  hears each one as it is added.
+
 ## Absent or default: presence
 
 An optional value can be missing from a document, or there with any value - also its default:

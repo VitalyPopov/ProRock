@@ -24,7 +24,7 @@ What of XML and XML Schema works, what works in part, and what is not covered ye
 | Attributes the schema does not know | ✅ | kept and written back - not on an element of a plain value, which has no place for them ([Limitations](limitations.md)) |
 | Elements the schema does not know | ✅ | kept as their exact text and written back where they were - Office's own extensions (`extLst`, `mc:AlternateContent`) survive a round trip ([Xmlite](xmlite.md#content-the-schema-does-not-describe)) |
 | Values that do not fit their type | ✅ | `12,50` in a decimal, `XXX` in an enumeration, an empty number: the property is not present, the value is kept and written back as it came, attributes and list items too; setting the property replaces it. CDATA in such a value comes back as escaped text |
-| Malformed XML | ✅ | the read fails: `FromXml` returns `False` - tags not closed or crossed, an undeclared prefix in kept content |
+| Malformed XML | ✅ | the read fails: `FromXml` returns `False` - tags not closed or crossed, an undeclared prefix in kept content; its `TIssues` overload says why, with the line and column ([Xmlite](xmlite.md#why-a-read-failed-issues)) |
 | Mixed content | ✅ | text runs and child elements in document order (`XmlContent`, `InnerText`) - a FHIR narrative round-trips; text-only mixed content is plain text (`XmlValue`) ([Xmlite](xmlite.md#mixed-content-and-element-order)) |
 
 ## Structures
@@ -74,7 +74,8 @@ What of XML and XML Schema works, what works in part, and what is not covered ye
 | Schemas without `targetNamespace` | ✅ | a unit named after the file, elements in no namespace (no `xmlns`, `xmlns=""` under a default one) |
 | "Chameleon" includes | ✅ | a file without `targetNamespace` joins each namespace that includes it |
 | `schemaLocation` | ✅ | a local relative path is followed (include, import, redefine); never a URL, nothing is downloaded |
-| Namespaces that import each other | ✅ | one unit for both (Delphi allows no circular `uses`) |
+| Namespaces that import each other | ✅ | one unit for both (Delphi allows no circular `uses`), also when they meet only inside groups (OOXML Math and WordprocessingML) |
+| An import not needed | ✅ | `--skip-namespace <uri>`: not followed, its elements kept as read, its types strings (VML for Excel without WordprocessingML) |
 | `xs:redefine` | ✅ | a redefinition replaces the original in the whole namespace; a restriction of itself takes the new content, an extension of itself the old plus the new; GAEB DA XML |
 | WSDL 1.1, SOAP document/literal | ✅ | rpc/encoded operations are skipped (listed in the generated unit's header) |
 
