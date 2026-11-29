@@ -22,8 +22,8 @@ document properties, the client certificate and the hand-written classes need no
 | [ProRock.Xmlite.Basic](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Xmlite.Basic) | hand-written models, basic parsing and serialization |
 
 !!! tip "Your own schemas need the generator"
-    It is a free download: [ProRocket Lite](prorocket-lite/index.md). The schemas and WSDLs of the samples are not in the
-    repository: each sample's README says where to get them and the command that generates its units again.
+    It is a free download: [ProRocket Lite](prorocket-lite/index.md). The third-party schemas and WSDLs of the samples are not
+    in the repository: each sample's README says where to get them and the command that generates its units again.
 
 ## Excel workbook
 

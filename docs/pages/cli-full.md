@@ -56,7 +56,7 @@ In PowerShell, give the path to the exe: `.\ProRocketCli.exe ...` in its folder,
 | `--no-timestamp` | leave out the `Generated (UTC)` header line: an unchanged schema gives a byte-identical unit |
 | `--full-type-names` | keep the whole XML name in Delphi type names (see "Type names") |
 | `--skip-namespace <uri>` | an import not followed nor reported: its elements kept as read, its types strings; repeatable |
-| `--version` | the version, e.g. `ProRocket Lite CLI 1.7.0` - the generated units need the ProRock release with that number |
+| `--version` | the version, e.g. `ProRocket Lite CLI 1.8.0` - the generated units need the ProRock release with that number |
 | `-h`, `--help` | usage |
 
 **Generate all the schemas of a project in one run, every time:** the main XSD or WSDL and the files it imports and

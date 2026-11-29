@@ -2,7 +2,7 @@
 
 **Excel workbooks and tamed XML in plain Delphi.** Open, change, save: nothing lost. No DOM, no XPath, no namespace juggling.
 
-An open-source Delphi library for Excel, XML and SOAP, and a free XSD and WSDL code generator. Pure Delphi source, nothing to install: Delphi 10.3 to 13, Win64 and Win32.
+An open-source Delphi library (Apache 2.0) for Excel, XML and SOAP, and a free XSD and WSDL code generator. Pure Delphi source, nothing to install: Delphi 10.3 to 13, Win64 and Win32.
 
 ## Excel (Calcite), new in 1.8
 

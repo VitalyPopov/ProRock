@@ -255,7 +255,8 @@ output (a memo, `Writeln`) and `fFolder` the sample's folder.
     ```
 
 ??? example "Fill"
-    Colors are `TColor`, Excel's own order: `clYellow`, `RGB(...)`. `clNone` removes the fill.
+    Colors are Delphi's `TColor`: `clYellow` and `RGB(...)` in a VCL program (Vcl.Graphics, Winapi.Windows), `TColorRec.Yellow`
+    without the VCL (System.UITypes). `clNone` removes the fill.
 
     ```pascal
     sheet['E1:E3'].Interior.Color := clYellow;
@@ -311,7 +312,7 @@ output (a memo, `Writeln`) and `fFolder` the sample's folder.
 ## Rows and columns
 
 `Insert` and `Delete` work on whole rows and columns, as Excel's: cells, formulas on every sheet, merged areas,
-conditional formats, validation, tables, charts and notes move as Excel moves them. What Excel refuses raises
+conditional formats, validation, tables, charts and notes move as Excel moves them (checked against Excel's own results). What Excel refuses raises
 `EInvalidOpException` with nothing changed (see [Errors and issues](#errors-and-issues)).
 
 ??? example "Insert rows"
@@ -510,4 +511,5 @@ you miss, and a file that shows it if you can.
   threaded comments, embedded objects or controls, Excel 2016's chart kinds, or a table from an XML map: Calcite cannot
   move those yet, so it refuses the change and leaves the sheet as it was; the same for deleting a sheet with slicers or
   timelines
-- cells shifted within rows or columns, copy and paste, defined names: later
+- cells shifted within rows or columns, copy and paste, creating or editing defined names: later (existing names already move
+  on insert and delete)
