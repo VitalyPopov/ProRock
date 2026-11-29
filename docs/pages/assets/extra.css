@@ -94,6 +94,19 @@
   box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.6);
 }
 
+/* the page and the menu start close under the header: the theme's 1.5rem gap pushed the content down for nothing */
+.md-main__inner {
+  margin-top: 0.4rem;
+}
+/* the menu close under the header: a small gap of its own, so the open page's box does not touch it (wide screens; narrower
+   ones have the drawer) */
+@media screen and (min-width: 76.25em) {
+  .md-sidebar--primary {
+    padding-top: 0.6rem;
+    margin-top: -0.4rem;
+  }
+}
+
 /* the header keeps the site name (the home link) on scrolling; the theme would swap it for the page title, shown in the nav anyway */
 .md-header__title--active .md-header__topic {
   opacity: 1;
@@ -305,7 +318,7 @@
   display: none;
 }
 .md-typeset .hero {
-  margin: -0.8rem 0 1.2rem; /* the theme's top gap is for a page title; under the big name it looked twice as tall */
+  margin: -0.4rem 0 1.2rem; /* the big name level with the menu's first item */
 }
 .md-typeset .hero-top {
   display: flex;
