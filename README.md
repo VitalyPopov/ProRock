@@ -37,14 +37,33 @@ end;
 - **SOAP (Soapite)**: a ready-to-use SOAP client, generated from the WSDL. Every operation is a method, with typed requests, responses and faults; SOAP 1.1 and 1.2; tested on the EU VIES VAT check.
 - **ProRocket Lite**: the code generator for both (GUI and command line), Windows 64-bit, free for any use.
 
-## Start here
+## Get it
 
-Visit **[https://prorock.rocks](https://prorock.rocks/)**:
+- **Clone** a release next to your project:
 
-- Getting started
-- The documentation
-- Samples and screenshots
-- The free code generator
+    ```
+    git clone --branch 1.8.0 https://github.com/VitalyPopov/ProRock ThirdParty\ProRock
+    ```
+
+- **A git submodule**, when your project is in git: it pins the release in your repository.
+
+    ```
+    git submodule add https://github.com/VitalyPopov/ProRock ThirdParty/ProRock
+    git -C ThirdParty/ProRock checkout 1.8.0
+    git add ThirdParty/ProRock
+    ```
+
+- **DPM**, the Delphi package manager: the package [ProRock.Library](https://delphi.dev/packages/prorock.library).
+
+    ```
+    dpm install ProRock.Library
+    ```
+
+- **The zip**: the source of the [latest release](https://github.com/VitalyPopov/ProRock/releases/latest).
+
+With a clone, a submodule or the zip, add `ThirdParty\ProRock\Source` to the project's search path; DPM sets it itself.
+
+Getting started, the documentation, samples and the free code generator: **[prorock.rocks](https://prorock.rocks/)**
 
 ## It is young, and it grows with you
 

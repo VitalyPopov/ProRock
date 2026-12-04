@@ -1,0 +1,48 @@
+# The DPM package of ProRock (https://delphi.dev): dpm install ProRock.Library
+# The projects under packages/ are not kept in the repository: `dpm prepare` writes them before `dpm pack`.
+min dpm client version: 1.0.0
+metadata:
+  id: ProRock.Library
+  version: 1.8.0
+  description: 'Excel workbooks (.xlsx), XML and SOAP in plain Delphi objects. Open source, pure Delphi source.'
+  icon: docs/pages/assets/icon-64.png
+  authors:
+    - Vitaly Popov
+  projectUrl: https://prorock.rocks/
+  repositoryUrl: https://github.com/VitalyPopov/ProRock
+  repositoryCommit: '#HASH#'
+  license: Apache-2.0
+  copyright: Vitaly Popov
+  tags:
+    - excel
+    - xlsx
+    - spreadsheet
+    - xml
+    - xsd
+    - soap
+    - wsdl
+  readme: README.md
+
+variables:
+  packagesource: RAD Studio $compilerNoPrefix$
+
+targetPlatforms:
+  - compiler from: 10.3
+    compiler to: 13.0
+    platforms:
+      - Win32
+      - Win64
+
+templates:
+  - name: default
+    source:
+      - src: ./LICENSE
+      - src: ./NOTICE
+      - src: ./THIRD-PARTY-NOTICES.md
+      # the sources beside the compiled units: the IDE opens and steps into them
+      - src: ./Source/*.pas
+        copyToLib: true
+      - src: ./packages/$packagesource$/*.dproj
+      - src: ./packages/$packagesource$/*.dpk
+    build:
+      - project: ./packages/$packagesource$/ProRock.LibraryR.dproj

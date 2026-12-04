@@ -8,17 +8,36 @@ Get ProRock once, then take the path you need: Excel workbooks need nothing more
 
 ## Get ProRock
 
-ProRock is a pure source library: no installation, no design-time packages, no component registration. Clone it at a release
-tag (tags have no `v`) next to your project:
+ProRock is a pure source library: no installation, no design-time packages, no component registration. Take it one of
+four ways.
 
-```
-git clone --branch 1.8.0 https://github.com/VitalyPopov/ProRock ThirdParty\ProRock
-```
+- **Clone** a release next to your project (tags have no `v`):
 
-or download the source zip of the [latest release](https://github.com/VitalyPopov/ProRock/releases/latest).
+    ```
+    git clone --branch 1.8.0 https://github.com/VitalyPopov/ProRock ThirdParty\ProRock
+    ```
 
-Add `ThirdParty\ProRock\Source` to the project's search path, in the **Base** configuration
-(**Project Options > Delphi Compiler > Search path**). Nothing else to set up.
+- **A git submodule**, when your project is in git: it pins the release in your repository.
+
+    ```
+    git submodule add https://github.com/VitalyPopov/ProRock ThirdParty/ProRock
+    git -C ThirdParty/ProRock checkout 1.8.0
+    git add ThirdParty/ProRock
+    ```
+
+- **DPM**, the Delphi package manager: the package [ProRock.Library](https://delphi.dev/packages/prorock.library). In the
+  IDE, right-click the project's DPM node, **Manage DPM Packages**, find it and install it; or from the project's folder:
+
+    ```
+    dpm install ProRock.Library
+    ```
+
+- **The zip**: the source of the [latest release](https://github.com/VitalyPopov/ProRock/releases/latest), unpacked to
+  `ThirdParty\ProRock`.
+
+With a clone, a submodule or the zip, add `ThirdParty\ProRock\Source` to the project's search path, in the **Base**
+configuration (**Project Options > Delphi Compiler > Search path**). DPM sets the path itself, and the debugger steps into
+the sources as with a clone. Nothing else to set up.
 
 ## Excel workbooks { #excel }
 
