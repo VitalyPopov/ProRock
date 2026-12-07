@@ -3610,9 +3610,36 @@ begin
   if (declared = nil) or not declared.InheritsFrom(TBasite) or not aType.InheritsFrom(declared) then
     raise EArgumentException.CreateFmt('SetXsiType: %s is not derived from the type of %s', [aType.ClassName, ClassName]);
 
-  XmlAttributes.AddOrSetValue(TUtility.cXsiPrefix + ':type', typeMeta.Xmlite.Namespace.Prefix + ':' + typeMeta.Xmlite.Name);
+  // the value's prefix: one this element binds to the namespace already; else the registered one (none: ns1), numbered
+  // while this element binds it to another namespace. The writer keeps an element's bindings, so the value stays true
+  var uri: string := typeMeta.Xmlite.Namespace.Uri;
+  var prefix: string := '';
+  if fXmlAttributeNamespaces <> nil then
+    for var binding: TPair<string, string> in fXmlAttributeNamespaces do
+      if (binding.Value = uri) and not binding.Key.IsEmpty and (prefix.IsEmpty or (binding.Key < prefix)) then
+        prefix := binding.Key;
+  if prefix.IsEmpty then
+  begin
+    var base: string := typeMeta.Xmlite.Namespace.Prefix;
+    var number: integer := 1;
+    if base.IsEmpty then
+    begin
+      base := 'ns';
+      number := 0;
+    end
+    else
+      prefix := base;
+    var bound: string;
+    while prefix.IsEmpty or (fXmlAttributeNamespaces <> nil) and fXmlAttributeNamespaces.TryGetValue(prefix, bound) and (bound <> uri) do
+    begin
+      Inc(number);
+      prefix := base + number.ToString;
+    end;
+  end;
+
+  XmlAttributes.AddOrSetValue(TUtility.cXsiPrefix + ':type', prefix + ':' + typeMeta.Xmlite.Name);
   XmlAttributeNamespaces.AddOrSetValue(TUtility.cXsiPrefix, TUtility.cXsiUri);
-  XmlAttributeNamespaces.AddOrSetValue(typeMeta.Xmlite.Namespace.Prefix, typeMeta.Xmlite.Namespace.Uri);
+  XmlAttributeNamespaces.AddOrSetValue(prefix, uri);
 end;
 
 class function TXmlite.ObjectToXml(aObject: TBasite): string;
