@@ -461,6 +461,7 @@ type
     fNamespace: TNamespace;
     fName, fNamePrefixed, fNameUried: string;
     fQualified: boolean;
+    function DeclaringNamespace: TNamespace;
   protected
     procedure NamespaceUnregister;
     procedure NamespaceRegister(aNamespace: TNamespace);
@@ -3610,8 +3611,7 @@ begin
   if (declared = nil) or not declared.InheritsFrom(TBasite) or not aType.InheritsFrom(declared) then
     raise EArgumentException.CreateFmt('SetXsiType: %s is not derived from the type of %s', [aType.ClassName, ClassName]);
 
-  // the value's prefix: one this element binds to the namespace already; else the registered one (none: ns1), numbered
-  // while this element binds it to another namespace. The writer keeps an element's bindings, so the value stays true
+  // the value's prefix: the element's own for the namespace, else the registered one (none: ns1), numbered while taken here
   var uri: string := typeMeta.Xmlite.Namespace.Uri;
   var prefix: string := '';
   if fXmlAttributeNamespaces <> nil then
@@ -4369,6 +4369,22 @@ begin
       Result := TUtility.FromPascalCase(aProperty.RttiProperty.Name, TNamingAttribute(attribute).Naming);
 end;
 
+// of the class that declares the member; one of this unit not registered yet binds the owner again when it registers
+function TPropertyXmlite.DeclaringNamespace: TNamespace;
+begin
+  Result := nil;
+  var declaring: TRttiType := PropertyInfo.RttiProperty.Parent;
+  if not declaring.IsInstance or not declaring.AsInstance.MetaclassType.InheritsFrom(TBasite) then
+    Exit;
+
+  var declaringMeta: TMetaBasite := TBasiteClass(declaring.AsInstance.MetaclassType).Meta;
+  if declaringMeta.Xmlite <> nil then
+    Result := declaringMeta.Xmlite.Namespace;
+  if (Result = nil) and (PropertyInfo.ParentMeta <> nil) and (declaringMeta <> PropertyInfo.ParentMeta) and
+    (declaringMeta.UnitQualifiedName = PropertyInfo.ParentMeta.UnitQualifiedName) then
+    TMetaBankXmlite.Instance.AddPending(declaringMeta, PropertyInfo.ParentMeta);
+end;
+
 procedure TPropertyXmlite.NamespaceRegister(aNamespace: TNamespace);
 begin
   if Self = nil then
@@ -4377,16 +4393,19 @@ begin
   NamespaceUnregister;
 
   var hasOwnName: boolean := False;
+  var isElement: boolean := PropertyInfo.PropertyType <> ptData;
   fQualified := False;
   for var attribute: TCustomAttribute in PropertyInfo.RttiProperty.GetAttributes do
     if attribute.ClassType.InheritsFrom(TNamespaceAttribute) then
       TMetaBankXmlite.Instance.TryGetNamespace(TNamespaceAttribute(attribute).Uri, fNamespace)
+    else if attribute.ClassType = TXmliteElementAttribute then
+      isElement := True
     else if attribute.ClassType = TQualifiedAttribute then
       fQualified := True
     else if (attribute.ClassType = TNameAttribute) or attribute.ClassType.InheritsFrom(TNamingAttribute) then
       hasOwnName := True;
 
-  // a reference to a global element or attribute belongs to its namespace (an attribute qualified); a local member to its owner.
+  // a reference to a global element or attribute belongs to its namespace (an attribute qualified).
   // A class of this unit not registered yet (namespaces that import each other share a unit: VML's o:lock in v:shape) is not
   // known as either: the owner is bound again when it registers
   if fNamespace = nil then
@@ -4412,21 +4431,21 @@ begin
       TMetaBankXmlite.Instance.AddPending(typeMeta, PropertyInfo.ParentMeta);
   end;
 
+  // an inherited element keeps its declaring class's namespace; an attribute stays with the owner (else written prefixed)
+  var declaringNamespace: TNamespace := DeclaringNamespace;
   if fNamespace = nil then
-    fNamespace := aNamespace;
+    if isElement and (declaringNamespace <> nil) then
+      fNamespace := declaringNamespace
+    else
+      fNamespace := aNamespace;
 
   // a member follows its namespace's members' naming, unless the property defines its own [TName] or [TNaming];
   // an inherited one follows the namespace of the class that declares it (UBL's cbc:Amount has udt's currencyID)
   if not hasOwnName then
   begin
     var naming: TNamespace := fNamespace;
-    var declaring: TRttiType := PropertyInfo.RttiProperty.Parent;
-    if (fNamespace = aNamespace) and declaring.IsInstance and declaring.AsInstance.MetaclassType.InheritsFrom(TBasite) then
-    begin
-      var declaringXmlite: TMetaXmlite := TBasiteClass(declaring.AsInstance.MetaclassType).Meta.Xmlite;
-      if (declaringXmlite <> nil) and (declaringXmlite.Namespace <> nil) then
-        naming := declaringXmlite.Namespace;
-    end;
+    if (fNamespace = aNamespace) and (declaringNamespace <> nil) then
+      naming := declaringNamespace;
     if naming.fExactNames then
       fName := TUtility.FromPascalCaseExact(PropertyInfo.RttiProperty.Name, naming.MemberNaming)
     else
