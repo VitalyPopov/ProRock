@@ -26,6 +26,7 @@ result and compiled, and the documents are read and written back.
 | GAEB DA XML 3.3, bill of quantities (X83) | construction | tested only | 4,406 | 2 s |  |
 | GPX 1.1 | GPS tracks | tested only | 511 | 1 s |  |
 | ECMA-376 SpreadsheetML and DrawingML | Office | built into ProRock, [sample](samples.md#excel-workbook) | 29,463 | 5 s | 32 parts |
+| Microsoft's Excel extensions ([MS-XLSX]), all 46 schemas, with the ECMA-376 ones | Office | tested only | 8,642 | 6 s | 77 extension blocks |
 | OPC core and extended properties, Dublin Core | Office | built into ProRock, [sample](samples.md#office-document-properties) | 1,718 | 1 s | 12 parts |
 | EU VIES VAT service (WSDL) | SOAP | [sample](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Soapite.CheckVatService) | 277 | 1 s |  |
 | WS-Security 1.0 | SOAP headers | [sample](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Soapite.WsSecurity) | 312 | 1 s |  |
