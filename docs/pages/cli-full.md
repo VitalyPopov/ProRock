@@ -126,7 +126,7 @@ Values are always in double quotes. Errors (exit code 1) are `error: <message>` 
 | `missing-schema` | `namespace="urn:b" location="b.xsd" from="a.xsd"` | `a.xsd` imports and uses namespace `urn:b`, and no file of it is given or found at `location` (a relative path is followed, a URL never); add that schema. Its types fall back to `string` and its elements are left out until then |
 | `missing-include` | `namespace="urn:a" location="a-part.xsd" from="a.xsd"` | the included file is not at `location` (relative to `a.xsd`) and not given; add it - a given file with the same name counts |
 | `unresolved-ref` | `kind="type" name="NoSuchType" namespace="urn:a" from="a.xsd"` | a name that exists in no given file of that namespace: a typo in the schema, or a definition in a file still missing (an include). Types fall back to `string`, element references are left out |
-| `duplicate-unit` | `unit="ProRock.Xmlite.Schema.Order"` | two namespaces get the same unit name (e.g. the same path under two hosts); nothing is written (exit code 1). Generate them in separate runs into separate folders, and tell the developer |
+| `duplicate-unit` | `unit="ProRock.Xmlite.Schema.Order"` | two namespaces still get the same unit name, e.g. one URI under `http` and under `https` (namespaces that only end alike take the parts before the name too: `a.com/order` and `b.com/order` give `AComOrder`, `BComOrder`); nothing is written (exit code 1). Generate them in separate runs into separate folders, and tell the developer |
 
 `kind` in `unresolved-ref` is one of `type` (complex or simple), `complexType`, `simpleType`, `element`, `attribute`,
 `attributeGroup`, `group`, `redefine` (an `xs:redefine` names a component its file does not have). References into a namespace that is reported as `missing-schema` are not listed one by one.
@@ -221,5 +221,7 @@ Quick starts for both: https://prorock.rocks/getting-started/
 - ProRocketCli runs on Windows 64-bit; the generated units need Delphi 10.3 or later.
 - Namespaces that import each other come out in one unit, named after the one you gave: Delphi allows no circular `uses`
   (HL7 CDA's `urn:hl7-org:v3` and its SDTC extensions).
+- Namespaces that would get one unit name take the parts before it too (`.../sheet/2009/9/main` and `.../sheet/2010/11/main`:
+  `Sheet20099Main`, `Sheet201011Main`), so the name of such a unit depends on what else is in the run.
 - WSDL problems (skipped operations, `wsdl:import`) are not problem lines yet; they are written in the unit header.
 - Known limitations of ProRock: https://prorock.rocks/limitations/
