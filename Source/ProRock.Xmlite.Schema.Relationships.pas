@@ -92,6 +92,6 @@ TMetaBankXmlite.RegisterNamespace('http://schemas.openxmlformats.org/package/200
   [TRelationshipsE, TRelationshipE],
   { groups }
   [],
-  'r', TNaming.nPascalCase, TNaming.nPascalCase, TNaming.nPascalCase);
+  'rel', TNaming.nPascalCase, TNaming.nPascalCase, TNaming.nPascalCase);
 
 end.

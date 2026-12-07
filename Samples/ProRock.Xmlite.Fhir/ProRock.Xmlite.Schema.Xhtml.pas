@@ -2679,6 +2679,6 @@ TMetaBankXmlite.RegisterNamespace('http://www.w3.org/1999/xhtml',
   TSmallE, TImgE, TMapE, TAreaE, TTableE, TCaptionE, TTheadE, TTfootE, TTbodyE, TColgroupE, TColE, TTrE, TThE, TTdE],
   { groups }
   [TSpecialPreEG, TSpecialEG, TFontstyleEG, TPhraseEG, TInlineEG, THeadingEG, TListsEG, TBlocktextEG, TBlockEG],
-  'x', TNaming.nCamelCase, TNaming.nCamelCase, TNaming.nCamelCase);
+  'xhtml', TNaming.nCamelCase, TNaming.nCamelCase, TNaming.nCamelCase);
 
 end.

@@ -226,6 +226,6 @@ TMetaBankXmlite.RegisterNamespace('urn:oasis:names:specification:ubl:schema:xsd:
   TExtensionReasonE, TExtensionReasonCodeE, TExtensionURIE, TExtensionVersionIDE],
   { groups }
   [],
-  'cec', TNaming.nPascalCase);
+  'ext', TNaming.nPascalCase);
 
 end.
