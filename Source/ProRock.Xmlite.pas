@@ -173,16 +173,40 @@ type
     class function ReadXmlns(aCursor: PChar; aXmlns: TXmlnsScope): boolean; static; inline;
   end;
 
+  // what an element declaring its namespaces decided: prefixes hold for one written document, not for a namespace
+  TWriterScope = class
+  private
+    fKept: TDictionary<string, string>; // the document's own bindings met below, prefix -> URI: the outermost of each prefix
+    fRebound: TList<string>; // the prefixes it binds to another URI further down
+    function IsFree(const aPrefix, aUri: string): boolean;
+  public
+    Declared: TDictionary<string, string>; // prefix ('' - default) -> URI
+    Renamed: TDictionary<TObject, string>; // a TNamespace -> the prefix it got here, its own being taken or empty; nil: none
+    Rebound: boolean; // the document binds a prefix to several URIs below: such a binding is declared where it holds
+    constructor Create;
+    destructor Destroy; override;
+
+    // a binding the document made itself: it keeps its meaning, a namespace of ours moves away from its prefix
+    procedure Keep(const aPrefix, aUri: string);
+    // the declaration of aNamespace (a TNamespace): under aPrefix, its registered one; that taken - numbered (r2); none - ns1, ns2...
+    function Declare(aNamespace: TObject; const aPrefix, aUri: string): string;
+    // the declarations of the kept bindings not declared yet
+    function DeclareKept: string;
+  end;
+
   TWriterXmlite = class(TWriterBase)
   private
     fPretty: boolean;
     fBooleanDigits: boolean;
-    fDeclared: TObjectList<TDictionary<string, string>>; // prefix ('' - default) -> URI declared by the elements open now
+    fScopes: TObjectList<TWriterScope>; // of the declaring elements open now
+    fRenamedCount, fReboundCount: integer; // open scopes with Renamed, with Rebound
 
     procedure WriteAttribute(const aName, aValue: string; const aPrefix: string = ''); inline;
     procedure WriteAttributes(aObject: TBasite; aNamespaces: boolean = False); inline;
     // the default namespace declared around the current element ('' when none)
     function DefaultInScope: string;
+    // aPrefix means aUri here
+    function BoundHere(const aPrefix, aUri: string): boolean;
   public
     destructor Destroy; override;
 
@@ -191,6 +215,8 @@ type
 
     // a value's text as written: BooleanDigits applied
     function ValueText(aProperty: TProperty; const aText: string): string; inline;
+    // a name of aNamespace (a TNamespace) with the prefix it has in this document; aNamePrefixed: with its registered one
+    function Prefixed(aNamespace: TObject; const aName, aNamePrefixed: string): string;
     procedure PopDeclared;
     // a kept element, declaring the outside prefixes it uses whose binding here differs
     procedure AddUnknown(const aUnknown: TXmliteUnknown);
@@ -380,6 +406,8 @@ type
     // (overloads: a default parameter of a generic type here crashes Delphi 10.3 on a direct TBasite descendant, URW1237)
     function GetXmlns: string; overload;
     function GetXmlns(aDeclared: TDictionary<string, string>): string; overload;
+    // aInto, when given, gets all that was decided (its Declared is filled)
+    function GetXmlns(aInto: TWriterScope): string; overload;
 
     // indented or compact as Pretty says; the overloads with aOptions decide per call, whatever Pretty says ([] - compact)
     procedure ToXml(aStream: TStream; const aName: string = ''; aXmlHeader: boolean = True); overload;
@@ -1457,7 +1485,7 @@ var
     if (aProperty.Xmlite.Namespace = nil) or (aProperty.Xmlite.Namespace = aScope) or aProperty.Xmlite.Namespace.Uri.IsEmpty then
       Result := aProperty.Xmlite.Name
     else
-      Result := aProperty.Xmlite.NamePrefixed;
+      Result := aWriter.Prefixed(aProperty.Xmlite.Namespace, aProperty.Xmlite.Name, aProperty.Xmlite.NamePrefixed);
   end;
 
   // an element of no namespace under a default one has no prefix to take: it declares itself (xmlns="", WriteAttributes)
@@ -1779,14 +1807,28 @@ end;
 
 function TBasiteHelper.GetXmlns: string;
 begin
-  Result := GetXmlns(nil);
+  Result := GetXmlns(TWriterScope(nil));
 end;
 
 function TBasiteHelper.GetXmlns(aDeclared: TDictionary<string, string>): string;
+begin
+  var scope: TWriterScope := TWriterScope.Create;
+  try
+    Result := GetXmlns(scope);
+    if aDeclared <> nil then
+      for var declaration: TPair<string, string> in scope.Declared do
+        aDeclared.AddOrSetValue(declaration.Key, declaration.Value);
+  finally
+    scope.Free;
+  end;
+end;
 
-  // aPrefixed: namespaces used with a prefix in this subtree; aScope: the default one; aKept: the declarations kept
-  procedure FillXmlnsList(aXmlnsList, aPrefixed: THashedObjectList<TNamespace>; aKept: TDictionary<string, string>; aObject: TBasite;
-    aScope: TNamespace);
+function TBasiteHelper.GetXmlns(aInto: TWriterScope): string;
+var
+  decided: TWriterScope;
+
+  // aPrefixed: namespaces used with a prefix in this subtree; aScope: the default one
+  procedure FillXmlnsList(aXmlnsList, aPrefixed: THashedObjectList<TNamespace>; aObject: TBasite; aScope: TNamespace);
   begin
     // the element's own namespace first: a property of it (or of none) adds nothing, and is not asked whether it is written
     var meta: TMetaBasiteXmlite := aObject.Meta.Xmlite;
@@ -1794,7 +1836,7 @@ function TBasiteHelper.GetXmlns(aDeclared: TDictionary<string, string>): string;
     aXmlnsList.Add(own);
     if meta.IsTXmlite and (TXmlite(aObject).fXmlAttributeNamespaces <> nil) then
       for var attributeNamespace: TPair<string, string> in TXmlite(aObject).fXmlAttributeNamespaces do
-        aKept.AddOrSetValue(attributeNamespace.Key, attributeNamespace.Value);
+        decided.Keep(attributeNamespace.Key, attributeNamespace.Value);
     for var attribute: TPropertyData in meta.Attributes.Values do
     begin
       var namespace: TNamespace := attribute.Xmlite.Namespace;
@@ -1820,14 +1862,14 @@ function TBasiteHelper.GetXmlns(aDeclared: TDictionary<string, string>): string;
           begin
             var propertyObject: TBasite := TPropertyBasite(element).ObjectPointer(aObject)^;
             if (propertyObject <> nil) and (aObject.WritesRequired(element) or aObject.IsPresent(element)) then
-              FillXmlnsList(aXmlnsList, aPrefixed, aKept, propertyObject, aScope);
+              FillXmlnsList(aXmlnsList, aPrefixed, propertyObject, aScope);
           end;
         ptBasiteList:
           begin
             var propertyList: TBasiteList := TPropertyBasiteList(element).ObjectPointer(aObject)^;;
             if (propertyList <> nil) and (propertyList.Count > 0) then
               for var listObject: TBasite in propertyList do
-                FillXmlnsList(aXmlnsList, aPrefixed, aKept, listObject, aScope);
+                FillXmlnsList(aXmlnsList, aPrefixed, listObject, aScope);
           end;
       end;
     end;
@@ -1836,7 +1878,7 @@ function TBasiteHelper.GetXmlns(aDeclared: TDictionary<string, string>): string;
     if meta.IsTXmlite and meta.ProcessAnyElement and (TXmlite(aObject).fXmlAny <> nil) then
       for var anyElement: TBasite in TXmlite(aObject).fXmlAny do
         if anyElement.Meta.Xmlite.Namespace = aScope then
-          FillXmlnsList(aXmlnsList, aPrefixed, aKept, anyElement, aScope);
+          FillXmlnsList(aXmlnsList, aPrefixed, anyElement, aScope);
   end;
 
 begin
@@ -1844,10 +1886,12 @@ begin
 
   var xmlnsList: THashedObjectList<TNamespace> := THashedObjectList<TNamespace>.Create(False);
   var prefixed: THashedObjectList<TNamespace> := THashedObjectList<TNamespace>.Create(False);
-  var kept: TDictionary<string, string> := TDictionary<string, string>.Create;
-  var declared: TDictionary<string, string> := TDictionary<string, string>.Create; // prefix -> URI
+  decided := aInto;
+  if decided = nil then
+    decided := TWriterScope.Create;
   try
-    FillXmlnsList(xmlnsList, prefixed, kept, Self, Meta.Xmlite.Namespace);
+    // the kept bindings are all known before a namespace of ours takes a prefix
+    FillXmlnsList(xmlnsList, prefixed, Self, Meta.Xmlite.Namespace);
 
     for var namespace: TNamespace in xmlnsList.Values do
       if (namespace <> nil) and (namespace.Uri <> TUtility.cXmlPrefixUri) then // the xml prefix is bound by definition, never declared
@@ -1855,33 +1899,17 @@ begin
         begin
           if not namespace.Uri.IsEmpty then // no namespace: nothing to declare at a root (WriteAttributes undeclares one in scope)
             Result := Result + Format(' xmlns="%s"', [namespace.Uri]);
-          declared.AddOrSetValue('', namespace.Uri);
-          if prefixed.Contains(namespace) and not namespace.Prefix.IsEmpty then // a default namespace is not for attributes
-          begin
-            Result := Result + Format(' xmlns:%s="%s"', [namespace.Prefix, namespace.Uri]);
-            declared.AddOrSetValue(namespace.Prefix, namespace.Uri);
-          end;
+          decided.Declared.AddOrSetValue('', namespace.Uri);
+          if prefixed.Contains(namespace) then // a default namespace is not for attributes
+            Result := Result + decided.Declare(namespace, namespace.Prefix, namespace.Uri);
         end
         else if not namespace.Uri.IsEmpty then // no namespace has no prefix: such an element declares itself
-        begin
-          Result := Result + Format(' xmlns:%s="%s"', [namespace.Prefix, namespace.Uri]);
-          declared.AddOrSetValue(namespace.Prefix, namespace.Uri);
-        end;
+          Result := Result + decided.Declare(namespace, namespace.Prefix, namespace.Uri);
 
-    // the kept declarations, unless the prefix is declared already (the element's own names win)
-    for var keptPrefix: TPair<string, string> in kept do
-      if not declared.ContainsKey(keptPrefix.Key) and (keptPrefix.Key <> TUtility.cXmlPrefix) then
-      begin
-        Result := Result + Format(' xmlns:%s="%s"', [keptPrefix.Key, keptPrefix.Value]);
-        declared.Add(keptPrefix.Key, keptPrefix.Value);
-      end;
-
-    if aDeclared <> nil then
-      for var declaration: TPair<string, string> in declared do
-        aDeclared.AddOrSetValue(declaration.Key, declaration.Value);
+    Result := Result + decided.DeclareKept;
   finally
-    declared.Free;
-    kept.Free;
+    if aInto = nil then
+      decided.Free;
     prefixed.Free;
     xmlnsList.Free;
   end;
@@ -2593,38 +2621,127 @@ begin
   Result := True;
 end;
 
+{ TWriterScope }
+
+constructor TWriterScope.Create;
+begin
+  Declared := TDictionary<string, string>.Create;
+  fKept := TDictionary<string, string>.Create;
+  fRebound := TList<string>.Create;
+end;
+
+destructor TWriterScope.Destroy;
+begin
+  fRebound.Free;
+  fKept.Free;
+  Renamed.Free;
+  Declared.Free;
+  inherited;
+end;
+
+procedure TWriterScope.Keep(const aPrefix, aUri: string);
+begin
+  var uri: string;
+  if not fKept.TryGetValue(aPrefix, uri) then
+    fKept.Add(aPrefix, aUri)
+  else if (uri <> aUri) and not fRebound.Contains(aPrefix) then
+  begin
+    fRebound.Add(aPrefix);
+    Rebound := True;
+  end;
+end;
+
+// aPrefix can mean aUri here: the document does not use it for another URI, nor does a namespace declared before
+function TWriterScope.IsFree(const aPrefix, aUri: string): boolean;
+begin
+  var uri: string;
+  Result := not fRebound.Contains(aPrefix) and (not fKept.TryGetValue(aPrefix, uri) or (uri = aUri)) and
+    (not Declared.TryGetValue(aPrefix, uri) or (uri = aUri));
+end;
+
+function TWriterScope.Declare(aNamespace: TObject; const aPrefix, aUri: string): string;
+begin
+  var prefix: string := aPrefix;
+  if prefix.IsEmpty or not IsFree(prefix, aUri) then
+  begin
+    var base: string := prefix;
+    var number: integer := 2;
+    if base.IsEmpty then
+    begin
+      base := 'ns';
+      number := 1;
+    end;
+    repeat
+      prefix := base + number.ToString;
+      Inc(number);
+    until IsFree(prefix, aUri);
+    if Renamed = nil then
+      Renamed := TDictionary<TObject, string>.Create;
+    Renamed.AddOrSetValue(aNamespace, prefix);
+  end;
+  Declared.AddOrSetValue(prefix, aUri);
+  Result := Format(' xmlns:%s="%s"', [prefix, aUri]);
+end;
+
+function TWriterScope.DeclareKept: string;
+begin
+  Result := '';
+  for var kept: TPair<string, string> in fKept do
+    if not Declared.ContainsKey(kept.Key) and (kept.Key <> TUtility.cXmlPrefix) then
+    begin
+      Result := Result + Format(' xmlns:%s="%s"', [kept.Key, kept.Value]);
+      Declared.Add(kept.Key, kept.Value);
+    end;
+end;
+
 { TWriterXmlite }
 
 destructor TWriterXmlite.Destroy;
 begin
-  fDeclared.Free;
+  fScopes.Free;
   inherited;
 end;
 
 procedure TWriterXmlite.PopDeclared;
 begin
-  if (fDeclared <> nil) and (fDeclared.Count > 0) then
-    fDeclared.Delete(fDeclared.Count - 1);
+  if (fScopes <> nil) and (fScopes.Count > 0) then
+  begin
+    var scope: TWriterScope := fScopes.Last;
+    if scope.Renamed <> nil then
+      Dec(fRenamedCount);
+    if scope.Rebound then
+      Dec(fReboundCount);
+    fScopes.Delete(fScopes.Count - 1);
+  end;
+end;
+
+function TWriterXmlite.BoundHere(const aPrefix, aUri: string): boolean;
+begin
+  if fScopes <> nil then
+    for var i := fScopes.Count - 1 downto 0 do
+    begin
+      var uri: string;
+      if fScopes[i].Declared.TryGetValue(aPrefix, uri) then
+        Exit(uri = aUri);
+    end;
+  Result := aPrefix.IsEmpty and aUri.IsEmpty; // no default namespace declared: none in scope
+end;
+
+// the innermost declaring element declares every namespace prefixed below it: its scope alone decides
+function TWriterXmlite.Prefixed(aNamespace: TObject; const aName, aNamePrefixed: string): string;
+begin
+  var prefix: string;
+  if (fRenamedCount > 0) and (fScopes.Last.Renamed <> nil) and fScopes.Last.Renamed.TryGetValue(aNamespace, prefix) then
+    Result := prefix + ':' + aName
+  else
+    Result := aNamePrefixed;
 end;
 
 procedure TWriterXmlite.AddUnknown(const aUnknown: TXmliteUnknown);
-
-  function DeclaredHere(const aPrefix, aUri: string): boolean;
-  begin
-    if fDeclared <> nil then
-      for var i := fDeclared.Count - 1 downto 0 do
-      begin
-        var uri: string;
-        if fDeclared[i].TryGetValue(aPrefix, uri) then
-          Exit(uri = aUri);
-      end;
-    Result := aPrefix.IsEmpty and aUri.IsEmpty; // no default namespace declared: none in scope
-  end;
-
 begin
   var declarations: string := '';
   for var namespace: TPair<string, string> in aUnknown.Namespaces do
-    if not DeclaredHere(namespace.Key, namespace.Value) then
+    if not BoundHere(namespace.Key, namespace.Value) then
       if namespace.Key.IsEmpty then
         declarations := declarations + Format(' xmlns="%s"', [namespace.Value])
       else
@@ -2797,9 +2914,9 @@ end;
 function TWriterXmlite.DefaultInScope: string;
 begin
   Result := '';
-  if fDeclared <> nil then
-    for var i := fDeclared.Count - 1 downto 0 do
-      if fDeclared[i].TryGetValue('', Result) then
+  if fScopes <> nil then
+    for var i := fScopes.Count - 1 downto 0 do
+      if fScopes[i].Declared.TryGetValue('', Result) then
         Exit;
 end;
 
@@ -2827,23 +2944,33 @@ procedure TWriterXmlite.WriteAttributes(aObject: TBasite; aNamespaces: boolean);
 begin
   if aNamespaces then
   begin
-    if fDeclared = nil then
-      fDeclared := TObjectList<TDictionary<string, string>>.Create;
-    var declared: TDictionary<string, string> := TDictionary<string, string>.Create;
-    var xmlns: string := aObject.GetXmlns(declared);
+    if fScopes = nil then
+      fScopes := TObjectList<TWriterScope>.Create;
+    var scope: TWriterScope := TWriterScope.Create;
+    var xmlns: string := aObject.GetXmlns(scope);
     var uri: string;
-    if declared.TryGetValue('', uri) and uri.IsEmpty and not DefaultInScope.IsEmpty then // no namespace under a default one
+    if scope.Declared.TryGetValue('', uri) and uri.IsEmpty and not DefaultInScope.IsEmpty then // no namespace under a default one
       xmlns := ' xmlns=""' + xmlns;
-    fDeclared.Add(declared);
+    fScopes.Add(scope);
+    if scope.Renamed <> nil then
+      Inc(fRenamedCount);
+    if scope.Rebound then
+      Inc(fReboundCount);
     Write(xmlns);
-  end;
+  end
+  // a prefix the document binds anew at this element: declared here, the outer binding untouched around it
+  else if (fReboundCount > 0) and aObject.Meta.Xmlite.IsTXmlite and (TXmlite(aObject).fXmlAttributeNamespaces <> nil) then
+    for var binding: TPair<string, string> in TXmlite(aObject).fXmlAttributeNamespaces do
+      if not binding.Key.IsEmpty and (binding.Key <> TUtility.cXmlPrefix) and not BoundHere(binding.Key, binding.Value) then
+        Write(Format(' xmlns:%s="%s"', [binding.Key, binding.Value]));
 
   for var attribute: TPropertyData in aObject.Meta.Xmlite.Attributes.Values do
     if aObject.ValueIsWritten(attribute) then
       if (attribute.Xmlite.Namespace = attribute.ParentMeta.Xmlite.Namespace) and not attribute.Xmlite.Qualified then
         WriteAttribute(attribute.Xmlite.Name, ValueText(attribute, attribute.Value[aObject]))
       else
-        WriteAttribute(attribute.Xmlite.NamePrefixed, ValueText(attribute, attribute.Value[aObject]));
+        WriteAttribute(Prefixed(attribute.Xmlite.Namespace, attribute.Xmlite.Name, attribute.Xmlite.NamePrefixed),
+          ValueText(attribute, attribute.Value[aObject]));
 
   if aObject.Meta.Xmlite.IsTXmlite and (TXmlite(aObject).fXmlAttributes <> nil) then
     for var attribute: TPair<string, string> in TXmlite(aObject).fXmlAttributes do
@@ -3535,6 +3662,11 @@ constructor TNamespace.Create(const aUri, aPrefix: string; aNaming: TNaming; con
 begin
   fUri := aUri;
   fPrefix := aPrefix;
+  // not a name XML takes as a prefix: as if none was given - the writer makes one up
+  for var i := 1 to aPrefix.Length do
+    if not (CharInSet(aPrefix[i], ['A' .. 'Z', 'a' .. 'z', '_']) or (aPrefix[i] > #127) or
+      (i > 1) and CharInSet(aPrefix[i], ['0' .. '9', '-', '.'])) then
+      fPrefix := '';
   fNaming := aNaming;
   fMemberNaming := aNaming;
   fItemNaming := cDefaultNaming;
