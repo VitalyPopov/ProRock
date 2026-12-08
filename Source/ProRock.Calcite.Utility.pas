@@ -106,6 +106,8 @@ type
     class function Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
     class function Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
     class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap; static;
+    // tables of aSheet deleted with nothing moved: a delete of no rows, GoneTables the tables' names
+    class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TReferenceMap; static;
     // whether the references after a prefix change: aPrefix as written before its ! (Data, 'My Sheet', [1]Data,
     // Data:Three), '' for none
     function Changes(const aPrefix: string): boolean;
@@ -411,6 +413,12 @@ class function TReferenceMap.Deleted(const aSheet: string; aByRows: boolean; aFi
 begin
   Result := Inserted(aSheet, aByRows, aFirst, aCount);
   Result.Change := TReferenceChange.rcDelete;
+end;
+
+class function TReferenceMap.TablesDeleted(const aSheet: string; const aTables: TArray<string>): TReferenceMap;
+begin
+  Result := Deleted(aSheet, True, 1, 0);
+  Result.GoneTables := aTables;
 end;
 
 class function TReferenceMap.SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap;

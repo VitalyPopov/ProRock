@@ -19,6 +19,7 @@ type
     fStore: TXlsxSheet;
   public
     constructor Create(aWalk: TXlsxWalk; const aName: string; aStore: TXlsxSheet);
+    property Name: string read fName;
     property Store: TXlsxSheet read fStore;
   end;
 
@@ -63,6 +64,7 @@ type
     destructor Destroy; override;
     // the next worksheet: its name and its storage (borrowed)
     function Add(const aName: string; aStore: TXlsxSheet): TXlsxWalkSheet;
+    property Book: TXlsxBook read fBook;
     property Sheets: TObjectList<TXlsxWalkSheet> read fSheets;
     property Dropped: TList<string> read fDropped;
     // what the run does with an extension it does not know on the sheet it changes

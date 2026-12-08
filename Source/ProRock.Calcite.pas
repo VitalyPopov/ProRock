@@ -450,6 +450,9 @@ type
     function GetTotals: TRange;
     function GetColumns: TColumns;
   public
+    // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
+    procedure Delete;
+
     property Sheet: TWorksheet read fSheet;
     property Name: string read GetName;
     // the whole table: the header row, the rows and the totals row
@@ -478,6 +481,9 @@ type
   public
     // False when there is none
     function Find(const aName: string; out aTable: TTable): boolean;
+    // Excel's Insert Table: Add('A1:D20'), the first row its header (an empty cell is named Column1...; one row alone takes
+    // the empty row under it). No name: Table1, Table2... EInvalidOpException when Excel would refuse (over another table)
+    function Add(const aAddress: string; const aName: string = ''): TTable;
 
     property Count: integer read GetCount;
     // raise when there is none (Find does not)
@@ -732,7 +738,8 @@ type
 implementation
 
 uses System.Math, System.Variants, System.DateUtils, System.TypInfo, System.Character, System.Generics.Defaults, System.Zip,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Formats, ProRock.Calcite.XlsxWalk, ProRock.Calcite.XlsxObjects;
+  ProRock.Calcite.Formulas, ProRock.Calcite.Formats, ProRock.Calcite.XlsxWalk, ProRock.Calcite.XlsxObjects,
+  ProRock.Calcite.XlsxTables;
 
 const
 
@@ -2642,6 +2649,21 @@ begin
   Result := fSheet.MakeRange(table.DataBottom + 1, table.Area.Left, table.Area.Bottom, table.Area.Right);
 end;
 
+procedure TTable.Delete;
+begin
+  var shown: string := fSheet.TableOf(fId).Name;
+  var why: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.Delete(walk, mine, fId);
+  finally
+    walk.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableDelete', Format('Table %s of %s not deleted: %s', [shown, fSheet.fName, why]));
+end;
+
 function TTable.GetColumns: TColumns;
 begin
   Result.fSheet := fSheet;
@@ -2676,6 +2698,22 @@ begin
       Exit(True);
     end;
   Result := False;
+end;
+
+function TTables.Add(const aAddress: string; const aName: string): TTable;
+begin
+  var area: TArea := fSheet.Range[aAddress].Area;
+  var why: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    Result.fSheet := fSheet;
+    Result.fId := TXlsxTables.Add(walk, mine, area, aName, why);
+  finally
+    walk.Free;
+  end;
+  if Result.fId = 0 then
+    fSheet.RefuseChange('TableAdd', Format('Table not added at %s of %s: %s', [area.CellsAddress, fSheet.fName, why]));
 end;
 
 function TTables.GetItemByName(const aName: string): TTable;

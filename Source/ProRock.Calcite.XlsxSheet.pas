@@ -84,6 +84,8 @@ type
 
     // in Excel's order (the sheet's tableParts), read anew at each call; aEdit: every table's part will be saved from its objects
     function Tables(aEdit: boolean = False): TArray<TXlsxTable>;
+    // the table's part, its query's and its entry on the sheet gone; the cells stay
+    procedure RemoveTable(const aTable: TXlsxTable);
     function Areas(aKind: TAreaKind): TArray<TArea>;
     function AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
     function ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellValueType;
@@ -905,6 +907,27 @@ begin
   for var table: TXlsxTable in found do
     if table.RelationshipId <> '' then
       Result := Result + [table];
+end;
+
+procedure TXlsxSheet.RemoveTable(const aTable: TXlsxTable);
+begin
+  var sheet: TWorksheetE := Objects(True);
+  if sheet.IsPresent('TableParts') then
+  begin
+    var parts: TTablePartCTList := sheet.TableParts.TablePart;
+    for var i := parts.Count - 1 downto 0 do
+      if parts[i].Id = aTable.RelationshipId then
+        parts.Delete(i);
+    if parts.Count = 0 then
+      sheet.Clear('TableParts')
+    else
+      sheet.TableParts.Count := parts.Count;
+  end;
+  var package: TPackageOoxml := fBook.Package;
+  for var query: TRelationshipOoxml in package.Relationships(aTable.Part, cQueryTable) do
+    package.RemovePart(aTable.Part, query.Part);
+  package.RemovePart(fPart, aTable.Part);
+  fFound := fFound - [akTable, akTableRow];
 end;
 
 procedure TXlsxSheet.FindMerges;

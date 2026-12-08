@@ -25,6 +25,8 @@ type
     // Excel's Insert and Delete of aMap's rows or columns on aSheet, or its Delete of aSheet (TReferenceMap.SheetDeleted;
     // a very hidden or the last visible sheet is the caller's to refuse): why when refused, nothing changed then
     function Run(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+    // tables of aSheet deleted, nothing moved (TReferenceMap.TablesDeleted): a formula naming them gets #REF!; why when refused
+    function DropTables(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
     // what the walk knows, for the coverage test: an insert's or delete's handlers in plan order, every element of
     // CT_Worksheet, the relationship types
     class function ShiftOrder: TArray<TXlsxHandlerClass>;
@@ -74,7 +76,6 @@ type
     fCleared: TList<TArea>; // the data rows kept, emptied after the move
     fKept: TList<TKeptFormula>;
     procedure ShiftTables;
-    procedure RemoveTable(aSheet: TWorksheetE; const aTable: TXlsxTable);
     function MoveColumns(aTable: TTableE; const aOld: TArea): TArray<integer>;
     procedure DropTotals(aTable: TTableE; const aOld: TArea);
     function QueryOf(const aPart: string; aEdit: boolean; out aQuery: TQueryTableE): boolean;
@@ -84,7 +85,7 @@ type
     procedure FillRows(aTable: TTableE; const aOld, aArea: TArea);
     procedure ShiftFilter(aTable: TTableE; const aOld, aArea: TArea);
     procedure ShiftSort(aTable: TTableE);
-    function PlanOthers: string;
+    function PlanOthers(aOwn: boolean): string;
     function PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
   public
     constructor Create(aWalk: TXlsxWalk); override;
@@ -300,6 +301,7 @@ const
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
     TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotsHandler, TLocalNamesHandler);
+  cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTablesHandler);
 
 // a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
 function CoordinateEmus(const aText: string; out aEmus: Int64): boolean;
@@ -423,7 +425,9 @@ end;
 function TTablesHandler.Plan: string;
 begin
   if fMap.Change = TReferenceChange.rcSheetDelete then
-    Exit(PlanOthers);
+    Exit(PlanOthers(False));
+  if fMap.Count = 0 then // tables deleted alone
+    Exit(PlanOthers(True));
   var last: integer := fMap.Last;
   for var item: TXlsxTable in fStore.Tables do
   begin
@@ -449,7 +453,7 @@ begin
         Exit(why);
     end;
   end;
-  Result := PlanOthers;
+  Result := PlanOthers(False);
 end;
 
 // Excel's refusal of a pivot table cut (its page fields above it count), '' when none is; a sheet deleted, its caches
@@ -549,10 +553,10 @@ begin
 end;
 
 // the other sheets' tables' formulas naming the sheet, in fKept; why one does not read, '' when all do
-function TTablesHandler.PlanOthers: string;
+function TTablesHandler.PlanOthers(aOwn: boolean): string;
 begin
   for var sheet: TXlsxWalkSheet in fWalk.Sheets do
-    if sheet <> fSheet then
+    if aOwn or (sheet <> fSheet) then
       for var item: TXlsxTable in sheet.Store.Tables do
         if item.Table <> nil then
           for var column: TTableColumnCT in item.Table.TableColumns.TableColumn do
@@ -655,7 +659,7 @@ end;
 // keeps none; the autofilter, its columns and sort follow
 procedure TTablesHandler.ShiftTables;
 begin
-  var sheet: TWorksheetE := fStore.Objects(True);
+  fStore.Objects(True);
   for var item: TXlsxTable in fStore.Tables(True) do
   begin
     if not item.Reads then
@@ -665,7 +669,7 @@ begin
     var area: TArea := old;
     if not fMap.MovedArea(area, False, TSheetEnd.seMoves) then
     begin
-      RemoveTable(sheet, item);
+      fStore.RemoveTable(item);
       Continue;
     end;
     var added: TArray<integer> := MoveColumns(table, old);
@@ -687,26 +691,6 @@ begin
     ShiftFilter(table, old, area);
     ShiftSort(table);
   end;
-end;
-
-// a table wholly deleted: its part and its entry on the sheet
-procedure TTablesHandler.RemoveTable(aSheet: TWorksheetE; const aTable: TXlsxTable);
-begin
-  if aSheet.IsPresent('TableParts') then
-  begin
-    var parts: TTablePartCTList := aSheet.TableParts.TablePart;
-    for var i := parts.Count - 1 downto 0 do
-      if parts[i].Id = aTable.RelationshipId then
-        parts.Delete(i);
-    if parts.Count = 0 then
-      aSheet.Clear('TableParts')
-    else
-      aSheet.TableParts.Count := parts.Count;
-  end;
-  var package: TPackageOoxml := fBook.Package;
-  for var query: TRelationshipOoxml in package.Relationships(aTable.Part, cQueryTable) do
-    package.RemovePart(aTable.Part, query.Part);
-  package.RemovePart(fStore.Part, aTable.Part);
 end;
 
 // the table's columns deleted or inserted inside it; the new columns' numbers on the sheet
@@ -1753,6 +1737,31 @@ begin
       Result := DeleteSheet
     else
       Result := Shift;
+  finally
+    FreeAndNil(fHandlers);
+  end;
+end;
+
+function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+begin
+  fSheet := aSheet;
+  fMap := aMap;
+  fHandlers := TObjectList<TXlsxHandler>.Create;
+  try
+    for var kind: TXlsxHandlerClass in cDropTables do
+      fHandlers.Add(kind.Create(Self));
+    Mapped;
+    Result := Planned;
+    if Result <> '' then
+      Exit;
+    Handler<TNamesHandler>.Apply;
+    Handler<TFormulasHandler>.ApplyRules;
+    Handler<TFormulasHandler>.Apply;
+    Handler<TTablesHandler>.Apply;
+    for var sheet: TXlsxWalkSheet in fSheets do
+      sheet.Store.Forget;
+    fBook.ValueChanged;
+    fBook.FormulaChanged;
   finally
     FreeAndNil(fHandlers);
   end;
