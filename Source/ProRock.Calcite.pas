@@ -399,6 +399,92 @@ type
   TRangeColumns = TRange.TColumns;
   TRangeRows = TRange.TRows;
 
+  // A table of a sheet (Excel's ListObject), named like a range: no Free. EInvalidOpException once the table is gone
+  TTable = record
+  public type
+    TColumn = record
+    private
+      fSheet: TWorksheet;
+      fTable, fId: integer;
+
+      function Area(aBody: boolean): TRange;
+      function GetName: string;
+      function GetRange: TRange;
+      function GetBody: TRange;
+    public
+      // the header's text
+      property Name: string read GetName;
+      // the column's cells in the table, its header and total with them; Body: the rows between
+      property Range: TRange read GetRange;
+      property Body: TRange read GetBody;
+    end;
+
+    // Table.Columns: Columns[2], Columns['Amount'] (case ignored), numbered from 1
+    TColumns = record
+    private
+      fSheet: TWorksheet;
+      fTable: integer;
+
+      function GetCount: integer;
+      function GetItem(aIndex: integer): TColumn;
+      function GetItemByName(const aName: string): TColumn;
+    public
+      // False when there is none
+      function Find(const aName: string; out aColumn: TColumn): boolean;
+
+      property Count: integer read GetCount;
+      // raise when there is none (Find does not)
+      property Items[aIndex: integer]: TColumn read GetItem; default;
+      property Items[const aName: string]: TColumn read GetItemByName; default;
+    end;
+  private
+    fSheet: TWorksheet;
+    fId: integer;
+
+    function GetName: string;
+    function GetRange: TRange;
+    function GetShowHeaders: boolean;
+    function GetShowTotals: boolean;
+    function GetHeader: TRange;
+    function GetBody: TRange;
+    function GetTotals: TRange;
+    function GetColumns: TColumns;
+  public
+    property Sheet: TWorksheet read fSheet;
+    property Name: string read GetName;
+    // the whole table: the header row, the rows and the totals row
+    property Range: TRange read GetRange;
+    property ShowHeaders: boolean read GetShowHeaders;
+    property ShowTotals: boolean read GetShowTotals;
+    // the header row and the totals row; EInvalidOpException when the table shows none
+    property Header: TRange read GetHeader;
+    property Totals: TRange read GetTotals;
+    // the rows between them
+    property Body: TRange read GetBody;
+    property Columns: TColumns read GetColumns;
+  end;
+
+  TTableColumn = TTable.TColumn;
+  TTableColumns = TTable.TColumns;
+
+  // Sheet.Tables: Tables[1], Tables['Sales'] (case ignored), in Excel's order, numbered from 1
+  TTables = record
+  private
+    fSheet: TWorksheet;
+
+    function GetCount: integer;
+    function GetItem(aIndex: integer): TTable;
+    function GetItemByName(const aName: string): TTable;
+  public
+    // False when there is none
+    function Find(const aName: string; out aTable: TTable): boolean;
+
+    property Count: integer read GetCount;
+    // raise when there is none (Find does not)
+    property Items[aIndex: integer]: TTable read GetItem; default;
+    property Items[const aName: string]: TTable read GetItemByName; default;
+  end;
+
   // the sheet's xlsx objects: Sheet.Xlsx
   TWorksheetXlsx = class
   private
@@ -441,6 +527,9 @@ type
     function GetUsedRange: TRange;
     function GetColumns: TRangeColumns;
     function GetRows: TRangeRows;
+    function GetTables: TTables;
+    function ReadTables: TArray<TXlsxTable>;
+    function TableOf(aId: integer): TXlsxTable;
     procedure SetName(const aValue: string);
     procedure ApplyStyle(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean = False);
     function MergedAt(aRow, aColumn: integer; out aArea: TArea): boolean;
@@ -480,6 +569,8 @@ type
     // whole columns and rows to format before they hold anything
     property Columns: TRangeColumns read GetColumns;
     property Rows: TRangeRows read GetRows;
+    // the sheet's tables: Sheet.Tables['Sales'].Body
+    property Tables: TTables read GetTables;
     // Excel's Freeze Panes at a cell: the rows above it and the columns left of it stay put ('A2' - the first row, 'B1' - the
     // first column); '' or 'A1' unfreezes. A sheet with several views, or an opened sheet's panes, is not changed (an issue)
     property FreezePanes: string read GetFreezePanes write SetFreezePanes;
@@ -1857,6 +1948,28 @@ begin
   Result.fRight := TUtility.cMaxColumn;
 end;
 
+function TWorksheet.GetTables: TTables;
+begin
+  Result.fSheet := Self;
+end;
+
+// the tables that read
+function TWorksheet.ReadTables: TArray<TXlsxTable>;
+begin
+  Result := nil;
+  for var table: TXlsxTable in fStore.Tables do
+    if table.Reads then
+      Result := Result + [table];
+end;
+
+function TWorksheet.TableOf(aId: integer): TXlsxTable;
+begin
+  for var table: TXlsxTable in ReadTables do
+    if table.Id = aId then
+      Exit(table);
+  raise EInvalidOpException.CreateFmt('The table is no longer on the sheet "%s"', [Name]);
+end;
+
 function TWorksheet.GetRows: TRangeRows;
 begin
   Result.fSheet := Self;
@@ -2412,6 +2525,163 @@ begin
   Result := Find(aName);
   if Result = nil then
     raise EArgumentException.CreateFmt('There is no sheet "%s"', [aName]);
+end;
+
+{ TTable.TColumn }
+
+function TTable.TColumn.Area(aBody: boolean): TRange;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  for var i := 0 to table.ColumnCount - 1 do
+    if table.ColumnId(i) = fId then
+    begin
+      var column: integer := table.Area.Left + i;
+      if aBody then
+        Exit(fSheet.MakeRange(table.DataTop, column, table.DataBottom, column));
+      Exit(fSheet.MakeRange(table.Area.Top, column, table.Area.Bottom, column));
+    end;
+  raise EInvalidOpException.CreateFmt('The column is no longer in the table "%s"', [table.Name]);
+end;
+
+function TTable.TColumn.GetName: string;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  Result := table.ColumnName(Area(False).Column - table.Area.Left);
+end;
+
+function TTable.TColumn.GetRange: TRange;
+begin
+  Result := Area(False);
+end;
+
+function TTable.TColumn.GetBody: TRange;
+begin
+  Result := Area(True);
+end;
+
+{ TTable.TColumns }
+
+function TTable.TColumns.GetCount: integer;
+begin
+  Result := fSheet.TableOf(fTable).ColumnCount;
+end;
+
+function TTable.TColumns.GetItem(aIndex: integer): TColumn;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  if (aIndex < 1) or (aIndex > table.ColumnCount) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no column %d (the table "%s" has %d)',
+      [aIndex, table.Name, table.ColumnCount]);
+  Result.fSheet := fSheet;
+  Result.fTable := fTable;
+  Result.fId := table.ColumnId(aIndex - 1);
+end;
+
+function TTable.TColumns.Find(const aName: string; out aColumn: TColumn): boolean;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  for var i := 0 to table.ColumnCount - 1 do
+    if AnsiSameText(table.ColumnName(i), aName) then
+    begin
+      aColumn := GetItem(i + 1);
+      Exit(True);
+    end;
+  aColumn := Default(TColumn);
+  Result := False;
+end;
+
+function TTable.TColumns.GetItemByName(const aName: string): TColumn;
+begin
+  if not Find(aName, Result) then
+    raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aName, fSheet.TableOf(fTable).Name]);
+end;
+
+{ TTable }
+
+function TTable.GetName: string;
+begin
+  Result := fSheet.TableOf(fId).Name;
+end;
+
+function TTable.GetRange: TRange;
+begin
+  Result := fSheet.MakeRange(fSheet.TableOf(fId).Area);
+end;
+
+function TTable.GetShowHeaders: boolean;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  Result := table.DataTop > table.Area.Top;
+end;
+
+function TTable.GetShowTotals: boolean;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  Result := table.DataBottom < table.Area.Bottom;
+end;
+
+function TTable.GetHeader: TRange;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  if table.DataTop = table.Area.Top then
+    raise EInvalidOpException.CreateFmt('The table "%s" shows no header row', [table.Name]);
+  Result := fSheet.MakeRange(table.Area.Top, table.Area.Left, table.DataTop - 1, table.Area.Right);
+end;
+
+function TTable.GetBody: TRange;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  Result := fSheet.MakeRange(table.DataTop, table.Area.Left, table.DataBottom, table.Area.Right);
+end;
+
+function TTable.GetTotals: TRange;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  if table.DataBottom = table.Area.Bottom then
+    raise EInvalidOpException.CreateFmt('The table "%s" shows no totals row', [table.Name]);
+  Result := fSheet.MakeRange(table.DataBottom + 1, table.Area.Left, table.Area.Bottom, table.Area.Right);
+end;
+
+function TTable.GetColumns: TColumns;
+begin
+  Result.fSheet := fSheet;
+  Result.fTable := fId;
+end;
+
+{ TTables }
+
+function TTables.GetCount: integer;
+begin
+  Result := Length(fSheet.ReadTables);
+end;
+
+function TTables.GetItem(aIndex: integer): TTable;
+begin
+  var tables: TArray<TXlsxTable> := fSheet.ReadTables;
+  if (aIndex < 1) or (aIndex > Length(tables)) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no table %d (the sheet "%s" has %d)',
+      [aIndex, fSheet.Name, Length(tables)]);
+  Result.fSheet := fSheet;
+  Result.fId := tables[aIndex - 1].Id;
+end;
+
+function TTables.Find(const aName: string; out aTable: TTable): boolean;
+begin
+  aTable.fSheet := fSheet;
+  aTable.fId := 0;
+  for var table: TXlsxTable in fSheet.ReadTables do
+    if AnsiSameText(table.Name, aName) then
+    begin
+      aTable.fId := table.Id;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function TTables.GetItemByName(const aName: string): TTable;
+begin
+  if not Find(aName, Result) then
+    raise EArgumentException.CreateFmt('There is no table "%s" on the sheet "%s"', [aName, fSheet.Name]);
 end;
 
 { TWorkbookXlsx }

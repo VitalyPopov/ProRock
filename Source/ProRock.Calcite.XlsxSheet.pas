@@ -20,6 +20,13 @@ type
     Area: TArea;
     DataTop, DataBottom: integer;
     function Body: TTableBody;
+    function Id: integer;
+    // as Excel shows it (displayName)
+    function Name: string;
+    // columns from 0
+    function ColumnCount: integer;
+    function ColumnId(aIndex: integer): integer;
+    function ColumnName(aIndex: integer): string;
   end;
 
   TXlsxSheet = class
@@ -75,7 +82,7 @@ type
     // from the first cell to the last one; A1 when there are none
     function UsedRange: TArea;
 
-    // read anew at each call; aEdit: every table's part will be saved from its objects
+    // in Excel's order (the sheet's tableParts), read anew at each call; aEdit: every table's part will be saved from its objects
     function Tables(aEdit: boolean = False): TArray<TXlsxTable>;
     function Areas(aKind: TAreaKind): TArray<TArea>;
     function AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
@@ -839,9 +846,35 @@ begin
   Result.DataBottom := DataBottom;
 end;
 
+function TXlsxTable.Id: integer;
+begin
+  Result := integer(Table.Id);
+end;
+
+function TXlsxTable.Name: string;
+begin
+  Result := DecodeText(string(Table.DisplayName));
+end;
+
+function TXlsxTable.ColumnCount: integer;
+begin
+  Result := Table.TableColumns.TableColumn.Count;
+end;
+
+function TXlsxTable.ColumnId(aIndex: integer): integer;
+begin
+  Result := integer(Table.TableColumns.TableColumn[aIndex].Id);
+end;
+
+function TXlsxTable.ColumnName(aIndex: integer): string;
+begin
+  Result := DecodeText(string(Table.TableColumns.TableColumn[aIndex].Name));
+end;
+
 function TXlsxSheet.Tables(aEdit: boolean): TArray<TXlsxTable>;
 begin
   Result := nil;
+  var found: TArray<TXlsxTable> := nil;
   var package: TPackageOoxml := fBook.Package;
   for var relationship: TRelationshipOoxml in package.Relationships(fPart, cTable) do
   begin
@@ -858,8 +891,20 @@ begin
       table.DataTop := table.Area.Top + integer(table.Table.HeaderRowCount);
       table.DataBottom := table.Area.Bottom - integer(table.Table.TotalsRowCount);
     end;
-    Result := Result + [table];
+    found := found + [table];
   end;
+  var sheet: TWorksheetE := Objects(False);
+  if sheet.IsPresent('TableParts') then
+    for var listed: TTablePartCT in sheet.TableParts.TablePart do
+      for var i := 0 to High(found) do
+        if found[i].RelationshipId = string(listed.Id) then
+        begin
+          Result := Result + [found[i]];
+          found[i].RelationshipId := '';
+        end;
+  for var table: TXlsxTable in found do
+    if table.RelationshipId <> '' then
+      Result := Result + [table];
 end;
 
 procedure TXlsxSheet.FindMerges;
