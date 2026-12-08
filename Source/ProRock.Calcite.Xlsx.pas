@@ -147,6 +147,8 @@ type
     property WorkbookPart: string read fWorkbookPart;
     // a formula was written since Open or New (a sheet's rename is refused then: a formula may name it)
     property FormulasWritten: boolean read fFormulasWritten;
+    // a value was written: formulas' results in the file may be stale
+    property ValuesChanged: boolean read fValuesChanged;
   end;
 
 // ST_Xstring: a character XML cannot hold is written as _xHHHH_, and so is an underscore that would read as one

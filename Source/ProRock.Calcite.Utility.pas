@@ -97,6 +97,7 @@ type
     First, Count: integer; // from row or column First, Count of them
     OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
     InName: boolean; // the formula is a defined name's
+    Unnamed: boolean; // a fill as a sort moves a row: only the references without a sheet's name change
     // tables deleted with the rows or columns (Sales) and table columns (Sales[Q1]): Excel writes #REF! for what names them
     GoneTables: TArray<string>;
     // the sheet's tables: a range in one's columns over all its data rows grows with rows inserted at its first data row or
@@ -548,7 +549,7 @@ end;
 function TReferenceMap.Changes(const aPrefix: string): boolean;
 begin
   if Change = TReferenceChange.rcFill then
-    Exit((Rows <> 0) or (Columns <> 0));
+    Exit(((Rows <> 0) or (Columns <> 0)) and (not Unnamed or (aPrefix = '')));
   if Change = TReferenceChange.rcSheetDelete then
     Exit(False); // the prefix changes: PrefixChange
   if aPrefix = '' then

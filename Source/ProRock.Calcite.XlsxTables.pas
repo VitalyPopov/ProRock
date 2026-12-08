@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.XlsxTables;
 
-// the xlsx backend's tables made, deleted, given totals and calculated columns as Excel does (internal)
+// the xlsx backend's tables made, deleted, sorted, given totals and calculated columns as Excel does (internal)
 
 interface
 
@@ -8,6 +8,12 @@ uses ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, Pro
   ProRock.Calcite.XlsxObjects;
 
 type
+  // a sort's key: the table's column from 0
+  TSortKey = record
+    Column: integer;
+    Descending: boolean;
+  end;
+
   TXlsxTables = class abstract
   public
     // Excel's ListObjects.Add over aArea of aSheet, its first row the header (one row alone takes the empty row under it);
@@ -28,12 +34,15 @@ type
     class function FormulaOf(const aTable: TXlsxTable; aIndex: integer): string; static;
     // the column with id aColumn made calculated by aText or with '' plain again; its cells are the caller's. Why when refused
     class function SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string; static;
+    // Excel's sort of the rows, the first key the main one; aStale: sorted by formulas' results that may be stale. Why when refused
+    class function Sort(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aKeys: TArray<TSortKey>;
+      out aStale: boolean): string; static;
   end;
 
 implementation
 
-uses System.SysUtils, System.Character, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Formats;
+uses System.SysUtils, System.Character, System.Math, System.Generics.Collections, System.Generics.Defaults, ProRock.Xmlite,
+  ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas;
 
 const
   cTableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
@@ -359,8 +368,8 @@ begin
   Result := integer(id);
 end;
 
-// a hyperlink, a conditional format or a note in aArea: what it is and where; False when there is none
-function Attached(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea; out aWhat, aWhere: string): boolean;
+// a hyperlink, a note or (aFormats) a conditional format in aArea: what it is and where; False when there is none
+function Attached(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea; aFormats: boolean; out aWhat, aWhere: string): boolean;
 
   function Found(const aKind, aAddress: string): boolean;
   begin
@@ -379,10 +388,11 @@ begin
     for var link: THyperlinkCT in sheet.Hyperlinks.Hyperlink do
       if Found('a hyperlink', link.Ref) then
         Exit(True);
-  for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
-    for var address: string in string(formatting.Sqref).Split([' ']) do
-      if Found('a conditional format', address) then
-        Exit(True);
+  if aFormats then
+    for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
+      for var address: string in string(formatting.Sqref).Split([' ']) do
+        if Found('a conditional format', address) then
+          Exit(True);
   for var relationship: TRelationshipOoxml in aBook.Package.Relationships(aStore.Part, cComments) do
   begin
     var comments: TCommentsE := aBook.Package.Part<TCommentsE>(relationship.Part);
@@ -398,7 +408,7 @@ end;
 function ClearBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea): string;
 begin
   var what, where: string;
-  if Attached(aBook, aStore, aArea, what, where) then
+  if Attached(aBook, aStore, aArea, True, what, where) then
     Result := Format('the table''s cells hold %s (%s): Excel clears it with them, Calcite does not yet', [what, where])
   else
     Result := '';
@@ -468,7 +478,7 @@ begin
         if area.Overlaps(strip) then
           Exit(Format(cNotYet, [cKinds[kind], area.CellsAddress]));
   var what, where: string;
-  if Attached(aBook, aStore, strip, what, where) then
+  if Attached(aBook, aStore, strip, True, what, where) then
     Exit(Format(cNotYet, [what, where]));
   var sheet: TWorksheetE := aStore.Objects(False);
   var valid: TArea;
@@ -678,5 +688,282 @@ begin
     end;
   Result := 'the column is no longer in the table';
 end;
+
+{$REGION 'the sort'}
+
+type
+  TSortKind = (skNumber, skText, skBoolean, skError, skEmpty);
+
+  // a cell as a sort compares it
+  TSortValue = record
+    Kind: TSortKind;
+    Number: Double;
+    Text: string;
+  end;
+
+  // a row a sort moves: where it is, its keys' cells
+  TSortRow = record
+    Row: integer;
+    Values: TArray<TSortValue>;
+  end;
+
+// what stands in the way of sorting the rows of aBody, '' when nothing does
+function SortBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aBody: TArea): string;
+begin
+  Result := '';
+  for var merged: TArea in aStore.Areas(akMerge) do
+    if merged.Overlaps(aBody) then
+      Exit(Format('the rows hold a merged area (%s)', [merged.CellsAddress]));
+  for var kind: TAreaKind in [akArray, akSpill, akDataTable] do
+    for var formula: TArea in aStore.Areas(kind) do
+      if formula.Overlaps(aBody) then
+        Exit(Format('the rows hold an array formula (%s): Calcite does not move one yet', [formula.CellsAddress]));
+  var what, where: string;
+  if Attached(aBook, aStore, aBody, False, what, where) then
+    Result := Format('the rows hold %s (%s): Excel moves it with its row, Calcite does not yet', [what, where]);
+end;
+
+// False: a formula with no result in the file
+function SortValue(aStore: TXlsxSheet; aCell: TCellCT; out aValue: TSortValue): boolean;
+begin
+  aValue := Default(TSortValue);
+  var value: Variant;
+  case aStore.ValueOf(aCell, value) of
+    cvEmpty:
+      begin
+        aValue.Kind := skEmpty;
+        Exit((aCell = nil) or not aCell.IsPresent('F'));
+      end;
+    cvNumber, cvDate:
+      TUtility.TryFloatFromText(string(aCell.V).Trim, aValue.Number);
+    cvText:
+      begin
+        aValue.Kind := skText;
+        aValue.Text := string(value);
+      end;
+    cvBoolean:
+      begin
+        aValue.Kind := skBoolean;
+        aValue.Number := Ord(boolean(value));
+      end;
+    cvError:
+      aValue.Kind := skError;
+  end;
+  Result := True;
+end;
+
+// Excel's order: numbers, texts (no case, the system's linguistic order), FALSE, TRUE, errors; empty cells last either way
+function CompareValues(const aLeft, aRight: TSortValue; aDescending: boolean): integer;
+begin
+  if (aLeft.Kind = skEmpty) or (aRight.Kind = skEmpty) then
+    Exit(Ord(aLeft.Kind = skEmpty) - Ord(aRight.Kind = skEmpty));
+  Result := Ord(aLeft.Kind) - Ord(aRight.Kind);
+  if Result = 0 then
+    case aLeft.Kind of
+      skNumber, skBoolean:
+        Result := CompareValue(aLeft.Number, aRight.Number);
+      skText:
+        Result := AnsiCompareText(aLeft.Text, aRight.Text);
+    end;
+  if aDescending then
+    Result := -Result;
+end;
+
+// the rows a sort moves with their keys' cells: all under a filter (Excel applies it again), else the ones not hidden
+function SortRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aKeys: TArray<TSortKey>; aFiltered: boolean;
+  out aRows: TArray<TSortRow>; out aFormulas: boolean): string;
+begin
+  Result := '';
+  aFormulas := False;
+  var count: integer := 0;
+  SetLength(aRows, aTable.DataBottom - aTable.DataTop + 1);
+  for var row := aTable.DataTop to aTable.DataBottom do
+  begin
+    if not aFiltered and aStore.AxisOf(True, row).Hidden then
+      Continue;
+    aRows[count].Row := row;
+    SetLength(aRows[count].Values, Length(aKeys));
+    for var index := 0 to High(aKeys) do
+    begin
+      var column: integer := aTable.Area.Left + aKeys[index].Column;
+      var cell: TCellCT := aStore.FindCell(row, column);
+      if not SortValue(aStore, cell, aRows[count].Values[index]) then
+        Exit(Format('the key cell %s holds a formula with no result in the file: Calcite does not calculate, Excel does ' +
+          'when it opens the file', [TUtility.CellName(row, column)]));
+      aFormulas := aFormulas or ((cell <> nil) and cell.IsPresent('F'));
+    end;
+    Inc(count);
+  end;
+  SetLength(aRows, count);
+end;
+
+// ties keep their order, descending too
+procedure SortOrder(var aRows: TArray<TSortRow>; const aKeys: TArray<TSortKey>);
+begin
+  var keys: TArray<TSortKey> := aKeys;
+  TArray.Sort<TSortRow>(aRows, TComparer<TSortRow>.Construct(
+    function(const aLeft, aRight: TSortRow): integer
+    begin
+      for var index := 0 to High(keys) do
+      begin
+        Result := CompareValues(aLeft.Values[index], aRight.Values[index], keys[index].Descending);
+        if Result <> 0 then
+          Exit;
+      end;
+      Result := aLeft.Row - aRight.Row;
+    end));
+end;
+
+// the area's shared formulas as plain ones: a moved cell takes its own text along. False: one does not read
+function UnshareIn(aStore: TXlsxSheet; const aArea: TArea): boolean;
+begin
+  var shared: TArray<cardinal> := nil;
+  var sheet: TWorksheetE := aStore.Objects(False);
+  var rows: TRowCTList := sheet.SheetData.Row;
+  var rowIndex: integer;
+  aStore.FindRow(sheet, aArea.Top, rowIndex);
+  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aArea.Bottom)) do
+  begin
+    for var cell: TCellCT in rows[rowIndex].C do
+      if cell.IsPresent('F') and (cell.F.T = stcftShared) and aArea.Holds(aArea.Top, TUtility.ColumnOf(cell.R)) and
+        ((shared = nil) or (shared[High(shared)] <> cell.F.Si)) then
+        shared := shared + [cell.F.Si];
+    Inc(rowIndex);
+  end;
+  for var index: cardinal in shared do
+    if not aStore.Unshare(index) then
+      Exit(False);
+  Result := True;
+end;
+
+// a formula moved aRows down with its row, as Excel's sort rewrites it: a copy's, the references with a sheet's name kept
+procedure MoveFormula(aCell: TCellCT; aRows: integer);
+begin
+  if aCell.F.T <> stcftNormal then
+    Exit;
+  var map: TReferenceMap := TReferenceMap.Fill(aRows, 0);
+  map.Unnamed := True;
+  var moved, why: string;
+  if ShiftFormula(DecodeText(aCell.F.XmlValue), map, moved, why) then
+    aCell.F.XmlValue := EncodeText(moved);
+end;
+
+// row aTargets[i] takes row aRows[i]'s cells in the area's columns, aHidden: its hidden mark too. True: a formula moved
+function MoveRows(aStore: TXlsxSheet; const aArea: TArea; const aRows: TArray<TSortRow>; const aTargets: TArray<integer>;
+  aHidden: boolean): boolean;
+begin
+  Result := False;
+  var sheet: TWorksheetE := aStore.Objects(True);
+  var styles: TArray<TArray<cardinal>>;
+  var cells: TArray<TArray<TCellCT>>;
+  var hidden: TArray<boolean>;
+  SetLength(styles, Length(aRows));
+  SetLength(cells, Length(aRows));
+  SetLength(hidden, Length(aRows));
+  for var index := 0 to High(aRows) do
+    if aRows[index].Row <> aTargets[index] then
+    begin
+      var source: integer := aRows[index].Row;
+      hidden[index] := aStore.AxisOf(True, source).Hidden;
+      SetLength(styles[index], aArea.Right - aArea.Left + 1);
+      for var column := aArea.Left to aArea.Right do
+        styles[index][column - aArea.Left] := aStore.EffectiveStyle(source, column);
+    end;
+  for var index := 0 to High(aRows) do
+  begin
+    var rowIndex, first: integer;
+    if (aRows[index].Row = aTargets[index]) or not aStore.FindRow(sheet, aRows[index].Row, rowIndex) then
+      Continue;
+    var row: TRowCT := sheet.SheetData.Row[rowIndex];
+    FindInRow(row, aArea.Left, first);
+    while (first < row.C.Count) and (TUtility.ColumnOf(row.C[first].R) <= aArea.Right) do
+      cells[index] := cells[index] + [row.C.Extract(row.C[first])];
+  end;
+  for var index := 0 to High(aRows) do
+  begin
+    var target: integer := aTargets[index];
+    if cells[index] <> nil then
+    begin
+      var row: TRowCT := aStore.RowEntries(target, target)[0];
+      row.Clear('Spans'); // a hint for readers, no longer true
+      for var cell: TCellCT in cells[index] do
+      begin
+        var column: integer := TUtility.ColumnOf(cell.R);
+        var at: integer;
+        cell.R := TUtility.CellName(target, column);
+        if cell.IsPresent('F') then
+        begin
+          MoveFormula(cell, target - aRows[index].Row);
+          Result := True;
+        end;
+        FindInRow(row, column, at);
+        row.C.Insert(at, cell);
+      end;
+    end;
+    if aRows[index].Row = target then
+      Continue;
+    for var column := aArea.Left to aArea.Right do
+      if aStore.EffectiveStyle(target, column) <> styles[index][column - aArea.Left] then
+        aStore.CellForStyle(target, column).S := styles[index][column - aArea.Left];
+    if aHidden and (aStore.AxisOf(True, target).Hidden <> hidden[index]) then
+    begin
+      var change: TAxisChange := Default(TAxisChange);
+      change.Aspects := [axHidden];
+      change.Value.Hidden := hidden[index];
+      aStore.ApplyAxis(True, target, target, change);
+    end;
+  end;
+  aStore.Forget;
+end;
+
+// the sort as Excel records it in the table: the header's button shows it
+procedure WriteSortState(const aTable: TXlsxTable; const aKeys: TArray<TSortKey>);
+begin
+  var table: TTableE := aTable.Table;
+  table.Clear('SortState');
+  table.SortState.Ref := TArea.Make(aTable.DataTop, aTable.Area.Left, aTable.DataBottom, aTable.Area.Right).CellsAddress;
+  for var key: TSortKey in aKeys do
+  begin
+    var condition: TSortConditionCT := TSortConditionCT.Create;
+    var column: integer := aTable.Area.Left + key.Column;
+    condition.Ref := TArea.Make(aTable.DataTop, column, aTable.DataBottom, column).CellsAddress;
+    if key.Descending then
+      condition.Descending := True;
+    table.SortState.SortCondition.Add(condition);
+  end;
+end;
+
+class function TXlsxTables.Sort(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aKeys: TArray<TSortKey>;
+  out aStale: boolean): string;
+begin
+  aStale := False;
+  var found: TXlsxTable;
+  if not FindTable(aStore, aId, True, found) then
+    Exit(cGone);
+  var body: TArea := TArea.Make(found.DataTop, found.Area.Left, found.DataBottom, found.Area.Right);
+  Result := SortBlocker(aBook, aStore, body);
+  if Result <> '' then
+    Exit;
+  var filtered: boolean := found.Table.IsPresent('AutoFilter') and (found.Table.AutoFilter.FilterColumn.Count > 0);
+  var rows: TArray<TSortRow>;
+  var formulas: boolean;
+  Result := SortRows(aStore, found, aKeys, filtered, rows, formulas);
+  if Result <> '' then
+    Exit;
+  if not UnshareIn(aStore, body) then
+    Exit('a shared formula in the rows does not read');
+  aStale := formulas and (aBook.ValuesChanged or aBook.FormulasWritten);
+  var targets: TArray<integer>;
+  SetLength(targets, Length(rows));
+  for var index := 0 to High(rows) do
+    targets[index] := rows[index].Row;
+  SortOrder(rows, aKeys);
+  if MoveRows(aStore, body, rows, targets, filtered) then
+    aBook.FormulaChanged;
+  aBook.ValueChanged;
+  WriteSortState(found, aKeys);
+end;
+
+{$ENDREGION}
 
 end.

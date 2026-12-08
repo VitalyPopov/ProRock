@@ -79,6 +79,8 @@ const
   ttStdDev = ProRock.Calcite.Aspects.ttStdDev;
   ttVar = ProRock.Calcite.Aspects.ttVar;
   ttCustom = ProRock.Calcite.Aspects.ttCustom;
+  soAscending = ProRock.Calcite.Aspects.soAscending;
+  soDescending = ProRock.Calcite.Aspects.soDescending;
   ueKeep = ProRock.Calcite.Aspects.ueKeep;
   ueDrop = ProRock.Calcite.Aspects.ueDrop;
   {$ENDREGION}
@@ -100,6 +102,7 @@ type
   // Excel's XlSheetVisibility: svVeryHidden is shown again only from code
   TSheetVisibility = ProRock.Calcite.Aspects.TSheetVisibility;
   TTableTotal = ProRock.Calcite.Aspects.TTableTotal;
+  TSortOrder = ProRock.Calcite.Aspects.TSortOrder;
   // an extension (extLst) Insert and Delete do not know on the sheet they change: kept as read, or dropped
   TUnknownExtensions = ProRock.Calcite.Aspects.TUnknownExtensions;
   // Excel's names: XlUnderlineStyle, XlHAlign, XlVAlign, XlBordersIndex, XlLineStyle, XlBorderWeight
@@ -476,6 +479,11 @@ type
   public
     // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
     procedure Delete;
+    // Excel's sort of the rows: Sort(['Due', 'Invoice']) or by numbers, Sort([1, 4]); orders: Sort(['Amount'], [soDescending])
+    procedure Sort(const aColumns: array of string); overload;
+    procedure Sort(const aColumns: array of string; const aOrders: array of TSortOrder); overload;
+    procedure Sort(const aColumns: array of integer); overload;
+    procedure Sort(const aColumns: array of integer; const aOrders: array of TSortOrder); overload;
 
     property Sheet: TWorksheet read fSheet;
     property Name: string read GetName;
@@ -2816,6 +2824,58 @@ function TTable.GetColumns: TColumns;
 begin
   Result.fSheet := fSheet;
   Result.fTable := fId;
+end;
+
+procedure TTable.Sort(const aColumns: array of string);
+begin
+  Sort(aColumns, []);
+end;
+
+procedure TTable.Sort(const aColumns: array of integer);
+begin
+  Sort(aColumns, []);
+end;
+
+procedure TTable.Sort(const aColumns: array of string; const aOrders: array of TSortOrder);
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  var numbers: TArray<integer>;
+  SetLength(numbers, Length(aColumns));
+  for var index := 0 to High(aColumns) do
+  begin
+    numbers[index] := 0;
+    for var column := table.ColumnCount - 1 downto 0 do
+      if AnsiSameText(table.ColumnName(column), aColumns[index]) then
+        numbers[index] := column + 1;
+    if numbers[index] = 0 then
+      raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aColumns[index], table.Name]);
+  end;
+  Sort(numbers, aOrders);
+end;
+
+procedure TTable.Sort(const aColumns: array of integer; const aOrders: array of TSortOrder);
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  if (Length(aColumns) = 0) or (Length(aOrders) > Length(aColumns)) then
+    raise EArgumentException.CreateFmt('Sort of the table "%s" takes a column or more, and no more orders than columns',
+      [table.Name]);
+  var keys: TArray<TSortKey>;
+  SetLength(keys, Length(aColumns));
+  for var index := 0 to High(aColumns) do
+  begin
+    if (aColumns[index] < 1) or (aColumns[index] > table.ColumnCount) then
+      raise EArgumentOutOfRangeException.CreateFmt('There is no column %d (the table "%s" has %d)',
+        [aColumns[index], table.Name, table.ColumnCount]);
+    keys[index].Column := aColumns[index] - 1;
+    keys[index].Descending := (index <= High(aOrders)) and (aOrders[index] = soDescending);
+  end;
+  var stale: boolean;
+  var why: string := TXlsxTables.Sort(fSheet.fWorkbook.fBook, fSheet.fStore, fId, keys, stale);
+  if why <> '' then
+    fSheet.RefuseChange('TableSort', Format('Table %s of %s not sorted: %s', [table.Name, fSheet.fName, why]));
+  if stale then
+    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
+      'sorted by formulas'' results as the file holds them: cells were written since Excel calculated them');
 end;
 
 { TTables }

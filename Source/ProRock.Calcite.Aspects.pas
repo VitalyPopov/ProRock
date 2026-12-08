@@ -12,6 +12,7 @@ type
   TSheetVisibility = (svVisible, svHidden, svVeryHidden);
   // a table column's total, Excel's list; ttCustom: a formula of its own
   TTableTotal = (ttNone, ttSum, ttAverage, ttCount, ttCountNumbers, ttMax, ttMin, ttStdDev, ttVar, ttCustom);
+  TSortOrder = (soAscending, soDescending);
   TUnknownExtensions = (ueKeep, ueDrop);
 
   // Excel's names: XlUnderlineStyle, XlHAlign, XlVAlign, XlBordersIndex, XlLineStyle, XlBorderWeight
