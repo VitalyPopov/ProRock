@@ -129,7 +129,7 @@ Nothing to hunt for by hand.
 | | What it is | You get it |
 |---|---|---|
 | **ProRocket Lite** | the generator: XSD and WSDL in, Delphi units out, GUI and command line | a [free download](prorocket-lite/index.md), also for commercial use |
-| **ProRock** | the library the units compile against, pure Delphi source | open source (Apache 2.0): add its `Source` folder to the search path |
+| **ProRock** | the library the units compile against, pure Delphi source | open source (Apache 2.0): add its `Source` and `Source\Models` folders to the search path |
 | **Your units** | the generated classes | the code is yours, no strings attached |
 
 Try it on your own schema: [from an XSD](getting-started.md#xml) or [from a WSDL](getting-started.md#soap).

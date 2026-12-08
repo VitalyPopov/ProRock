@@ -104,5 +104,5 @@ Units you generate with [ProRocket Lite](../prorocket-lite/index.md):
 
 More: [Generated code](../generated-code.md).
 
-ProRock comes with generated units of its own in `Source`, such as `ProRock.Xmlite.Schema.Envelope` for SOAP and
+ProRock comes with generated units of its own in `Source\Models`, such as `ProRock.Xmlite.Schema.Envelope` for SOAP and
 `ProRock.Xmlite.Schema.Ooxml.Sml` for Excel. Calcite and Soapite use them; you rarely name them.

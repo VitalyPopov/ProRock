@@ -35,9 +35,15 @@ four ways.
 - **The zip**: the source of the [latest release](https://github.com/VitalyPopov/ProRock/releases/latest), unpacked to
   `ThirdParty\ProRock`.
 
-With a clone, a submodule or the zip, add `ThirdParty\ProRock\Source` to the project's search path, in the **Base**
-configuration (**Project Options > Delphi Compiler > Search path**). DPM sets the path itself, and the debugger steps into
-the sources as with a clone. Nothing else to set up.
+With a clone, a submodule or the zip, add two folders to the project's search path, in the **Base** configuration
+(**Project Options > Delphi Compiler > Search path**):
+
+```
+ThirdParty\ProRock\Source;ThirdParty\ProRock\Source\Models
+```
+
+`Source` holds the library, `Source\Models` the generated units that come with it (SOAP, Excel's schemas). DPM sets the
+paths itself, and the debugger steps into the sources as with a clone. Nothing else to set up.
 
 ## Excel workbooks { #excel }
 
@@ -101,7 +107,7 @@ You get two units:
 
 ### 3. Set up the project
 
-Add the `Generated` folder to the search path, next to ProRock's `Source`.
+Add the `Generated` folder to the search path, next to ProRock's `Source` and `Source\Models`.
 
 ### 4. Call the service
 

@@ -161,7 +161,7 @@ breaks it.
 
 What the application says about the document (`docProps/app.xml`) - its name, and the titles of its parts: the sheets of a
 workbook, the slides of a presentation - is read into the classes generated from the official schema
-(`shared-documentPropertiesExtended.xsd`, ECMA-376 Part 4; the unit ships in `Source`). The part is found through the
+(`shared-documentPropertiesExtended.xsd`, ECMA-376 Part 4; the unit ships in `Source\Models`). The part is found through the
 package's relationships, and `Part<T>` reads it:
 
 ```pascal

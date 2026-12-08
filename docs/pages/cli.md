@@ -14,8 +14,8 @@ ProRocketCli.exe -o Generated main.xsd imported.xsd
 ```
 
 Give the main XSD or WSDL and the files it imports and includes. If a file is missing, a problem line names it: add it and run
-again. Then use the units from `Generated`, with the `Source` folder of the ProRock release named in the unit header on the
-search path.
+again. Then use the units from `Generated`, with the `Source` and `Source\Models` folders of the ProRock release named in
+the unit header on the search path.
 
 !!! tip "Working with an AI coding assistant?"
     Point it to **`CLI.md`** in the zip, or to the same text [here](cli-full.md): how to verify the download's SHA-256, ask you before

@@ -42,6 +42,8 @@ templates:
       # the sources beside the compiled units: the IDE opens and steps into them
       - src: ./Source/*.pas
         copyToLib: true
+      - src: ./Source/Models/*.pas
+        copyToLib: true
       - src: ./packages/$packagesource$/*.dproj
       - src: ./packages/$packagesource$/*.dpk
     build:

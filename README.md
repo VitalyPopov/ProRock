@@ -61,7 +61,8 @@ end;
 
 - **The zip**: the source of the [latest release](https://github.com/VitalyPopov/ProRock/releases/latest).
 
-With a clone, a submodule or the zip, add `ThirdParty\ProRock\Source` to the project's search path; DPM sets it itself.
+With a clone, a submodule or the zip, add `ThirdParty\ProRock\Source` and `ThirdParty\ProRock\Source\Models` to the project's
+search path; DPM sets them itself.
 
 Getting started, the documentation, samples and the free code generator: **[prorock.rocks](https://prorock.rocks/)**
 
