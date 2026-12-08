@@ -22,6 +22,12 @@ function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aRe
 // a stored formula as Excel's Formula shows it (prefixes dropped); as it is when it does not read
 function ShownFormula(const aStored: string): string;
 
+type
+  TTableColumnTest = reference to function(const aTable, aColumn: string): boolean;
+
+// table references as a file holds them: [@Qty] is Sales[[#This Row],[Qty]], a nameless one takes aTable ('' - False, aWhy)
+function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
+
 // how a formula on aFormulaSheet ('' for a defined name's) changes with rows or columns of aSheet inserted (aCount > 0) or
 // deleted from aFirst
 function ShiftMap(const aFormulaSheet, aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
@@ -1504,6 +1510,76 @@ begin
       aResult := output.Done
     else
       aResult := aFormula;
+  finally
+    output.Builder.Free;
+  end;
+end;
+
+// the brackets of Excel's short spelling as a file holds them ('' - not short): [@], [@Qty], [@[Qty]:[Price]]
+function ThisRowBrackets(const aInner, aTable: string; const aIsColumn: TTableColumnTest): string;
+begin
+  Result := '';
+  if not aInner.StartsWith('@') then
+    Exit;
+  var rest: string := aInner.Substring(1).Trim;
+  if rest = '' then
+    Result := '[#This Row]'
+  else if rest[1] = '[' then
+    Result := '[[#This Row],' + rest + ']'
+  else
+    Result := '[[#This Row],[' + rest + ']]';
+  if ((rest = '') or (rest[1] <> '[')) and Assigned(aIsColumn) then
+  begin // a file does not escape @: a column of this very name is meant
+    var name: string := '';
+    var index: integer := 1;
+    while index <= aInner.Length do
+    begin
+      if (aInner[index] = '''') and (index < aInner.Length) then
+        Inc(index);
+      name := name + aInner[index];
+      Inc(index);
+    end;
+    if aIsColumn(aTable, name) then
+      Result := '';
+  end;
+end;
+
+function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
+var
+  scanner: TFormulaScanner;
+  token: TFormulaToken;
+  output: TTextCopy;
+begin
+  aResult := aFormula;
+  aWhy := '';
+  if Pos('[', aFormula) = 0 then
+    Exit(True);
+  scanner := TFormulaScanner.Create(aFormula);
+  output.Start(aFormula);
+  try
+    while scanner.Next(token) do
+      if (token.Kind = fkTable) and (token.Prefix = 0) then
+      begin
+        var name: string := Copy(aFormula, token.Start, token.NameFinish - token.Start);
+        var nameless: boolean := name = '';
+        if nameless then
+          name := aTable;
+        if name = '' then
+        begin
+          aWhy := 'a table''s columns without the table''s name (' + Copy(aFormula, token.Start, token.Finish - token.Start) +
+            ') in a cell outside a table';
+          Exit(False);
+        end;
+        var brackets: string := ThisRowBrackets(Copy(aFormula, token.NameFinish + 1, token.Finish - token.NameFinish - 2), name,
+          aIsColumn);
+        if brackets <> '' then
+          output.Replace(token.Start, token.Finish, name + brackets)
+        else if nameless then
+          output.Replace(token.Start, token.Finish, name + Copy(aFormula, token.Start, token.Finish - token.Start));
+      end;
+    if scanner.Error = '' then
+      aResult := output.Done;
+    Result := True;
   finally
     output.Builder.Free;
   end;

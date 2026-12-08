@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.XlsxTables;
 
-// the xlsx backend's tables made, deleted and given totals as Excel does (internal)
+// the xlsx backend's tables made, deleted, given totals and calculated columns as Excel does (internal)
 
 interface
 
@@ -24,6 +24,10 @@ type
       const aText: string): string; static;
     // column aIndex (from 0): its function and its label
     class function TotalOf(const aTable: TXlsxTable; aIndex: integer; out aText: string): TTableTotal; static;
+    // column aIndex's (from 0) formula as the file stores it, the first body row's; '' - not a calculated column
+    class function FormulaOf(const aTable: TXlsxTable; aIndex: integer): string; static;
+    // the column with id aColumn made calculated by aText or with '' plain again; its cells are the caller's. Why when refused
+    class function SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string; static;
   end;
 
 implementation
@@ -647,6 +651,32 @@ begin
   for var total: TTableTotal := Low(TTableTotal) to High(TTableTotal) do
     if cTotalKinds[total] = column.TotalsRowFunction then
       Result := total;
+end;
+
+class function TXlsxTables.FormulaOf(const aTable: TXlsxTable; aIndex: integer): string;
+begin
+  var column: TTableColumnCT := aTable.Table.TableColumns.TableColumn[aIndex];
+  if column.IsPresent('CalculatedColumnFormula') then
+    Result := DecodeText(column.CalculatedColumnFormula.XmlValue)
+  else
+    Result := '';
+end;
+
+class function TXlsxTables.SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string;
+begin
+  var found: TXlsxTable;
+  if not FindTable(aStore, aId, True, found) then
+    Exit(cGone);
+  for var index := 0 to found.ColumnCount - 1 do
+    if found.ColumnId(index) = aColumn then
+    begin
+      var column: TTableColumnCT := found.Table.TableColumns.TableColumn[index];
+      column.Clear('CalculatedColumnFormula');
+      if aText <> '' then
+        column.CalculatedColumnFormula.XmlValue := EncodeText(aText);
+      Exit('');
+    end;
+  Result := 'the column is no longer in the table';
 end;
 
 end.

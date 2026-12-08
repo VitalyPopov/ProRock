@@ -427,6 +427,8 @@ type
       procedure SetTotal(aValue: TTableTotal);
       procedure SetTotalText(const aValue: string);
       procedure WriteTotal(aValue: TTableTotal; const aText: string);
+      function GetFormula: string;
+      procedure SetFormula(const aValue: string);
     public
       // the header's text
       property Name: string read GetName;
@@ -436,6 +438,8 @@ type
       // the totals row's cell: Total := ttSum or a label, TotalText := 'Total' (one replaces the other); ttCustom is only read
       property Total: TTableTotal read GetTotal write SetTotal;
       property TotalText: string read GetTotalText write SetTotalText;
+      // Excel's calculated column: Formula := '=[@Qty]*[@Price]' fills the body, rows inserted later take it; '' empties it
+      property Formula: string read GetFormula write SetFormula;
     end;
 
     // Table.Columns: Columns[2], Columns['Amount'] (case ignored), numbered from 1
@@ -533,6 +537,9 @@ type
 
     function GetXlsx: TWorksheetXlsx;
     function FormatAt(aRow, aColumn: integer): TCellFormat;
+    function TableNameAt(aRow, aColumn: integer): string;
+    function HasTableColumn(const aTable, aColumn: string): boolean;
+    function ReadFormula(aRow, aColumn: integer; const aFormula: string; out aText, aWhy, aUnknown: string): boolean;
     function CheckFormula(aRow, aColumn: integer; const aFormula: Variant; out aText: string): boolean;
     function Blocker(aRow, aColumn: integer; const aTarget: TRange; out aCode, aWhy: string): boolean;
     function CanWrite(aRow, aColumn: integer; const aTarget: TRange): boolean;
@@ -1762,21 +1769,61 @@ begin
     fWorkbook.fBook.IsLockedStyle(fStore.EffectiveStyle(aRow, aColumn));
 end;
 
-// the text to store - without its =, checked, Excel's prefixes added; False: refused at the cell. A function Excel does not
-// have is written with a warning: a local name (SUMME) is one, a VBA or add-in function too
+// the name of the table the cell is in, '' when in none
+function TWorksheet.TableNameAt(aRow, aColumn: integer): string;
+begin
+  for var table: TXlsxTable in fStore.Tables do
+    if table.Reads and table.Area.Holds(aRow, aColumn) then
+      Exit(table.Name);
+  Result := '';
+end;
+
+function TWorksheet.HasTableColumn(const aTable, aColumn: string): boolean;
+begin
+  for var index := 1 to fWorkbook.Worksheets.Count do
+    for var table: TXlsxTable in fWorkbook.Worksheets[index].fStore.Tables do
+      if table.Reads and AnsiSameText(table.Name, aTable) then
+        for var i := 0 to table.ColumnCount - 1 do
+          if AnsiSameText(table.ColumnName(i), aColumn) then
+            Exit(True);
+  Result := False;
+end;
+
+// a formula for the cell as the file stores it: checked, prefixed, [@Qty] in the file's spelling. False with aWhy when refused
+function TWorksheet.ReadFormula(aRow, aColumn: integer; const aFormula: string; out aText, aWhy, aUnknown: string): boolean;
+begin
+  var text: string := aFormula;
+  if text.StartsWith('=') then
+    text := text.Substring(1);
+  aText := '';
+  aUnknown := '';
+  if text.Length + 1 > TUtility.cMaxFormula then
+  begin
+    aWhy := Format('%d characters, Excel''s formulas hold up to %d', [text.Length + 1, TUtility.cMaxFormula]);
+    Exit(False);
+  end;
+  Result := StoredFormula(text, aText, aWhy, aUnknown);
+  if not Result then
+    aWhy := 'not a formula Excel reads: ' + aWhy
+  else if Pos('[', aText) > 0 then
+  begin
+    Result := StoredTables(aText, TableNameAt(aRow, aColumn), HasTableColumn, text, aWhy);
+    if Result then
+      aText := text
+    else
+      aWhy := 'not a formula Excel reads: ' + aWhy;
+  end;
+end;
+
+// the text to store; False: refused at the cell. A function Excel does not have (a local name, an add-in's): a warning
 function TWorksheet.CheckFormula(aRow, aColumn: integer; const aFormula: Variant; out aText: string): boolean;
 begin
   Result := False;
   if not VarIsStr(aFormula) then
     raise EArgumentException.CreateFmt('A formula is a string, not a Variant of type %d', [VarType(aFormula)]);
-  var text: string := aFormula;
-  if text.StartsWith('=') then
-    text := text.Substring(1);
   var why, unknown: string;
-  if text.Length + 1 > TUtility.cMaxFormula then
-    Refuse(aRow, aColumn, 'Formula', Format('%d characters, Excel''s formulas hold up to %d', [text.Length + 1, TUtility.cMaxFormula]))
-  else if not StoredFormula(text, aText, why, unknown) then
-    Refuse(aRow, aColumn, 'Formula', 'not a formula Excel reads: ' + why)
+  if not ReadFormula(aRow, aColumn, aFormula, aText, why, unknown) then
+    Refuse(aRow, aColumn, 'Formula', why)
   else
   begin
     if unknown <> '' then
@@ -2617,6 +2664,46 @@ end;
 procedure TTable.TColumn.SetTotalText(const aValue: string);
 begin
   WriteTotal(ttNone, aValue);
+end;
+
+function TTable.TColumn.GetFormula: string;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  Result := TXlsxTables.FormulaOf(table, Area(False).Column - table.Area.Left);
+  if Result <> '' then
+    Result := '=' + ShownFormula(Result);
+end;
+
+// the whole body or nothing: every cell takes the formula, as Excel fills a column, values and other formulas overwritten
+procedure TTable.TColumn.SetFormula(const aValue: string);
+begin
+  var body: TRange := Area(True);
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  var shown: string := Format('%s[%s] of %s', [table.Name, GetName, fSheet.fName]);
+  var text, why, unknown, code: string;
+  if (aValue <> '') and not fSheet.ReadFormula(body.fTop, body.fLeft, aValue, text, why, unknown) then
+    fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s', [shown, why]));
+  for var row := body.fTop to body.fBottom do
+    if fSheet.Blocker(row, body.fLeft, body, code, why) then
+      fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s is %s', [shown,
+        TUtility.CellName(row, body.fLeft), why]));
+  why := TXlsxTables.SetFormula(fSheet.fStore, fTable, fId, text);
+  if why <> '' then
+    fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s', [shown, why]));
+  if text = '' then
+    body.ClearContents
+  else
+  begin
+    if unknown <> '' then
+      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Function', fSheet.fName + '!' + body.Address,
+        unknown + ' is not one of Excel''s functions (English)');
+    for var row := body.fTop to body.fBottom do
+    begin
+      var moved: string;
+      ShiftFormula(text, TReferenceMap.Fill(row - body.fTop, 0), moved, why);
+      fSheet.WriteFormula(row, body.fLeft, moved, body);
+    end;
+  end;
 end;
 
 { TTable.TColumns }
