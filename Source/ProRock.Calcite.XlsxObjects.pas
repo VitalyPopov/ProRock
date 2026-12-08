@@ -74,7 +74,7 @@ type
     fCleared: TList<TArea>; // the data rows kept, emptied after the move
     fKept: TList<TKeptFormula>;
     procedure ShiftTables;
-    procedure RemoveTable(aSheet: TWorksheetE; const aRelationship: TRelationshipOoxml);
+    procedure RemoveTable(aSheet: TWorksheetE; const aTable: TXlsxTable);
     function MoveColumns(aTable: TTableE; const aOld: TArea): TArray<integer>;
     procedure DropTotals(aTable: TTableE; const aOld: TArea);
     function QueryOf(const aPart: string; aEdit: boolean; out aQuery: TQueryTableE): boolean;
@@ -425,32 +425,30 @@ begin
   if fMap.Change = TReferenceChange.rcSheetDelete then
     Exit(PlanOthers);
   var last: integer := fMap.Last;
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cTable) then
+  for var item: TXlsxTable in fStore.Tables do
+  begin
+    if not item.Reads then
+      Exit(Format('a table that does not read (%s)', [item.Part]));
+    var table: TTableE := item.Table;
+    var area: TArea := item.Area;
+    if IfThen(fMap.ByRows, area.Bottom, area.Right) < fMap.First then
+      Continue;
+    if table.TableType = stttXml then
+      Exit(Format('a table from an XML map (%s, %s), which Calcite does not move yet', [table.Name, area.CellsAddress]));
+    var query: TQueryTableE;
+    if (table.TableType = stttQueryTable) and not QueryOf(item.Part, False, query) then
+      Exit(Format('a table''s query that does not read (%s)', [table.Name]));
+    if fMap.ByRows and (fMap.Delta < 0) and (table.HeaderRowCount > 0) and (fMap.First < area.Top + integer(table.HeaderRowCount)) and
+      (last >= area.Top) and ((fMap.First > area.Top) or (last < area.Bottom)) then
+      Exit(Format('the header row of a table (%s, %s): Excel deletes it only with the whole table', [table.Name,
+        area.CellsAddress]));
+    if table.IsPresent('AutoFilter') then
     begin
-      var table: TTableE := package.Part<TTableE>(relationship.Part);
-      var area: TArea;
-      if (table = nil) or not TArea.TryParse(table.Ref, area) then
-        Exit(Format('a table that does not read (%s)', [relationship.Part]));
-      if IfThen(fMap.ByRows, area.Bottom, area.Right) < fMap.First then
-        Continue;
-      if table.TableType = stttXml then
-        Exit(Format('a table from an XML map (%s, %s), which Calcite does not move yet', [table.Name, area.CellsAddress]));
-      var query: TQueryTableE;
-      if (table.TableType = stttQueryTable) and not QueryOf(relationship.Part, False, query) then
-        Exit(Format('a table''s query that does not read (%s)', [table.Name]));
-      if fMap.ByRows and (fMap.Delta < 0) and (table.HeaderRowCount > 0) and (fMap.First < area.Top + integer(table.HeaderRowCount)) and
-        (last >= area.Top) and ((fMap.First > area.Top) or (last < area.Bottom)) then
-        Exit(Format('the header row of a table (%s, %s): Excel deletes it only with the whole table', [table.Name,
-          area.CellsAddress]));
-      if table.IsPresent('AutoFilter') then
-      begin
-        var why: string := FilterRefusal(table.AutoFilter, area, 'table', table.Name, fMap);
-        if why <> '' then
-          Exit(why);
-      end;
+      var why: string := FilterRefusal(table.AutoFilter, area, 'table', table.Name, fMap);
+      if why <> '' then
+        Exit(why);
     end;
+  end;
   Result := PlanOthers;
 end;
 
@@ -553,24 +551,20 @@ end;
 // the other sheets' tables' formulas naming the sheet, in fKept; why one does not read, '' when all do
 function TTablesHandler.PlanOthers: string;
 begin
-  var package: TPackageOoxml := fBook.Package;
   for var sheet: TXlsxWalkSheet in fWalk.Sheets do
     if sheet <> fSheet then
-      for var relationship: TRelationshipOoxml in package.Relationships(sheet.Store.Part, cTable) do
-      begin
-        var table: TTableE := package.Part<TTableE>(relationship.Part);
-        if table <> nil then
-          for var column: TTableColumnCT in table.TableColumns.TableColumn do
+      for var item: TXlsxTable in sheet.Store.Tables do
+        if item.Table <> nil then
+          for var column: TTableColumnCT in item.Table.TableColumns.TableColumn do
           begin
             Result := '';
             if column.IsPresent('CalculatedColumnFormula') then
-              Result := PlanFormula(relationship.Part, column.CalculatedColumnFormula);
+              Result := PlanFormula(item.Part, column.CalculatedColumnFormula);
             if (Result = '') and column.IsPresent('TotalsRowFormula') then
-              Result := PlanFormula(relationship.Part, column.TotalsRowFormula);
+              Result := PlanFormula(item.Part, column.TotalsRowFormula);
             if Result <> '' then
               Exit;
           end;
-      end;
   Result := '';
 end;
 
@@ -607,36 +601,25 @@ end;
 // bodies, for the formulas naming them; a sheet deleted, all its tables
 procedure TTablesHandler.Complete(var aMap: TReferenceMap);
 begin
-  var package: TPackageOoxml := fBook.Package;
+  var tables: TArray<TXlsxTable> := fStore.Tables;
   if aMap.Change = TReferenceChange.rcSheetDelete then
   begin
-    for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part, cTable) do
-    begin
-      var table: TTableE := package.Part<TTableE>(relationship.Part);
-      if table <> nil then
-        aMap.GoneTables := aMap.GoneTables + [string(table.Name)];
-    end;
+    for var item: TXlsxTable in tables do
+      if item.Table <> nil then
+        aMap.GoneTables := aMap.GoneTables + [string(item.Table.Name)];
     Exit;
   end;
   if aMap.ByRows and (aMap.Change = TReferenceChange.rcDelete) then
   begin
     var last: integer := aMap.Last;
-    for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-      if relationship.&Type.EndsWith(cTable) then
+    for var item: TXlsxTable in tables do
+      if item.Reads and (item.DataTop > item.Area.Top) and (item.DataTop <= item.DataBottom) and (aMap.First = item.DataTop) and
+        (last >= item.DataBottom) then
       begin
-        var table: TTableE := package.Part<TTableE>(relationship.Part);
-        var area: TArea;
-        if (table = nil) or not TArea.TryParse(table.Ref, area) or
-          (table.HeaderRowCount = 0) then
-          Continue;
-        var dataTop: integer := area.Top + integer(table.HeaderRowCount);
-        var dataBottom: integer := area.Bottom - integer(table.TotalsRowCount);
-        if (dataTop <= dataBottom) and (aMap.First = dataTop) and (last >= dataBottom) then
-        begin
-          area.Top := dataTop;
-          area.Bottom := dataTop;
-          fCleared.Add(area);
-        end;
+        var area: TArea := item.Area;
+        area.Top := item.DataTop;
+        area.Bottom := item.DataTop;
+        fCleared.Add(area);
       end;
     if fCleared.Count > 0 then
     begin
@@ -647,33 +630,22 @@ begin
   var gone: TArray<string> := nil;
   var bodies: TArray<TTableBody> := nil;
   var last: integer := aMap.Last;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cTable) then
-    begin
-      var table: TTableE := package.Part<TTableE>(relationship.Part);
-      var area: TArea;
-      if (table = nil) or not TArea.TryParse(table.Ref, area) then
-        Continue; // the plan refuses it
-      var body: TTableBody;
-      body.Left := area.Left;
-      body.Right := area.Right;
-      body.Top := area.Top;
-      body.Bottom := area.Bottom;
-      body.DataTop := area.Top + integer(table.HeaderRowCount);
-      body.DataBottom := area.Bottom - integer(table.TotalsRowCount);
-      bodies := bodies + [body];
-      if aMap.Delta > 0 then
-        Continue;
-      if not aMap.MovedArea(area, False, TSheetEnd.seMoves) then
-        gone := gone + [string(table.Name)]
-      else if not aMap.ByRows then
-      begin
-        TArea.TryParse(table.Ref, area);
-        for var index := 0 to table.TableColumns.TableColumn.Count - 1 do
-          if (area.Left + index >= aMap.First) and (area.Left + index <= last) then
-            gone := gone + [table.Name + '[' + table.TableColumns.TableColumn[index].Name + ']'];
-      end;
-    end;
+  for var item: TXlsxTable in tables do
+  begin
+    if not item.Reads then
+      Continue; // the plan refuses it
+    var table: TTableE := item.Table;
+    bodies := bodies + [item.Body];
+    if aMap.Delta > 0 then
+      Continue;
+    var area: TArea := item.Area;
+    if not aMap.MovedArea(area, False, TSheetEnd.seMoves) then
+      gone := gone + [string(table.Name)]
+    else if not aMap.ByRows then
+      for var index := 0 to table.TableColumns.TableColumn.Count - 1 do
+        if (item.Area.Left + index >= aMap.First) and (item.Area.Left + index <= last) then
+          gone := gone + [table.Name + '[' + table.TableColumns.TableColumn[index].Name + ']'];
+  end;
   aMap.GoneTables := gone;
   aMap.Bodies := bodies;
 end;
@@ -684,24 +656,21 @@ end;
 procedure TTablesHandler.ShiftTables;
 begin
   var sheet: TWorksheetE := fStore.Objects(True);
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
+  for var item: TXlsxTable in fStore.Tables(True) do
   begin
-    if not relationship.&Type.EndsWith(cTable) then
+    if not item.Reads then
       Continue;
-    var table: TTableE := package.EditPart<TTableE>(relationship.Part);
-    var old: TArea;
-    if not TArea.TryParse(table.Ref, old) then
-      Continue;
+    var table: TTableE := item.Table;
+    var old: TArea := item.Area;
     var area: TArea := old;
     if not fMap.MovedArea(area, False, TSheetEnd.seMoves) then
     begin
-      RemoveTable(sheet, relationship);
+      RemoveTable(sheet, item);
       Continue;
     end;
     var added: TArray<integer> := MoveColumns(table, old);
     if not fMap.ByRows and (table.TableType = stttQueryTable) then
-      ShiftQueryFields(table, relationship.Part);
+      ShiftQueryFields(table, item.Part);
     DropTotals(table, old);
     for var column: TTableColumnCT in table.TableColumns.TableColumn do
     begin
@@ -721,13 +690,13 @@ begin
 end;
 
 // a table wholly deleted: its part and its entry on the sheet
-procedure TTablesHandler.RemoveTable(aSheet: TWorksheetE; const aRelationship: TRelationshipOoxml);
+procedure TTablesHandler.RemoveTable(aSheet: TWorksheetE; const aTable: TXlsxTable);
 begin
   if aSheet.IsPresent('TableParts') then
   begin
     var parts: TTablePartCTList := aSheet.TableParts.TablePart;
     for var i := parts.Count - 1 downto 0 do
-      if parts[i].Id = aRelationship.Id then
+      if parts[i].Id = aTable.RelationshipId then
         parts.Delete(i);
     if parts.Count = 0 then
       aSheet.Clear('TableParts')
@@ -735,9 +704,9 @@ begin
       aSheet.TableParts.Count := parts.Count;
   end;
   var package: TPackageOoxml := fBook.Package;
-  for var query: TRelationshipOoxml in package.Relationships(aRelationship.Part, cQueryTable) do
-    package.RemovePart(aRelationship.Part, query.Part);
-  package.RemovePart(fStore.Part, aRelationship.Part);
+  for var query: TRelationshipOoxml in package.Relationships(aTable.Part, cQueryTable) do
+    package.RemovePart(aTable.Part, query.Part);
+  package.RemovePart(fStore.Part, aTable.Part);
 end;
 
 // the table's columns deleted or inserted inside it; the new columns' numbers on the sheet

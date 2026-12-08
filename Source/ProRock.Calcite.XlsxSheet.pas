@@ -12,6 +12,16 @@ type
   // rows: their header and totals rows), pivot tables (with their page fields above), merged areas
   TAreaKind = (akArray, akSpill, akDataTable, akTable, akTableRow, akPivot, akMerge);
 
+  // a table of the sheet; Table nil: its part does not read, Reads False: its ref does not either
+  TXlsxTable = record
+    Part, RelationshipId: string;
+    Table: TTableE;
+    Reads: boolean;
+    Area: TArea;
+    DataTop, DataBottom: integer;
+    function Body: TTableBody;
+  end;
+
   TXlsxSheet = class
   private
     fBook: TXlsxBook;
@@ -65,6 +75,8 @@ type
     // from the first cell to the last one; A1 when there are none
     function UsedRange: TArea;
 
+    // read anew at each call; aEdit: every table's part will be saved from its objects
+    function Tables(aEdit: boolean = False): TArray<TXlsxTable>;
     function Areas(aKind: TAreaKind): TArray<TArea>;
     function AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
     function ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellValueType;
@@ -786,41 +798,68 @@ begin
   fAreas[akTable] := nil;
   fAreas[akTableRow] := nil;
   fAreas[akPivot] := nil;
-  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fPart) do
+  for var table: TXlsxTable in Tables do
+    if table.Reads then
+    begin
+      fAreas[akTable] := fAreas[akTable] + [table.Area];
+      var row: TArea := table.Area;
+      if table.DataTop > table.Area.Top then
+      begin
+        row.Bottom := table.DataTop - 1;
+        fAreas[akTableRow] := fAreas[akTableRow] + [row];
+      end;
+      if table.DataBottom < table.Area.Bottom then
+      begin
+        row.Top := table.DataBottom + 1;
+        row.Bottom := table.Area.Bottom;
+        fAreas[akTableRow] := fAreas[akTableRow] + [row];
+      end;
+    end;
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fPart, cPivotTable) do
   begin
     var area: TArea;
-    if relationship.&Type.EndsWith(cTable) then
+    var pivot: TPivotTableDefinitionE := fBook.Package.Part<TPivotTableDefinitionE>(relationship.Part);
+    if (pivot <> nil) and TArea.TryParse(pivot.Location.Ref, area) then
     begin
-      var table: TTableE := fBook.Package.Part<TTableE>(relationship.Part);
-      if (table <> nil) and TArea.TryParse(table.Ref, area) then
-      begin
-        var whole: TArea := area;
-        fAreas[akTable] := fAreas[akTable] + [whole];
-        if table.HeaderRowCount > 0 then
-        begin
-          area.Bottom := whole.Top + integer(table.HeaderRowCount) - 1;
-          fAreas[akTableRow] := fAreas[akTableRow] + [area];
-        end;
-        if table.TotalsRowCount > 0 then
-        begin
-          area.Top := whole.Bottom - integer(table.TotalsRowCount) + 1;
-          area.Bottom := whole.Bottom;
-          fAreas[akTableRow] := fAreas[akTableRow] + [area];
-        end;
-      end;
-    end
-    else if relationship.&Type.EndsWith(cPivotTable) then
-    begin
-      var pivot: TPivotTableDefinitionE := fBook.Package.Part<TPivotTableDefinitionE>(relationship.Part);
-      if (pivot <> nil) and TArea.TryParse(pivot.Location.Ref, area) then
-      begin
-        if pivot.Location.RowPageCount > 0 then // the page fields and a blank row
-          area.Top := Max(1, area.Top - integer(pivot.Location.RowPageCount) - 1);
-        fAreas[akPivot] := fAreas[akPivot] + [area];
-      end;
+      if pivot.Location.RowPageCount > 0 then // the page fields and a blank row
+        area.Top := Max(1, area.Top - integer(pivot.Location.RowPageCount) - 1);
+      fAreas[akPivot] := fAreas[akPivot] + [area];
     end;
   end;
   fFound := fFound + [akTable, akTableRow, akPivot];
+end;
+
+function TXlsxTable.Body: TTableBody;
+begin
+  Result.Left := Area.Left;
+  Result.Right := Area.Right;
+  Result.Top := Area.Top;
+  Result.Bottom := Area.Bottom;
+  Result.DataTop := DataTop;
+  Result.DataBottom := DataBottom;
+end;
+
+function TXlsxSheet.Tables(aEdit: boolean): TArray<TXlsxTable>;
+begin
+  Result := nil;
+  var package: TPackageOoxml := fBook.Package;
+  for var relationship: TRelationshipOoxml in package.Relationships(fPart, cTable) do
+  begin
+    var table: TXlsxTable := Default(TXlsxTable);
+    table.Part := relationship.Part;
+    table.RelationshipId := relationship.Id;
+    if aEdit then
+      table.Table := package.EditPart<TTableE>(relationship.Part)
+    else
+      table.Table := package.Part<TTableE>(relationship.Part);
+    table.Reads := (table.Table <> nil) and TArea.TryParse(table.Table.Ref, table.Area);
+    if table.Reads then
+    begin
+      table.DataTop := table.Area.Top + integer(table.Table.HeaderRowCount);
+      table.DataBottom := table.Area.Bottom - integer(table.Table.TotalsRowCount);
+    end;
+    Result := Result + [table];
+  end;
 end;
 
 procedure TXlsxSheet.FindMerges;
