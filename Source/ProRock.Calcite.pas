@@ -479,6 +479,8 @@ type
   public
     // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
     procedure Delete;
+    // Excel's Resize: Resize('A1:F30') - the header and the rows; the top row stays, a totals row follows the rows
+    procedure Resize(const aAddress: string);
     // Excel's sort of the rows: Sort(['Due', 'Invoice']) or by numbers, Sort([1, 4]); orders: Sort(['Amount'], [soDescending])
     procedure Sort(const aColumns: array of string); overload;
     procedure Sort(const aColumns: array of string; const aOrders: array of TSortOrder); overload;
@@ -2818,6 +2820,23 @@ begin
   end;
   if why <> '' then
     fSheet.RefuseChange('TableDelete', Format('Table %s of %s not deleted: %s', [shown, fSheet.fName, why]));
+end;
+
+procedure TTable.Resize(const aAddress: string);
+begin
+  var shown: string := fSheet.TableOf(fId).Name;
+  var area: TArea := fSheet.Range[aAddress].Area;
+  var why: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.Resize(walk, mine, fId, area);
+  finally
+    walk.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableResize', Format('Table %s of %s not resized to %s: %s', [shown, fSheet.fName,
+      area.CellsAddress, why]));
 end;
 
 function TTable.GetColumns: TColumns;
