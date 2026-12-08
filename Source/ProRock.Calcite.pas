@@ -69,6 +69,16 @@ const
   svVisible = ProRock.Calcite.Aspects.svVisible;
   svHidden = ProRock.Calcite.Aspects.svHidden;
   svVeryHidden = ProRock.Calcite.Aspects.svVeryHidden;
+  ttNone = ProRock.Calcite.Aspects.ttNone;
+  ttSum = ProRock.Calcite.Aspects.ttSum;
+  ttAverage = ProRock.Calcite.Aspects.ttAverage;
+  ttCount = ProRock.Calcite.Aspects.ttCount;
+  ttCountNumbers = ProRock.Calcite.Aspects.ttCountNumbers;
+  ttMax = ProRock.Calcite.Aspects.ttMax;
+  ttMin = ProRock.Calcite.Aspects.ttMin;
+  ttStdDev = ProRock.Calcite.Aspects.ttStdDev;
+  ttVar = ProRock.Calcite.Aspects.ttVar;
+  ttCustom = ProRock.Calcite.Aspects.ttCustom;
   ueKeep = ProRock.Calcite.Aspects.ueKeep;
   ueDrop = ProRock.Calcite.Aspects.ueDrop;
   {$ENDREGION}
@@ -89,6 +99,7 @@ type
   TCellValueType = ProRock.Calcite.Aspects.TCellValueType;
   // Excel's XlSheetVisibility: svVeryHidden is shown again only from code
   TSheetVisibility = ProRock.Calcite.Aspects.TSheetVisibility;
+  TTableTotal = ProRock.Calcite.Aspects.TTableTotal;
   // an extension (extLst) Insert and Delete do not know on the sheet they change: kept as read, or dropped
   TUnknownExtensions = ProRock.Calcite.Aspects.TUnknownExtensions;
   // Excel's names: XlUnderlineStyle, XlHAlign, XlVAlign, XlBordersIndex, XlLineStyle, XlBorderWeight
@@ -411,12 +422,20 @@ type
       function GetName: string;
       function GetRange: TRange;
       function GetBody: TRange;
+      function GetTotal: TTableTotal;
+      function GetTotalText: string;
+      procedure SetTotal(aValue: TTableTotal);
+      procedure SetTotalText(const aValue: string);
+      procedure WriteTotal(aValue: TTableTotal; const aText: string);
     public
       // the header's text
       property Name: string read GetName;
       // the column's cells in the table, its header and total with them; Body: the rows between
       property Range: TRange read GetRange;
       property Body: TRange read GetBody;
+      // the totals row's cell: Total := ttSum or a label, TotalText := 'Total' (one replaces the other); ttCustom is only read
+      property Total: TTableTotal read GetTotal write SetTotal;
+      property TotalText: string read GetTotalText write SetTotalText;
     end;
 
     // Table.Columns: Columns[2], Columns['Amount'] (case ignored), numbered from 1
@@ -445,6 +464,7 @@ type
     function GetRange: TRange;
     function GetShowHeaders: boolean;
     function GetShowTotals: boolean;
+    procedure SetShowTotals(aValue: boolean);
     function GetHeader: TRange;
     function GetBody: TRange;
     function GetTotals: TRange;
@@ -458,7 +478,8 @@ type
     // the whole table: the header row, the rows and the totals row
     property Range: TRange read GetRange;
     property ShowHeaders: boolean read GetShowHeaders;
-    property ShowTotals: boolean read GetShowTotals;
+    // Excel's Total Row, at first Total and the last column's sum or count. EInvalidOpException when cells are under the table
+    property ShowTotals: boolean read GetShowTotals write SetShowTotals;
     // the header row and the totals row; EInvalidOpException when the table shows none
     property Header: TRange read GetHeader;
     property Totals: TRange read GetTotals;
@@ -2566,6 +2587,38 @@ begin
   Result := Area(True);
 end;
 
+function TTable.TColumn.GetTotal: TTableTotal;
+begin
+  var text: string;
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  Result := TXlsxTables.TotalOf(table, Area(False).Column - table.Area.Left, text);
+end;
+
+function TTable.TColumn.GetTotalText: string;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  TXlsxTables.TotalOf(table, Area(False).Column - table.Area.Left, Result);
+end;
+
+procedure TTable.TColumn.WriteTotal(aValue: TTableTotal; const aText: string);
+begin
+  if aValue = ttCustom then
+    raise EArgumentException.Create('ttCustom is only read: a total''s own formula is not written yet');
+  var why: string := TXlsxTables.SetTotal(fSheet.fWorkbook.fBook, fSheet.fStore, fTable, fId, aValue, aText);
+  if why <> '' then
+    fSheet.RefuseChange('TableTotal', Format('Total not set on %s: %s', [fSheet.fName, why]));
+end;
+
+procedure TTable.TColumn.SetTotal(aValue: TTableTotal);
+begin
+  WriteTotal(aValue, '');
+end;
+
+procedure TTable.TColumn.SetTotalText(const aValue: string);
+begin
+  WriteTotal(ttNone, aValue);
+end;
+
 { TTable.TColumns }
 
 function TTable.TColumns.GetCount: integer;
@@ -2625,6 +2678,14 @@ function TTable.GetShowTotals: boolean;
 begin
   var table: TXlsxTable := fSheet.TableOf(fId);
   Result := table.DataBottom < table.Area.Bottom;
+end;
+
+procedure TTable.SetShowTotals(aValue: boolean);
+begin
+  var shown: string := fSheet.TableOf(fId).Name;
+  var why: string := TXlsxTables.ShowTotals(fSheet.fWorkbook.fBook, fSheet.fStore, fId, aValue);
+  if why <> '' then
+    fSheet.RefuseChange('TableTotals', Format('Totals row of table %s of %s not changed: %s', [shown, fSheet.fName, why]));
 end;
 
 function TTable.GetHeader: TRange;

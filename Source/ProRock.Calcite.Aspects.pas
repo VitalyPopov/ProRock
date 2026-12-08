@@ -10,6 +10,8 @@ type
   // a date is a number in a date format, as in Excel
   TCellValueType = (cvEmpty, cvNumber, cvDate, cvText, cvBoolean, cvError);
   TSheetVisibility = (svVisible, svHidden, svVeryHidden);
+  // a table column's total, Excel's list; ttCustom: a formula of its own
+  TTableTotal = (ttNone, ttSum, ttAverage, ttCount, ttCountNumbers, ttMax, ttMin, ttStdDev, ttVar, ttCustom);
   TUnknownExtensions = (ueKeep, ueDrop);
 
   // Excel's names: XlUnderlineStyle, XlHAlign, XlVAlign, XlBordersIndex, XlLineStyle, XlBorderWeight

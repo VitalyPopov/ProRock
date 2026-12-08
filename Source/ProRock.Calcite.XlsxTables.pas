@@ -1,10 +1,11 @@
 ﻿unit ProRock.Calcite.XlsxTables;
 
-// the xlsx backend's tables made and deleted as Excel does (internal)
+// the xlsx backend's tables made, deleted and given totals as Excel does (internal)
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.XlsxWalk, ProRock.Calcite.XlsxObjects;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxSheet, ProRock.Calcite.XlsxWalk,
+  ProRock.Calcite.XlsxObjects;
 
 type
   TXlsxTables = class abstract
@@ -16,16 +17,28 @@ type
     // Excel's ListObject.Delete: the table gone, its cells cleared with their formats, what names it #REF!. Why when
     // refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string; static;
+    // Excel's totals row shown or taken away, the columns' totals kept. Why when refused (something under the table)
+    class function ShowTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; aShow: boolean): string; static;
+    // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
+    class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
+      const aText: string): string; static;
+    // column aIndex (from 0): its function and its label
+    class function TotalOf(const aTable: TXlsxTable; aIndex: integer; out aText: string): TTableTotal; static;
   end;
 
 implementation
 
 uses System.SysUtils, System.Character, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Formats, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxSheet;
+  ProRock.Calcite.Formats;
 
 const
   cTableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
   cDefaultStyle = 'TableStyleMedium2';
+  cGone = 'the table is no longer on the sheet';
+  cTotalKinds: array[TTableTotal] of TTotalsRowFunctionST = (sttrfNone, sttrfSum, sttrfAverage, sttrfCount, sttrfCountNums,
+    sttrfMax, sttrfMin, sttrfStdDev, sttrfVar, sttrfCustom);
+  // SUBTOTAL's function for each: the ones that skip hidden rows
+  cSubtotals: array[TTotalsRowFunctionST] of integer = (0, 109, 105, 104, 101, 103, 102, 107, 110, 0);
 
 function IsTaken(const aNames: TArray<string>; const aName: string): boolean;
 begin
@@ -157,6 +170,18 @@ begin
     aNames[index] := made;
     taken := taken + [made];
   end;
+end;
+
+function FindTable(aStore: TXlsxSheet; aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
+begin
+  for var table: TXlsxTable in aStore.Tables(aEdit) do
+    if table.Reads and (table.Id = aId) then
+    begin
+      aTable := table;
+      Exit(True);
+    end;
+  aTable := Default(TXlsxTable);
+  Result := False;
 end;
 
 // what stands in the way of a table over aArea, '' when nothing does; one row alone: aArea with the row under it
@@ -330,30 +355,49 @@ begin
   Result := integer(id);
 end;
 
-// what Excel clears with the table's cells and Calcite cannot clear yet, '' when there is none
-function ClearBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea): string;
-const
-  cNotYet = 'the table''s cells hold %s (%s): Excel clears it with them, Calcite does not yet';
+// a hyperlink, a conditional format or a note in aArea: what it is and where; False when there is none
+function Attached(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea; out aWhat, aWhere: string): boolean;
+
+  function Found(const aKind, aAddress: string): boolean;
+  begin
+    var area: TArea;
+    Result := TArea.TryParse(aAddress, area) and area.Overlaps(aArea);
+    if Result then
+    begin
+      aWhat := aKind;
+      aWhere := aAddress;
+    end;
+  end;
+
 begin
-  Result := '';
   var sheet: TWorksheetE := aStore.Objects(False);
-  var area: TArea;
   if sheet.IsPresent('Hyperlinks') then
     for var link: THyperlinkCT in sheet.Hyperlinks.Hyperlink do
-      if TArea.TryParse(link.Ref, area) and area.Overlaps(aArea) then
-        Exit(Format(cNotYet, ['a hyperlink', string(link.Ref)]));
+      if Found('a hyperlink', link.Ref) then
+        Exit(True);
   for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
     for var address: string in string(formatting.Sqref).Split([' ']) do
-      if TArea.TryParse(address, area) and area.Overlaps(aArea) then
-        Exit(Format(cNotYet, ['a conditional format', address]));
+      if Found('a conditional format', address) then
+        Exit(True);
   for var relationship: TRelationshipOoxml in aBook.Package.Relationships(aStore.Part, cComments) do
   begin
     var comments: TCommentsE := aBook.Package.Part<TCommentsE>(relationship.Part);
     if comments <> nil then
       for var comment: TCommentCT in comments.CommentList.Comment do
-        if TArea.TryParse(comment.Ref, area) and area.Overlaps(aArea) then
-          Exit(Format(cNotYet, ['a note', string(comment.Ref)]));
+        if Found('a note', comment.Ref) then
+          Exit(True);
   end;
+  Result := False;
+end;
+
+// what Excel clears with the table's cells and Calcite cannot clear yet, '' when there is none
+function ClearBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea): string;
+begin
+  var what, where: string;
+  if Attached(aBook, aStore, aArea, what, where) then
+    Result := Format('the table''s cells hold %s (%s): Excel clears it with them, Calcite does not yet', [what, where])
+  else
+    Result := '';
 end;
 
 // the area's cells as Excel's Clear leaves them: no value, the default format - under a formatted row or column an empty
@@ -382,12 +426,9 @@ end;
 class function TXlsxTables.Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string;
 begin
   var store: TXlsxSheet := aSheet.Store;
-  var found: TXlsxTable := Default(TXlsxTable);
-  for var table: TXlsxTable in store.Tables do
-    if table.Reads and (table.Id = aId) then
-      found := table;
-  if found.Table = nil then
-    Exit('the table is no longer on the sheet');
+  var found: TXlsxTable;
+  if not FindTable(store, aId, False, found) then
+    Exit(cGone);
   Result := ClearBlocker(aRun.Book, store, found.Area);
   if Result <> '' then
     Exit;
@@ -401,6 +442,211 @@ begin
   store.RemoveTable(found);
   ClearCells(store, found.Area);
   store.Forget;
+end;
+
+// what is under the table in its columns, to the sheet's end: Excel moves it down or up with the totals row. '' when nothing
+function UnderBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable): string;
+const
+  cNotYet = 'under the table is %s (%s): Excel moves what is under a table with its totals row, Calcite does not yet';
+  cKinds: array[TAreaKind] of string = ('an array formula', 'an array formula', 'a data table', 'a table', '', 'a pivot table',
+    'a merged area');
+begin
+  if aTable.Area.Bottom >= TUtility.cMaxRow then
+    Exit('');
+  var strip: TArea := TArea.Make(aTable.Area.Bottom + 1, aTable.Area.Left, TUtility.cMaxRow, aTable.Area.Right);
+  for var row: TRowCT in aStore.RowEntries(strip.Top, strip.Bottom) do
+    for var cell: TCellCT in row.C do
+      if HasValue(cell) and strip.Holds(row.R, TUtility.ColumnOf(cell.R)) then
+        Exit(Format(cNotYet, ['a cell', string(cell.R)]));
+  for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
+    if cKinds[kind] <> '' then
+      for var area: TArea in aStore.Areas(kind) do
+        if area.Overlaps(strip) then
+          Exit(Format(cNotYet, [cKinds[kind], area.CellsAddress]));
+  var what, where: string;
+  if Attached(aBook, aStore, strip, what, where) then
+    Exit(Format(cNotYet, [what, where]));
+  var sheet: TWorksheetE := aStore.Objects(False);
+  var valid: TArea;
+  if sheet.IsPresent('DataValidations') then
+    for var validation: TDataValidationCT in sheet.DataValidations.DataValidation do
+      for var address: string in string(validation.Sqref).Split([' ']) do
+        if TArea.TryParse(address, valid) and valid.Overlaps(strip) then
+          Exit(Format(cNotYet, ['a validation', address]));
+  Result := '';
+end;
+
+// a column's name inside a structured reference's brackets, as the file holds it
+function Bracketed(const aName: string): string;
+begin
+  Result := '';
+  for var c: char in aName do
+    if CharInSet(c, ['[', ']', '#', '''']) then
+      Result := Result + '''' + c
+    else
+      Result := Result + c;
+end;
+
+// Excel's pick for the last column: a sum of numbers (a formula with no result in the file is taken for one), else a count
+function SumsUp(aStore: TXlsxSheet; const aTable: TXlsxTable): boolean;
+begin
+  Result := False;
+  for var row := aTable.DataTop to aTable.DataBottom do
+  begin
+    var value: Variant;
+    var formula: string;
+    case aStore.ValueAt(row, aTable.Area.Right, value) of
+      cvNumber:
+        Result := True;
+      cvEmpty:
+        Result := Result or aStore.FormulaText(row, aTable.Area.Right, formula);
+    else
+      Exit(False);
+    end;
+  end;
+end;
+
+// the totals a table gets when its row is shown the first time; a column given one before keeps the table as it is
+procedure FirstTotals(aStore: TXlsxSheet; const aTable: TXlsxTable);
+begin
+  var columns: TTableColumnCTList := aTable.Table.TableColumns.TableColumn;
+  for var column: TTableColumnCT in columns do
+    if (column.TotalsRowFunction <> sttrfNone) or (column.TotalsRowLabel <> '') then
+      Exit;
+  if columns.Count = 0 then
+    Exit;
+  if columns.Count > 1 then
+    columns[0].TotalsRowLabel := 'Total';
+  var last: TTableColumnCT := columns[columns.Count - 1];
+  if SumsUp(aStore, aTable) then
+    last.TotalsRowFunction := sttrfSum
+  else
+    last.TotalsRowFunction := sttrfCount;
+  last.SetPresent(@last.TotalsRowFunction);
+end;
+
+// column aIndex's total cell: its label, or its function's formula in the body's number format (a count: General)
+procedure WriteTotal(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aIndex: integer);
+begin
+  var column: TTableColumnCT := aTable.Table.TableColumns.TableColumn[aIndex];
+  var row: integer := aTable.Area.Bottom;
+  var at: integer := aTable.Area.Left + aIndex;
+  aStore.ClearValues(TArea.Make(row, at, row, at),
+    function(aRow, aColumn: integer): boolean
+    begin
+      Result := True;
+    end);
+  var kind: TTotalsRowFunctionST := column.TotalsRowFunction;
+  if kind = sttrfNone then
+  begin
+    if column.TotalsRowLabel <> '' then
+      aStore.PutText(row, at, DecodeText(string(column.TotalsRowLabel)), True);
+    Exit;
+  end;
+  if kind = sttrfCustom then
+  begin
+    if column.IsPresent('TotalsRowFormula') then
+      aStore.PutFormula(row, at, DecodeText(column.TotalsRowFormula.XmlValue));
+    Exit;
+  end;
+  aStore.PutFormula(row, at, Format('SUBTOTAL(%d,%s[%s])', [cSubtotals[kind], aTable.Name, Bracketed(aTable.ColumnName(aIndex))]));
+  var code: string := 'General';
+  if not (kind in [sttrfCount, sttrfCountNums]) and (aTable.DataBottom >= aTable.DataTop) then
+    code := aBook.FormatOf(aStore.EffectiveStyle(aTable.DataTop, at)).NumberFormat;
+  aStore.SetStyles(TArea.Make(row, at, row, at),
+    function(aStyle: cardinal): cardinal
+    begin
+      var format: TCellFormat := aBook.FormatOf(aStyle);
+      Result := aStyle;
+      if SameText(format.NumberFormat, code) then
+        Exit;
+      format.NumberFormat := code;
+      var changed: integer := aBook.ChangedStyle(aStyle, [asNumberFormat], [], format);
+      if changed >= 0 then
+        Result := cardinal(changed);
+    end, False);
+end;
+
+class function TXlsxTables.ShowTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; aShow: boolean): string;
+begin
+  var found: TXlsxTable;
+  if not FindTable(aStore, aId, False, found) then
+    Exit(cGone);
+  if (found.DataBottom < found.Area.Bottom) = aShow then
+    Exit('');
+  if aShow and (found.Area.Bottom >= TUtility.cMaxRow) then
+    Exit('the table reaches the sheet''s last row');
+  Result := UnderBlocker(aBook, aStore, found);
+  if (Result = '') and not aShow then
+    Result := ClearBlocker(aBook, aStore, TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right));
+  if Result <> '' then
+    Exit;
+  FindTable(aStore, aId, True, found);
+  var table: TTableE := found.Table;
+  if aShow then
+  begin
+    if not table.TotalsRowShown then
+      FirstTotals(aStore, found);
+    Inc(found.Area.Bottom);
+    table.TotalsRowCount := 1;
+    table.SetPresent(@table.TotalsRowCount);
+    for var index := 0 to found.ColumnCount - 1 do
+      WriteTotal(aBook, aStore, found, index);
+  end
+  else
+  begin
+    ClearCells(aStore, TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right));
+    Dec(found.Area.Bottom);
+    table.Clear(@table.TotalsRowCount);
+  end;
+  table.Clear(@table.TotalsRowShown);
+  table.Ref := found.Area.CellsAddress;
+  aStore.Forget;
+  aBook.ValueChanged;
+  aBook.FormulaChanged;
+end;
+
+class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
+  const aText: string): string;
+begin
+  var found: TXlsxTable;
+  if not FindTable(aStore, aId, True, found) then
+    Exit(cGone);
+  Result := 'the column is no longer in the table';
+  for var index := 0 to found.ColumnCount - 1 do
+    if found.ColumnId(index) = aColumn then
+    begin
+      var column: TTableColumnCT := found.Table.TableColumns.TableColumn[index];
+      column.Clear('TotalsRowFormula');
+      column.Clear(@column.TotalsRowLabel);
+      column.TotalsRowFunction := cTotalKinds[aTotal];
+      if aTotal = ttNone then
+      begin
+        column.Clear(@column.TotalsRowFunction);
+        if aText <> '' then
+          column.TotalsRowLabel := EncodeText(aText);
+      end
+      else
+        column.SetPresent(@column.TotalsRowFunction);
+      if found.DataBottom < found.Area.Bottom then
+      begin
+        WriteTotal(aBook, aStore, found, index);
+        aBook.ValueChanged;
+        aBook.FormulaChanged;
+      end;
+      aStore.Forget;
+      Exit('');
+    end;
+end;
+
+class function TXlsxTables.TotalOf(const aTable: TXlsxTable; aIndex: integer; out aText: string): TTableTotal;
+begin
+  var column: TTableColumnCT := aTable.Table.TableColumns.TableColumn[aIndex];
+  aText := DecodeText(string(column.TotalsRowLabel));
+  Result := ttNone;
+  for var total: TTableTotal := Low(TTableTotal) to High(TTableTotal) do
+    if cTotalKinds[total] = column.TotalsRowFunction then
+      Result := total;
 end;
 
 end.
