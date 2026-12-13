@@ -4432,10 +4432,10 @@ begin
   end;
 
   // an inherited element keeps its declaring class's namespace; an attribute stays with the owner (else written prefixed)
-  var declaringNamespace: TNamespace := DeclaringNamespace;
+  var declaredIn: TNamespace := DeclaringNamespace; // not the method's name: 10.3 would read the variable itself
   if fNamespace = nil then
-    if isElement and (declaringNamespace <> nil) then
-      fNamespace := declaringNamespace
+    if isElement and (declaredIn <> nil) then
+      fNamespace := declaredIn
     else
       fNamespace := aNamespace;
 
@@ -4444,8 +4444,8 @@ begin
   if not hasOwnName then
   begin
     var naming: TNamespace := fNamespace;
-    if (fNamespace = aNamespace) and (declaringNamespace <> nil) then
-      naming := declaringNamespace;
+    if (fNamespace = aNamespace) and (declaredIn <> nil) then
+      naming := declaredIn;
     if naming.fExactNames then
       fName := TUtility.FromPascalCaseExact(PropertyInfo.RttiProperty.Name, naming.MemberNaming)
     else
