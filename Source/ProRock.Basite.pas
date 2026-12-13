@@ -262,11 +262,9 @@ type
     function DoGetEnumerator: TEnumerator<T>; override;
     // for a list that makes its items late: an unread item is a number of the list's own, kept in the item's place
     function AddUnread(aMark: NativeUInt): TBasiteIndex;
-    function IsUnread(aIndex: TBasiteIndex): boolean; overload;
     function IsUnread(aIndex: TBasiteIndex; out aMark: NativeUInt): boolean; overload;
     // the item of this number, asked once, when the item is first wanted; not to touch the list
     function ReadItem(aMark: NativeUInt): TBasite; virtual;
-    procedure ReadAll;
   public type
     TEnumerator = class(TEnumerator<T>)
     private
@@ -309,6 +307,10 @@ type
     function ToArray: TArray<T>; override;
     procedure Sort(const aComparer: IComparer<T>); overload;
     procedure Sort(const aComparer: IComparer<T>; aIndex, aCount: TBasiteIndex); overload;
+    // the item is not made yet (a list read lazily); asking does not make it
+    function IsUnread(aIndex: TBasiteIndex): boolean; overload;
+    // every item made
+    procedure ReadAll;
 
     property Count: TBasiteIndex read fCore.fCount;
     property Capacity: TBasiteIndex read GetCapacity write SetCapacity;

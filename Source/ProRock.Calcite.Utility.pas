@@ -26,6 +26,8 @@ type
   TUriedName = ProRock.Xmlite.Utility.TUriedName;
   TXmlns = ProRock.Xmlite.Utility.TXmlns;
   TXmlnsScope = ProRock.Xmlite.Utility.TXmlnsScope;
+  TFragment = ProRock.Xmlite.Utility.TFragment;
+  TXmlSource = ProRock.Xmlite.Utility.TXmlSource;
   // generics have no aliases: empty subclasses; a parent's object does not go into a child-typed variable (E2008)
   THashSet<T> = class(ProRock.Xmlite.Utility.THashSet<T>);
   THashedObjectList<T: class> = class(ProRock.Xmlite.Utility.THashedObjectList<T>);

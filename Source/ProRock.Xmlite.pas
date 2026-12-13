@@ -110,6 +110,8 @@ const
 
 type
   TXmlite = class;
+  // an object of a class known only at run time: aClass.Create (the constructor is virtual)
+  TXmliteClass = class of TXmlite;
 
   // XmlContent, read-only: Count, Items (the default), for-in; a view of the object's order, taken when used
   TXmliteContent = record
@@ -157,6 +159,8 @@ type
       aNamespaces: TDictionary<string, string>): boolean; static;
 
     class function PassNode(var aCursor: PChar; const aNodeName: string): boolean; static; inline;
+    // at '<' of a start tag: the element passed, nothing made or changed; False unless its tags nest and close
+    class function PassElement(var aCursor: PChar): boolean; static;
     // at '<': the end tag of aName passed, compared where it is (no string made); False - another tag, the cursor stays
     class function PassEndTag(var aCursor: PChar; const aName: string): boolean; static;
 
@@ -278,6 +282,10 @@ type
     function AddElement(aClass: TClass; const aProperty: string): TBasite;
     // a kept element for this copy: False when its anchors are not this class's
     function KeptCopy(const aUnknown: TXmliteUnknown; out aCopy: TXmliteUnknown): boolean;
+    function GetXmlLazy: TArray<TXmliteClass>;
+    procedure SetXmlLazy(const aValue: TArray<TXmliteClass>);
+    // the unread item aMark of aList (a list of this unit's), made of aClass and read from its fragment
+    class function ReadLate(aList: TObject; aClass: TClass; aMark: NativeUInt): TBasite; static;
   private const
     // the order's own kinds (TBasiteOrderItem.Format): a text run, a kept element (Index in XmlUnknown, Text its name)
     cOrderText = 1;
@@ -330,6 +338,13 @@ type
     // all text of the element and its children in document order: Observation.Text.&Div.InnerText
     function InnerText: string;
 
+    // list items of these classes stay unread at the next read, each read when first asked for: Sheet.XmlLazy := [TRowCT]
+    property XmlLazy: TArray<TXmliteClass> read GetXmlLazy write SetXmlLazy;
+    // every unread item here and below read; False: an item of this document read after the read was not well-formed
+    function XmlReadAll: boolean;
+    // the issues of the items read after a read that was given a list for its own
+    function XmlIssues: TIssues;
+
     procedure Clear; overload; override;
     function IsEmptyOrDefault: boolean; override;
     function HasContent: boolean; override;
@@ -337,10 +352,11 @@ type
     function SameAs(aOther: TBasite): boolean; override;
   end;
 
-  // an object of a class known only at run time: aClass.Create (the constructor is virtual)
-  TXmliteClass = class of TXmlite;
+  TXmliteList<T: TXmlite, constructor> = class(TBasiteList<T>)
+  protected
+    function ReadItem(aMark: NativeUInt): TBasite; override;
+  end;
 
-  TXmliteList<T: TXmlite, constructor> = class(TBasiteList<T>);
   // a list of plain values: TXstringSTList = class(TXmliteValueList<TXstringST>) - Authors.Author.Add('Ann')
   TXmliteValueList<T> = class(TBasiteValueList<T>);
   TXmliteList = TXmliteList<TXmlite>;
@@ -389,6 +405,10 @@ type
       aProperty: TProperty; aOrdered: boolean; var aLastCount: integer): boolean; inline;
     function ReadObjectChild(var aCursor: PChar; aCursorStart: PChar; aXmlns: TXmlnsScope; aProperty: TProperty;
       aOrdered: boolean; var aLastCount: integer): boolean; inline;
+    // the items of aProperty stay unread in this read; a class asked for that cannot: a hint
+    function IsLazyList(aSource: TXmlSource; aProperty: TPropertyBasiteList; aCursor: PChar): boolean;
+    // an item passed, its fragment recorded, a mark in aList
+    class function ReadUnread(var aCursor: PChar; aSource: TXmlSource; aList: TBasiteList): boolean; static;
     function KeepFragment(var aFragment: PChar; aXmlns: TXmlnsScope; const aTagFullName: string; aAfter: TProperty;
       aAfterCount: integer; aValue: TProperty): boolean;
     function KeepBadValue(aStart, aTagEnd: PChar; aXmlns: TXmlnsScope; const aText, aTagFullName: string;
@@ -888,6 +908,46 @@ begin
   Result := ReadInPlace(aXml, nil);
 end;
 
+// a lazy read: the text stays with the objects, reached through the scope the root reads under; nil - a read as ever
+function LazyStart(aRoot: TBasite; const aXml: string; aIssues: PIssues; const aName: string; out aUnder: TXmlnsScope): TXmlSource;
+begin
+  Result := nil;
+  aUnder := nil;
+  if not (aRoot is TXmlite) or (TXmlite(aRoot).fXmlns = nil) or (TXmlite(aRoot).fXmlns.Lazy = nil) then
+    Exit;
+  Result := TXmlSource.Create;
+  Result.Lazy := TXmlite(aRoot).fXmlns.Lazy;
+  Result.Text := aXml;
+  Result.Name := aName;
+  Result.Collects := aIssues <> nil;
+  if aIssues <> nil then
+    Result.Issues.OnIssue := aIssues.OnIssue;
+  Result.Named := THashSet<string>.Create;
+  Result.LineCursor := PChar(Pointer(aXml));
+  Result.LineStart := Result.LineCursor;
+  Result.Line := 1;
+  Result.Reading := 1;
+  aUnder := TXmlnsScope.Create;
+  aUnder.Source := Result;
+end;
+
+// the setting moves to a scope that is the root's alone: its elements share the one it read under
+procedure LazyDone(aRoot: TXmlite; aSource: TXmlSource; aUnder: TXmlnsScope);
+begin
+  var own: TXmlnsScope;
+  if aRoot.fXmlns = nil then
+    own := TXmlnsScope.Create
+  else
+    own := TXmlnsScope.CreateOwn(aRoot.fXmlns);
+  aRoot.fXmlns.Release;
+  aRoot.fXmlns := own;
+  own.Lazy := aSource.Lazy;
+  aUnder.Release;
+  Dec(aSource.Reading);
+  aSource.ReadDone;
+  aSource.Release;
+end;
+
 function TBasiteHelper.ReadInPlace(var aXml: string; aIssues: PIssues; const aSource: string): boolean;
 begin
   // the parser writes into the text: a shared string gets its own copy first, so only aXml changes
@@ -912,6 +972,10 @@ begin
     context.Line := 1;
     gReadIssues := @context;
   end;
+  var under: TXmlnsScope;
+  var source: TXmlSource := LazyStart(Self, aXml, aIssues, aSource, under);
+  if source <> nil then
+    context.Named := THashSet<string>(source.Named); // one set for the read and its late reads
   try
     if not TReaderXmlite.MoveToChar(xmlCursor, '<') then
       Exit(ReadFailed(xmlCursor, 'no element: the text holds no XML'));
@@ -931,12 +995,18 @@ begin
 
     Clear;
 
-    Result := FromXml(xmlCursor);
+    Result := FromXml(xmlCursor, under);
     if not Result then
       ReadFailed(xmlCursor, 'not well-formed XML'); // a failure not described where it happened
   finally
     gReadIssues := outer;
-    context.Named.Free;
+    if source = nil then
+      context.Named.Free
+    else
+    begin
+      LazyDone(TXmlite(Self), source, under);
+      aXml := ''; // the source holds the text now, and reads on in it
+    end;
   end;
 end;
 
@@ -1165,14 +1235,73 @@ begin
     var propertyList: TPropertyBasiteList := TPropertyBasiteList(aProperty);
     if propertyList.ObjectPointer(Self)^ = nil then
       propertyList.ObjectPointer(Self)^ := propertyList.Meta.CreateList(Self);
-    child := propertyList.Meta.ItemMeta.ClassItself.Create;
-    Result := child.FromXml(aCursor, aXmlns);
-    propertyList.ObjectPointer(Self).Add(child); // owned by the list, also when not read whole
+    if (aXmlns.Source <> nil) and IsLazyList(aXmlns.Source, propertyList, aCursor) then
+    begin
+      child := nil; // never ordered: no content item
+      Result := ReadUnread(aCursor, aXmlns.Source, propertyList.ObjectPointer(Self)^);
+    end
+    else
+    begin
+      child := propertyList.Meta.ItemMeta.ClassItself.Create;
+      Result := child.FromXml(aCursor, aXmlns);
+      propertyList.ObjectPointer(Self).Add(child); // owned by the list, also when not read whole
+    end;
     aLastCount := propertyList.ObjectPointer(Self).Count;
   end;
   SetPresent(aProperty); // also when all its values are defaults (<fill/>)
   if aOrdered then
     TXmlite(Self).AddContent(xckElement, '', child, aProperty, aLastCount - 1);
+end;
+
+type
+  // the list's protected members, for the reader
+  TUnreadList = class(TBasiteList<TBasite>);
+
+function TBasiteHelper.IsLazyList(aSource: TXmlSource; aProperty: TPropertyBasiteList; aCursor: PChar): boolean;
+begin
+  if aSource.Decided = aProperty then
+    Exit(aSource.DecidedLazy);
+  Result := False;
+  var itemClass: TClass := aProperty.Meta.ItemMeta.ClassItself;
+  for var asked: TClass in aSource.Lazy do
+    if asked = itemClass then
+    begin
+      if aSource.Answers = nil then
+        aSource.Answers := TDictionary<TObject, boolean>.Create
+      else if aSource.Answers.TryGetValue(aProperty, Result) then
+        Break;
+      var why: string := '';
+      if not Meta.Xmlite.IsTXmlite then
+        why := 'its parent is not a TXmlite'
+      else if Meta.Xmlite.Ordered then
+        why := 'its parent keeps its children''s order'
+      else
+      begin
+        // only this unit's list answers for an unread item; a generic class has no common ancestor to ask with "is"
+        var listClass: TClass := aProperty.Meta.ClassItself;
+        while (listClass <> nil) and not listClass.ClassName.StartsWith('TXmliteList<') do
+          listClass := listClass.ClassParent;
+        if listClass = nil then
+          why := 'its list is not a TXmliteList';
+      end;
+      Result := why.IsEmpty;
+      aSource.Answers.Add(aProperty, Result);
+      if not Result then
+        ReadReport(aCursor, TIssueSeverity.isHint, 'NotLazy', '%0:s', '%0:s in %1:s is read whole: %2:s',
+          [itemClass.ClassName, ClassName, why]);
+      Break;
+    end;
+  aSource.Decided := aProperty;
+  aSource.DecidedLazy := Result;
+end;
+
+class function TBasiteHelper.ReadUnread(var aCursor: PChar; aSource: TXmlSource; aList: TBasiteList): boolean;
+begin
+  var start: PChar := aCursor;
+  Result := TReaderXmlite.PassElement(aCursor);
+  if not Result then
+    Exit(ReadFailed(start, 'an element is not closed, or its tags do not nest'));
+  TUnreadList(aList).AddUnread(aSource.Add(start - PChar(Pointer(aSource.Text)), aCursor - start));
 end;
 
 function TBasiteHelper.FromXml(var aXmlCursor: PChar; aXmlns: TXmlnsScope): boolean;
@@ -2220,6 +2349,79 @@ begin
     Exit;
   aCursor := cursor + 1;
   Result := True;
+end;
+
+class function TReaderXmlite.PassElement(var aCursor: PChar): boolean;
+begin
+  Result := False;
+  var name: PChar := aCursor + 1;
+  var cursor: PChar := name;
+  while True do
+    case cursor^ of
+      #0, #9, #10, #13, ' ', '/', '>':
+        Break;
+    else
+      Inc(cursor);
+    end;
+  var nameLength: integer := cursor - name;
+  if nameLength = 0 then
+    Exit;
+
+  // the start tag's end; a > inside a quoted value is not it
+  while cursor^ <> '>' do
+    case cursor^ of
+      #0, '<':
+        Exit;
+      '"', '''':
+        begin
+          var quote: Char := cursor^;
+          repeat
+            Inc(cursor);
+            if cursor^ = #0 then
+              Exit;
+          until cursor^ = quote;
+          Inc(cursor);
+        end;
+    else
+      Inc(cursor);
+    end;
+  Inc(cursor);
+  if cursor[-2] = '/' then
+  begin
+    aCursor := cursor;
+    Exit(True);
+  end;
+
+  while True do
+  begin
+    while cursor^ <> '<' do
+    begin
+      if cursor^ = #0 then
+        Exit;
+      Inc(cursor);
+    end;
+    case cursor[1] of
+      '/':
+        begin
+          Inc(cursor, 2);
+          if StrLComp(cursor, name, nameLength) <> 0 then
+            Exit;
+          Inc(cursor, nameLength);
+          while (cursor^ = ' ') or (cursor^ = #10) or (cursor^ = #9) or (cursor^ = #13) do
+            Inc(cursor);
+          if cursor^ <> '>' then
+            Exit;
+          aCursor := cursor + 1;
+          Exit(True);
+        end;
+      '!', '?':
+        if not PassMarkup(cursor) then
+          Exit;
+    else
+      if not PassElement(cursor) then
+        Exit;
+    end;
+  end;
 end;
 
 class function TReaderXmlite.PassNode(var aCursor: PChar; const aNodeName: string): boolean;
@@ -3307,6 +3509,153 @@ begin
   item.Child := aProperty;
   item.Index := aIndex;
   order.Add(item);
+end;
+
+function TXmlite.GetXmlLazy: TArray<TXmliteClass>;
+begin
+  if fXmlns = nil then
+    Result := nil
+  else
+    Result := Copy(TArray<TXmliteClass>(fXmlns.Lazy));
+end;
+
+// on a scope of its own: the one it was read with is shared with its elements
+procedure TXmlite.SetXmlLazy(const aValue: TArray<TXmliteClass>);
+begin
+  if fXmlns = nil then
+    fXmlns := TXmlnsScope.Create;
+  if not fXmlns.IsOwn or (fXmlns.Shared = nil) then
+  begin
+    var own: TXmlnsScope := TXmlnsScope.CreateOwn(fXmlns);
+    fXmlns.Release;
+    fXmlns := own;
+  end;
+  fXmlns.Lazy := Copy(TArray<TClass>(aValue));
+end;
+
+function TXmlite.XmlIssues: TIssues;
+begin
+  if (fXmlns <> nil) and (fXmlns.Source <> nil) then
+    Result := fXmlns.Source.Issues
+  else
+    Result := Default(TIssues);
+  Result.OnIssue := nil;
+end;
+
+// an object's lists read, then what they hold visited: an item read late may hold unread items of its own
+function ReadAllUnder(aObject: TBasite): boolean;
+begin
+  Result := True;
+  for var propertyInfo: TProperty in aObject.Meta.Properties do
+    case propertyInfo.PropertyType of
+      ptBasite:
+        begin
+          var child: TBasite := TPropertyBasite(propertyInfo).ObjectPointer(aObject)^;
+          if (child <> nil) and not ReadAllUnder(child) then
+            Result := False;
+        end;
+      ptBasiteList:
+        begin
+          var list: TBasiteList := TPropertyBasiteList(propertyInfo).ObjectPointer(aObject)^;
+          if list <> nil then
+          begin
+            list.ReadAll;
+            for var item: TBasite in list do
+              if not ReadAllUnder(item) then
+                Result := False;
+          end;
+        end;
+    end;
+  if aObject is TXmlite then
+  begin
+    var xmlite: TXmlite := TXmlite(aObject);
+    if (xmlite.fXmlns <> nil) and (xmlite.fXmlns.Source <> nil) and xmlite.fXmlns.Source.Failed then
+      Result := False;
+    if xmlite.fXmlAny <> nil then
+      for var item: TBasite in xmlite.fXmlAny do
+        if not ReadAllUnder(item) then
+          Result := False;
+  end;
+end;
+
+function TXmlite.XmlReadAll: boolean;
+begin
+  Result := ReadAllUnder(Self);
+end;
+
+class function TXmlite.ReadLate(aList: TObject; aClass: TClass; aMark: NativeUInt): TBasite;
+begin
+  var owner: TBasite := TBasiteList(aList).Owner;
+  var scope: TXmlnsScope := nil;
+  if owner is TXmlite then
+    scope := TXmlite(owner).fXmlns;
+  if (scope = nil) or (scope.Source = nil) or (aMark >= NativeUInt(Length(scope.Source.Fragments))) then
+    raise EInvalidOpException.CreateFmt('%s holds an unread item and no text to read it from', [aList.ClassName]);
+  var source: TXmlSource := scope.Source;
+  var fragment: TFragment := source.Fragments[aMark];
+  // the reader changes the text: a fragment whose read was cut by an exception, or is going on, is not read again
+  if fragment.Start < 0 then
+    raise EInvalidOpException.CreateFmt('An item of %s cannot be read twice: its read was stopped, or asks for it', [aList.ClassName]);
+  source.Fragments[aMark].Start := -1;
+  // held over the read: a handler of the item's may let the owner go
+  source.Share;
+  if scope.Shared <> nil then
+    scope := scope.Shared;
+  scope.Share;
+
+  var text: PChar := PChar(Pointer(source.Text));
+  var cursor: PChar := text + fragment.Start;
+  var outer: PReadIssues := gReadIssues;
+  var context: TReadIssues;
+  context.Issues := @source.Issues;
+  context.Source := source.Name;
+  context.Start := text;
+  context.Failed := False;
+  context.Named := THashSet<string>(source.Named);
+  context.LineCursor := source.LineCursor;
+  context.LineStart := source.LineStart;
+  context.Line := source.Line;
+  if source.Collects then
+    gReadIssues := @context
+  else
+    gReadIssues := nil;
+  Inc(source.Reading);
+  Result := nil;
+  try
+    try
+      Result := TBasiteClass(aClass).Create;
+      if not Result.FromXml(cursor, scope) then
+      begin
+        source.Failed := True;
+        ReadFailed(cursor, 'not well-formed XML');
+      end
+      else if cursor <> text + fragment.Start + fragment.Length then
+      begin
+        source.Failed := True;
+        ReadFailed(cursor, 'an element ends where it was not expected to');
+      end;
+      Inc(source.ReadCount);
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    gReadIssues := outer;
+    source.LineCursor := context.LineCursor;
+    source.LineStart := context.LineStart;
+    source.Line := context.Line;
+    Dec(source.Reading);
+    source.ReadDone;
+    scope.Release;
+    source.Release;
+  end;
+end;
+
+{ TXmliteList<T> }
+
+function TXmliteList<T>.ReadItem(aMark: NativeUInt): TBasite;
+begin
+  Result := TXmlite.ReadLate(Self, T, aMark);
 end;
 
 // created on the first need: an element read takes its scope's

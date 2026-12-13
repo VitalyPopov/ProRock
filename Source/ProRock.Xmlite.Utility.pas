@@ -87,13 +87,61 @@ type
     property Uri[const aPrefix: string]: string read GetUri; default;
   end;
 
+  // an element's exact text in its document's source: its first character (from 0; -1 once its read began) and its length
+  TFragment = record
+    Start, Length: integer;
+  end;
+
+  // what the objects read lazily from one text share, reached through their scopes; owners counted as a scope's
+  TXmlSource = class
+  private
+    fOwners: integer;
+  public
+    Text: string; // the reader unescapes in it: a fragment is read once
+    Fragments: TArray<TFragment>;
+    Count, ReadCount: integer; // fragments recorded, read since
+    Reading: integer; // reads going on in the text: it is not released under them
+    Lazy: TArray<TClass>; // the classes this read left unread
+    Decided: TObject; // the list property asked last, and its answer
+    DecidedLazy: boolean;
+    Answers: TDictionary<TObject, boolean>; // a list property of an asked class -> its items stay unread
+    Issues: TIssues; // of the items read after the read
+    Collects: boolean; // the read was given a list for its issues: the late ones are kept
+    Name: string; // a file name, for an issue's place
+    Named: TObject; // what was reported once, by the read and the late reads
+    LineCursor, LineStart: PChar; // where the late reads counted lines to
+    Line: integer;
+    Failed: boolean; // an item read late was not well-formed
+    constructor Create;
+    destructor Destroy; override;
+    function Add(aStart, aLength: integer): integer;
+    // the text and the table released once every fragment is read and no read goes on
+    procedure ReadDone;
+    function Share: TXmlSource;
+    procedure Release;
+  end;
+
   // the reader's: declarations added while a start tag is read, then shared by its elements
   TXmlnsScope = class(TXmlns)
   private
     fOwners: integer;
+    fSource: TXmlSource;
+    procedure SetSource(aValue: TXmlSource);
   public
+    // the classes the next read of the one object owning this scope leaves unread
+    Lazy: TArray<TClass>;
+    // of a scope taken apart for Lazy: the one it was, which its owner's elements share (nil: this one)
+    Shared: TXmlnsScope;
+    // its own copy of aScope, which it keeps as Shared and releases with itself
+    constructor CreateOwn(aScope: TXmlnsScope);
     constructor Create; overload;
+    // aParent's declarations and its source
     constructor Create(aParent: TXmlns); overload;
+    destructor Destroy; override;
+    // nil: nothing here was read lazily
+    property Source: TXmlSource read fSource write SetSource;
+    // held by one owner
+    function IsOwn: boolean; inline;
 
     procedure Declare(const aPrefix, aUri: string);
     procedure DeclareDefault(const aUri: string);
@@ -196,6 +244,55 @@ begin
   Result := fUris.GetEnumerator;
 end;
 
+{ TXmlSource }
+
+constructor TXmlSource.Create;
+begin
+  inherited Create;
+  fOwners := 1;
+end;
+
+destructor TXmlSource.Destroy;
+begin
+  Answers.Free;
+  Named.Free;
+  inherited;
+end;
+
+function TXmlSource.Add(aStart, aLength: integer): integer;
+begin
+  if Count = Length(Fragments) then
+    SetLength(Fragments, Count * 2 + 16);
+  Fragments[Count].Start := aStart;
+  Fragments[Count].Length := aLength;
+  Result := Count;
+  Inc(Count);
+end;
+
+procedure TXmlSource.ReadDone;
+begin
+  if (Reading = 0) and (ReadCount = Count) then
+  begin
+    Text := '';
+    Fragments := nil;
+  end;
+end;
+
+function TXmlSource.Share: TXmlSource;
+begin
+  Inc(fOwners);
+  Result := Self;
+end;
+
+procedure TXmlSource.Release;
+begin
+  if Self = nil then
+    Exit;
+  Dec(fOwners);
+  if fOwners <= 0 then
+    Free;
+end;
+
 { TXmlnsScope }
 
 constructor TXmlnsScope.Create;
@@ -210,6 +307,39 @@ begin
   for var pair: TPair<string, string> in aParent.fUris do
     fUris.Add(pair.Key, pair.Value);
   fDefaultUri := aParent.fDefaultUri;
+  if aParent is TXmlnsScope then
+    Source := TXmlnsScope(aParent).fSource;
+end;
+
+constructor TXmlnsScope.CreateOwn(aScope: TXmlnsScope);
+begin
+  Create(aScope);
+  if aScope.Shared <> nil then
+    Shared := aScope.Shared.Share
+  else
+    Shared := aScope.Share;
+end;
+
+destructor TXmlnsScope.Destroy;
+begin
+  Shared.Release;
+  fSource.Release;
+  inherited;
+end;
+
+procedure TXmlnsScope.SetSource(aValue: TXmlSource);
+begin
+  if aValue = fSource then
+    Exit;
+  fSource.Release;
+  fSource := nil;
+  if aValue <> nil then
+    fSource := aValue.Share;
+end;
+
+function TXmlnsScope.IsOwn: boolean;
+begin
+  Result := fOwners = 1;
 end;
 
 procedure TXmlnsScope.Declare(const aPrefix, aUri: string);
