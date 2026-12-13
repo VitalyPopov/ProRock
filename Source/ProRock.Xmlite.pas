@@ -196,6 +196,15 @@ type
     function Declare(aNamespace: TObject; const aPrefix, aUri: string): string;
     // the declarations of the kept bindings not declared yet
     function DeclareKept: string;
+    // ' xmlns:p="uri"' (' xmlns="uri"' for no prefix), the URI escaped
+    class function Declaration(const aPrefix, aUri: string): string; static;
+  end;
+
+  // a prefix a written element binds anew for itself and its content, declaring nothing else
+  TWriterRebind = record
+    Level: cardinal; // the element's
+    Scopes: integer; // the declaring elements open around it
+    Prefix, Uri: string;
   end;
 
   TWriterXmlite = class(TWriterBase)
@@ -204,6 +213,13 @@ type
     fBooleanDigits: boolean;
     fScopes: TObjectList<TWriterScope>; // of the declaring elements open now
     fRenamedCount, fReboundCount: integer; // open scopes with Renamed, with Rebound
+    fRebinds: TList<TWriterRebind>;
+    fBindings: integer; // counts every change of what is bound: Unbound's last answer holds while it stands
+    fUnboundOf: TXmlns;
+    fUnboundAt: integer;
+    fUnbound: TArray<TPair<string, string>>;
+    // the rebinds of elements closed by now go, an element of aLevel being written
+    procedure DropRebinds(aLevel: cardinal);
 
     procedure WriteAttribute(const aName, aValue: string; const aPrefix: string = ''); inline;
     procedure WriteAttributes(aObject: TBasite; aNamespaces: boolean = False); inline;
@@ -224,6 +240,10 @@ type
     procedure PopDeclared;
     // a kept element, declaring the outside prefixes it uses whose binding here differs
     procedure AddUnknown(const aUnknown: TXmliteUnknown);
+    // the bindings of aXmlns that mean something else here, the default one under ''
+    function Unbound(aXmlns: TXmlns): TArray<TPair<string, string>>;
+    // an element as its exact text; its start tag declares aUnbound, but for a prefix it declares itself
+    procedure AddRaw(aText: PChar; aLength: integer; const aUnbound: TArray<TPair<string, string>>);
 
     procedure AddIndent; reintroduce; inline;
     procedure FinishLine(const aEndingText: string = ''); reintroduce; inline;
@@ -1304,6 +1324,45 @@ begin
   TUnreadList(aList).AddUnread(aSource.Add(start - PChar(Pointer(aSource.Text)), aCursor - start));
 end;
 
+// the scope the unread items of aOwner's lists were read under; nil: it holds none it could read
+function UnreadScope(aOwner: TBasite): TXmlnsScope;
+begin
+  Result := nil;
+  if (aOwner is TXmlite) and (TXmlite(aOwner).fXmlns <> nil) and (TXmlite(aOwner).fXmlns.Source <> nil) then
+  begin
+    Result := TXmlite(aOwner).fXmlns;
+    if Result.Shared <> nil then
+      Result := Result.Shared;
+  end;
+end;
+
+// the prefixes unread items were read under, kept for the written document: once a scope met in a row
+procedure KeepUnread(aInto: TWriterScope; aXmlns: TXmlnsScope; var aKept: TXmlnsScope);
+begin
+  if (aXmlns = nil) or (aXmlns = aKept) then
+    Exit;
+  aKept := aXmlns;
+  for var binding: TPair<string, string> in aXmlns do
+    if not binding.Key.IsEmpty then
+      aInto.Keep(binding.Key, binding.Value);
+end;
+
+// an unread item written as its text and left unread; False: an object, or nothing to take its text from
+function WriteUnread(aWriter: TWriterXmlite; aList: TBasiteList; aIndex: integer): boolean;
+begin
+  var mark: NativeUInt;
+  if not TUnreadList(aList).IsUnread(aIndex, mark) then
+    Exit(False);
+  var xmlns: TXmlnsScope := UnreadScope(aList.Owner);
+  if (xmlns = nil) or (mark >= NativeUInt(Length(xmlns.Source.Fragments))) or (xmlns.Source.Fragments[mark].Start < 0) then
+    Exit(False);
+  // asked first: it writes nothing, and the text is not held over it
+  var unbound: TArray<TPair<string, string>> := aWriter.Unbound(xmlns);
+  aWriter.AddRaw(PChar(Pointer(xmlns.Source.Text)) + xmlns.Source.Fragments[mark].Start, xmlns.Source.Fragments[mark].Length,
+    unbound);
+  Result := True;
+end;
+
 function TBasiteHelper.FromXml(var aXmlCursor: PChar; aXmlns: TXmlnsScope): boolean;
 const
   cWhitespaces = [#32, #9, #$A, #$D];
@@ -1839,7 +1898,8 @@ begin
                   if list <> nil then
                     for var i := 0 to list.Count - 1 do
                     begin
-                      list[i].ToXml(aWriter, elementName(propertyElement, scope), scope, declares(propertyElement, scope));
+                      if not WriteUnread(aWriter, list, i) then
+                        list[i].ToXml(aWriter, elementName(propertyElement, scope), scope, declares(propertyElement, scope));
                       WriteUnknown(propertyElement, i + 1);
                     end;
                 end;
@@ -1956,6 +2016,7 @@ end;
 function TBasiteHelper.GetXmlns(aInto: TWriterScope): string;
 var
   decided: TWriterScope;
+  keptFor: TXmlnsScope;
 
   // aPrefixed: namespaces used with a prefix in this subtree; aScope: the default one
   procedure FillXmlnsList(aXmlnsList, aPrefixed: THashedObjectList<TNamespace>; aObject: TBasite; aScope: TNamespace);
@@ -1997,9 +2058,13 @@ var
         ptBasiteList:
           begin
             var propertyList: TBasiteList := TPropertyBasiteList(element).ObjectPointer(aObject)^;;
-            if (propertyList <> nil) and (propertyList.Count > 0) then
-              for var listObject: TBasite in propertyList do
-                FillXmlnsList(aXmlnsList, aPrefixed, listObject, aScope);
+            // an unread item stays so: the prefixes it was read under are kept for it, once a scope
+            if propertyList <> nil then
+              for var i := 0 to propertyList.Count - 1 do
+                if not propertyList.IsUnread(i) then
+                  FillXmlnsList(aXmlnsList, aPrefixed, propertyList[i], aScope)
+                else
+                  KeepUnread(decided, UnreadScope(aObject), keptFor);
           end;
       end;
     end;
@@ -2016,6 +2081,7 @@ begin
 
   var xmlnsList: THashedObjectList<TNamespace> := THashedObjectList<TNamespace>.Create(False);
   var prefixed: THashedObjectList<TNamespace> := THashedObjectList<TNamespace>.Create(False);
+  keptFor := nil;
   decided := aInto;
   if decided = nil then
     decided := TWriterScope.Create;
@@ -2028,7 +2094,7 @@ begin
         if namespace = Meta.Xmlite.Namespace then
         begin
           if not namespace.Uri.IsEmpty then // no namespace: nothing to declare at a root (WriteAttributes undeclares one in scope)
-            Result := Result + Format(' xmlns="%s"', [namespace.Uri]);
+            Result := Result + TWriterScope.Declaration('', namespace.Uri);
           decided.Declared.AddOrSetValue('', namespace.Uri);
           if prefixed.Contains(namespace) then // a default namespace is not for attributes
             Result := Result + decided.Declare(namespace, namespace.Prefix, namespace.Uri);
@@ -2883,7 +2949,18 @@ begin
     Renamed.AddOrSetValue(aNamespace, prefix);
   end;
   Declared.AddOrSetValue(prefix, aUri);
-  Result := Format(' xmlns:%s="%s"', [prefix, aUri]);
+  Result := Declaration(prefix, aUri);
+end;
+
+class function TWriterScope.Declaration(const aPrefix, aUri: string): string;
+begin
+  var uri: string := aUri;
+  if uri.IndexOfAny(['&', '<', '"']) >= 0 then
+    uri := uri.Replace('&', '&amp;').Replace('<', '&lt;').Replace('"', '&quot;');
+  if aPrefix.IsEmpty then
+    Result := ' xmlns="' + uri + '"'
+  else
+    Result := ' xmlns:' + aPrefix + '="' + uri + '"';
 end;
 
 function TWriterScope.DeclareKept: string;
@@ -2892,7 +2969,7 @@ begin
   for var kept: TPair<string, string> in fKept do
     if not Declared.ContainsKey(kept.Key) and (kept.Key <> TUtility.cXmlPrefix) then
     begin
-      Result := Result + Format(' xmlns:%s="%s"', [kept.Key, kept.Value]);
+      Result := Result + Declaration(kept.Key, kept.Value);
       Declared.Add(kept.Key, kept.Value);
     end;
 end;
@@ -2901,6 +2978,7 @@ end;
 
 destructor TWriterXmlite.Destroy;
 begin
+  fRebinds.Free;
   fScopes.Free;
   inherited;
 end;
@@ -2915,18 +2993,41 @@ begin
     if scope.Rebound then
       Dec(fReboundCount);
     fScopes.Delete(fScopes.Count - 1);
+    Inc(fBindings);
   end;
+end;
+
+procedure TWriterXmlite.DropRebinds(aLevel: cardinal);
+begin
+  if fRebinds <> nil then
+    while (fRebinds.Count > 0) and (fRebinds.Last.Level >= aLevel) do
+    begin
+      fRebinds.Delete(fRebinds.Count - 1);
+      Inc(fBindings);
+    end;
 end;
 
 function TWriterXmlite.BoundHere(const aPrefix, aUri: string): boolean;
 begin
+  // a rebind lies inside the declaring elements that were open at it: asked before them
+  var rebind: integer := -1;
+  if fRebinds <> nil then
+    rebind := fRebinds.Count - 1;
+  var scopes: integer := 0;
   if fScopes <> nil then
-    for var i := fScopes.Count - 1 downto 0 do
+    scopes := fScopes.Count;
+  for var i := scopes - 1 downto -1 do
+  begin
+    while (rebind >= 0) and (fRebinds[rebind].Scopes > i) do
     begin
-      var uri: string;
-      if fScopes[i].Declared.TryGetValue(aPrefix, uri) then
-        Exit(uri = aUri);
+      if fRebinds[rebind].Prefix = aPrefix then
+        Exit(fRebinds[rebind].Uri = aUri);
+      Dec(rebind);
     end;
+    var uri: string;
+    if (i >= 0) and fScopes[i].Declared.TryGetValue(aPrefix, uri) then
+      Exit(uri = aUri);
+  end;
   Result := aPrefix.IsEmpty and aUri.IsEmpty; // no default namespace declared: none in scope
 end;
 
@@ -2942,13 +3043,11 @@ end;
 
 procedure TWriterXmlite.AddUnknown(const aUnknown: TXmliteUnknown);
 begin
+  DropRebinds(Level);
   var declarations: string := '';
   for var namespace: TPair<string, string> in aUnknown.Namespaces do
     if not BoundHere(namespace.Key, namespace.Value) then
-      if namespace.Key.IsEmpty then
-        declarations := declarations + Format(' xmlns="%s"', [namespace.Value])
-      else
-        declarations := declarations + Format(' xmlns:%s="%s"', [namespace.Key, namespace.Value]);
+      declarations := declarations + TWriterScope.Declaration(namespace.Key, namespace.Value);
 
   AddIndent;
   if declarations.IsEmpty then
@@ -2959,6 +3058,78 @@ begin
     while (nameEnd < aUnknown.Xml.Length) and not CharInSet(aUnknown.Xml.Chars[nameEnd], [#32, #9, #$A, #$D, '/', '>']) do
       Inc(nameEnd);
     Write(aUnknown.Xml.Substring(0, nameEnd) + declarations + aUnknown.Xml.Substring(nameEnd));
+  end;
+  FinishLine;
+end;
+
+function TWriterXmlite.Unbound(aXmlns: TXmlns): TArray<TPair<string, string>>;
+begin
+  DropRebinds(Level);
+  var steady: boolean := (fRebinds = nil) or (fRebinds.Count = 0);
+  if steady and (fUnboundOf = aXmlns) and (fUnboundAt = fBindings) then
+    Exit(fUnbound);
+  Result := nil;
+  for var binding: TPair<string, string> in aXmlns do
+    if not binding.Key.IsEmpty and (binding.Key <> TUtility.cXmlPrefix) and not BoundHere(binding.Key, binding.Value) then
+      Result := Result + [binding];
+  if not BoundHere('', aXmlns.DefaultUri) then
+    Result := Result + [TPair<string, string>.Create('', aXmlns.DefaultUri)];
+  fUnboundOf := nil;
+  if steady then
+  begin
+    fUnboundOf := aXmlns;
+    fUnboundAt := fBindings;
+    fUnbound := Result;
+  end;
+end;
+
+procedure TWriterXmlite.AddRaw(aText: PChar; aLength: integer; const aUnbound: TArray<TPair<string, string>>);
+const
+  cNameEnd = [#32, #9, #$A, #$D, '/', '>', '='];
+begin
+  AddIndent;
+  if aUnbound = nil then
+    WriteChars(aText, aLength)
+  else
+  begin
+    var nameEnd: integer := 1;
+    while (nameEnd < aLength) and not CharInSet(aText[nameEnd], cNameEnd) do
+      Inc(nameEnd);
+    // the start tag's own declarations, each name between spaces
+    var own: string := ' ';
+    var i: integer := nameEnd;
+    while (i < aLength) and not CharInSet(aText[i], ['/', '>']) do
+      if aText[i] <= #32 then
+        Inc(i)
+      else if CharInSet(aText[i], ['"', '''']) then
+      begin
+        var quote: Char := aText[i];
+        repeat
+          Inc(i);
+        until (i >= aLength) or (aText[i] = quote);
+        Inc(i);
+      end
+      else if aText[i] = '=' then
+        Inc(i)
+      else
+      begin
+        var first: integer := i;
+        while (i < aLength) and not CharInSet(aText[i], cNameEnd) do
+          Inc(i);
+        if (i - first >= 5) and (StrLComp(aText + first, 'xmlns', 5) = 0) and ((i - first = 5) or (aText[first + 5] = ':')) then
+        begin
+          var name: string;
+          SetString(name, aText + first, i - first);
+          own := own + name + ' ';
+        end;
+      end;
+
+    WriteChars(aText, nameEnd);
+    for var binding: TPair<string, string> in aUnbound do
+      if binding.Key.IsEmpty and not own.Contains(' xmlns ') or
+        not binding.Key.IsEmpty and not own.Contains(' xmlns:' + binding.Key + ' ') then
+        Write(TWriterScope.Declaration(binding.Key, binding.Value));
+    WriteChars(aText + nameEnd, aLength - nameEnd);
   end;
   FinishLine;
 end;
@@ -3155,6 +3326,7 @@ begin
     if scope.Declared.TryGetValue('', uri) and uri.IsEmpty and not DefaultInScope.IsEmpty then // no namespace under a default one
       xmlns := ' xmlns=""' + xmlns;
     fScopes.Add(scope);
+    Inc(fBindings);
     if scope.Renamed <> nil then
       Inc(fRenamedCount);
     if scope.Rebound then
@@ -3163,9 +3335,23 @@ begin
   end
   // a prefix the document binds anew at this element: declared here, the outer binding untouched around it
   else if (fReboundCount > 0) and aObject.Meta.Xmlite.IsTXmlite and (TXmlite(aObject).fXmlAttributeNamespaces <> nil) then
+  begin
+    DropRebinds(Level);
     for var binding: TPair<string, string> in TXmlite(aObject).fXmlAttributeNamespaces do
       if not binding.Key.IsEmpty and (binding.Key <> TUtility.cXmlPrefix) and not BoundHere(binding.Key, binding.Value) then
-        Write(Format(' xmlns:%s="%s"', [binding.Key, binding.Value]));
+      begin
+        Write(TWriterScope.Declaration(binding.Key, binding.Value));
+        var rebind: TWriterRebind;
+        rebind.Level := Level;
+        rebind.Scopes := fScopes.Count;
+        rebind.Prefix := binding.Key;
+        rebind.Uri := binding.Value;
+        if fRebinds = nil then
+          fRebinds := TList<TWriterRebind>.Create;
+        fRebinds.Add(rebind);
+        Inc(fBindings);
+      end;
+  end;
 
   for var attribute: TPropertyData in aObject.Meta.Xmlite.Attributes.Values do
     if aObject.ValueIsWritten(attribute) then
