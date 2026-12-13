@@ -233,15 +233,21 @@ type
     fCount: TBasiteIndex;
     fOwner: TBasite;
     class procedure RangeError; static;
+    // an odd slot value is a mark, an item not made yet: never an object, never freed, the owner never told of it
+    class function IsMark(aItem: Pointer): boolean; static; inline;
     procedure CheckIndex(aIndex: TBasiteIndex); inline;
     procedure SetCapacity(aValue: TBasiteIndex);
     procedure Insert(aIndex: TBasiteIndex; aItem: Pointer);
     // the item out of the list, its owner told, not freed
     function Take(aIndex: TBasiteIndex): Pointer;
+    procedure Drop(aIndex: TBasiteIndex);
     procedure Put(aIndex: TBasiteIndex; aItem: Pointer);
     function IndexOf(aItem: Pointer): TBasiteIndex;
     procedure Exchange(aIndex, aOther: TBasiteIndex);
     procedure Clear(aList: TObject);
+    // the unread slot's item made by its list and put in
+    function Read(aList: TObject; aIndex: TBasiteIndex): Pointer;
+    procedure ReadRange(aList: TObject; aIndex, aCount: TBasiteIndex);
   end;
 
   // a list of objects that owns them: the RTL's list members by name, on a list of our own
@@ -254,6 +260,13 @@ type
     procedure SetItem(aIndex: TBasiteIndex; const aValue: T); inline;
   protected
     function DoGetEnumerator: TEnumerator<T>; override;
+    // for a list that makes its items late: an unread item is a number of the list's own, kept in the item's place
+    function AddUnread(aMark: NativeUInt): TBasiteIndex;
+    function IsUnread(aIndex: TBasiteIndex): boolean; overload;
+    function IsUnread(aIndex: TBasiteIndex; out aMark: NativeUInt): boolean; overload;
+    // the item of this number, asked once, when the item is first wanted; not to touch the list
+    function ReadItem(aMark: NativeUInt): TBasite; virtual;
+    procedure ReadAll;
   public type
     TEnumerator = class(TEnumerator<T>)
     private
@@ -1306,8 +1319,10 @@ begin
     Exit;
   var leaving: TDictionary<TBasite, boolean> := TDictionary<TBasite, boolean>.Create(AddressComparer);
   try
-    for var item: TBasite in TBasiteList(aList) do
-      leaving.AddOrSetValue(item, True);
+    var list: TBasiteList := TBasiteList(aList);
+    for var n: TBasiteIndex := 0 to list.fCore.fCount - 1 do
+      if not TBasiteListCore.IsMark(list.fCore.fItems[n]) then
+        leaving.AddOrSetValue(TBasite(list.fCore.fItems[n]), True);
     var kept: integer := 0;
     for var i := 0 to fChildOrder.Count - 1 do
       if (fChildOrder[i].Element = nil) or not leaving.ContainsKey(fChildOrder[i].Element) then
@@ -1592,6 +1607,11 @@ begin
   raise EArgumentOutOfRangeException.CreateRes(@SArgumentOutOfRange);
 end;
 
+class function TBasiteListCore.IsMark(aItem: Pointer): boolean;
+begin
+  Result := NativeUInt(aItem) and 1 <> 0;
+end;
+
 procedure TBasiteListCore.CheckIndex(aIndex: TBasiteIndex);
 begin
   if NativeUInt(aIndex) >= NativeUInt(fCount) then
@@ -1603,7 +1623,7 @@ begin
   if aValue < 0 then
     RangeError;
   while fCount > aValue do
-    TObject(Take(fCount - 1)).Free;
+    Drop(fCount - 1);
   SetLength(fItems, aValue);
 end;
 
@@ -1637,8 +1657,15 @@ begin
   if aIndex < fCount then
     Move(fItems[aIndex + 1], fItems[aIndex], (fCount - aIndex) * SizeOf(Pointer));
   fItems[fCount] := nil;
-  if fOwner <> nil then
+  if (fOwner <> nil) and not IsMark(Result) then
     fOwner.ChildRemoved(TBasite(Result));
+end;
+
+procedure TBasiteListCore.Drop(aIndex: TBasiteIndex);
+begin
+  var item: Pointer := Take(aIndex);
+  if not IsMark(item) then
+    TObject(item).Free;
 end;
 
 procedure TBasiteListCore.Put(aIndex: TBasiteIndex; aItem: Pointer);
@@ -1648,6 +1675,8 @@ begin
   if old = aItem then
     Exit;
   fItems[aIndex] := aItem;
+  if IsMark(old) then
+    Exit;
   if fOwner <> nil then
     fOwner.ChildRemoved(TBasite(old));
   TObject(old).Free;
@@ -1687,7 +1716,22 @@ begin
   fItems := nil;
   fCount := 0;
   for var i: TBasiteIndex := 0 to count - 1 do
-    TObject(items[i]).Free;
+    if not IsMark(items[i]) then
+      TObject(items[i]).Free;
+end;
+
+function TBasiteListCore.Read(aList: TObject; aIndex: TBasiteIndex): Pointer;
+begin
+  // every list class has the question in the same place of its class table
+  Result := TBasiteList(aList).ReadItem(NativeUInt(fItems[aIndex]) shr 1);
+  fItems[aIndex] := Result;
+end;
+
+procedure TBasiteListCore.ReadRange(aList: TObject; aIndex, aCount: TBasiteIndex);
+begin
+  for var i: TBasiteIndex := aIndex to aIndex + aCount - 1 do
+    if IsMark(fItems[i]) then
+      Read(aList, i);
 end;
 
 { TBasiteList<T>.TEnumerator }
@@ -1758,6 +1802,41 @@ function TBasiteList<T>.GetItem(aIndex: TBasiteIndex): T;
 begin
   fCore.CheckIndex(aIndex);
   Result := T(fCore.fItems[aIndex]);
+  if TBasiteListCore.IsMark(Pointer(Result)) then
+    Result := T(fCore.Read(Self, aIndex));
+end;
+
+function TBasiteList<T>.AddUnread(aMark: NativeUInt): TBasiteIndex;
+begin
+  // one bit is the mark's own
+  if aMark > High(NativeUInt) shr 1 then
+    TBasiteListCore.RangeError;
+  Result := fCore.fCount;
+  fCore.Insert(Result, Pointer(aMark shl 1 or 1));
+end;
+
+function TBasiteList<T>.IsUnread(aIndex: TBasiteIndex): boolean;
+begin
+  fCore.CheckIndex(aIndex);
+  Result := TBasiteListCore.IsMark(fCore.fItems[aIndex]);
+end;
+
+function TBasiteList<T>.IsUnread(aIndex: TBasiteIndex; out aMark: NativeUInt): boolean;
+begin
+  fCore.CheckIndex(aIndex);
+  aMark := NativeUInt(fCore.fItems[aIndex]);
+  Result := aMark and 1 <> 0;
+  aMark := aMark shr 1;
+end;
+
+function TBasiteList<T>.ReadItem(aMark: NativeUInt): TBasite;
+begin
+  raise EInvalidOpException.CreateFmt('%s cannot make an unread item', [ClassName]);
+end;
+
+procedure TBasiteList<T>.ReadAll;
+begin
+  fCore.ReadRange(Self, 0, fCore.fCount);
 end;
 
 procedure TBasiteList<T>.SetItem(aIndex: TBasiteIndex; const aValue: T);
@@ -1790,14 +1869,14 @@ end;
 
 procedure TBasiteList<T>.Delete(aIndex: TBasiteIndex);
 begin
-  TObject(fCore.Take(aIndex)).Free;
+  fCore.Drop(aIndex);
 end;
 
 function TBasiteList<T>.Remove(const aValue: T): TBasiteIndex;
 begin
   Result := fCore.IndexOf(Pointer(aValue));
   if Result >= 0 then
-    TObject(fCore.Take(Result)).Free;
+    fCore.Drop(Result);
 end;
 
 function TBasiteList<T>.Extract(const aValue: T): T;
@@ -1840,6 +1919,7 @@ end;
 
 function TBasiteList<T>.ToArray: TArray<T>;
 begin
+  ReadAll;
   SetLength(Result, fCore.fCount);
   for var i: TBasiteIndex := 0 to fCore.fCount - 1 do
     Result[i] := T(fCore.fItems[i]);
@@ -1855,7 +1935,10 @@ begin
   if (aIndex < 0) or (aCount < 0) or (aIndex > fCore.fCount - aCount) then
     TBasiteListCore.RangeError;
   if aCount > 1 then
+  begin
+    fCore.ReadRange(Self, aIndex, aCount);
     TArray.Sort<T>(TArray<T>(fCore.fItems), aComparer, aIndex, aCount);
+  end;
 end;
 
 class function TBasiteList<T>.Meta: TMetaBasiteList;
