@@ -223,24 +223,86 @@ type
 
   PBasite = ^TBasite;
 
-  TBasiteList<T: TBasite, constructor> = class(TObjectList<T>)
+  // an index and a count as the RTL's lists have them
+  TBasiteIndex = {$IF CompilerVersion >= 36}NativeInt{$ELSE}integer{$IFEND};
+
+  // the inside of TBasiteList<T>, one code for every T: nothing here is for use from outside
+  TBasiteListCore = record
   private
+    fItems: TArray<Pointer>;
+    fCount: TBasiteIndex;
     fOwner: TBasite;
-    fClearing: boolean;
+    class procedure RangeError; static;
+    procedure CheckIndex(aIndex: TBasiteIndex); inline;
+    procedure SetCapacity(aValue: TBasiteIndex);
+    procedure Insert(aIndex: TBasiteIndex; aItem: Pointer);
+    // the item out of the list, its owner told, not freed
+    function Take(aIndex: TBasiteIndex): Pointer;
+    procedure Put(aIndex: TBasiteIndex; aItem: Pointer);
+    function IndexOf(aItem: Pointer): TBasiteIndex;
+    procedure Exchange(aIndex, aOther: TBasiteIndex);
+    procedure Clear(aList: TObject);
+  end;
+
+  // a list of objects that owns them: the RTL's list members by name, on a list of our own
+  TBasiteList<T: TBasite, constructor> = class(TEnumerable<T>)
+  private
+    fCore: TBasiteListCore;
+    function GetCapacity: TBasiteIndex; inline;
+    procedure SetCapacity(aValue: TBasiteIndex); inline;
+    function GetItem(aIndex: TBasiteIndex): T; inline;
+    procedure SetItem(aIndex: TBasiteIndex; const aValue: T); inline;
   protected
-    procedure Notify(const aItem: T; aAction: TCollectionNotification); override;
+    function DoGetEnumerator: TEnumerator<T>; override;
+  public type
+    TEnumerator = class(TEnumerator<T>)
+    private
+      fList: TBasiteList<T>;
+      fIndex: TBasiteIndex;
+      function GetCurrent: T; inline;
+    protected
+      function DoGetCurrent: T; override;
+      function DoMoveNext: boolean; override;
+    public
+      constructor Create(aList: TBasiteList<T>);
+      function MoveNext: boolean; inline;
+      property Current: T read GetCurrent;
+    end;
   public
     class function Meta: TMetaBasiteList; inline;
   public
-    constructor Create; reintroduce; virtual;
+    constructor Create; virtual;
     destructor Destroy; override;
 
+    function GetEnumerator: TEnumerator; reintroduce; inline;
     function IsEmpty: boolean; inline;
+    function Add(const aValue: T): TBasiteIndex; inline;
+    procedure AddRange(const aCollection: TEnumerable<T>);
+    procedure Insert(aIndex: TBasiteIndex; const aValue: T); inline;
+    // the item freed
+    procedure Delete(aIndex: TBasiteIndex); inline;
+    // the item freed; its index, -1 when it is not here
+    function Remove(const aValue: T): TBasiteIndex;
+    // the item taken out alive: the caller's from now on; nil when it is not here
+    function Extract(const aValue: T): T;
+    procedure Exchange(aIndex, aOther: TBasiteIndex); inline;
     // all items freed; the owner hears it once, not per item
-    procedure Clear; reintroduce; virtual;
+    procedure Clear; virtual;
 
+    function First: T; inline;
+    function Last: T; inline;
+    function IndexOf(const aValue: T): TBasiteIndex; inline;
+    function Contains(const aValue: T): boolean; inline;
+    function ToArray: TArray<T>; override;
+    procedure Sort(const aComparer: IComparer<T>); overload;
+    procedure Sort(const aComparer: IComparer<T>; aIndex, aCount: TBasiteIndex); overload;
+
+    property Count: TBasiteIndex read fCore.fCount;
+    property Capacity: TBasiteIndex read GetCapacity write SetCapacity;
+    // a new value frees the item it replaces
+    property Items[aIndex: TBasiteIndex]: T read GetItem write SetItem; default;
     // the object whose property the list is, told what leaves it (set by the runtime; nil for a list of its own)
-    property Owner: TBasite read fOwner write fOwner;
+    property Owner: TBasite read fCore.fOwner write fCore.fOwner;
   end;
 
   TBasiteList = TBasiteList<TBasite>;
@@ -639,7 +701,7 @@ type
 
 implementation
 
-uses System.Types, System.RegularExpressions, System.StrUtils, System.Variants, System.Hash,
+uses System.Types, System.RegularExpressions, System.StrUtils, System.Variants, System.Hash, System.RTLConsts,
   {$IFDEF MSWINDOWS}Winapi.Windows{$ENDIF}{$IFDEF POSIX}Posix.SysMman, Posix.Unistd{$ENDIF};
 
 function IsBasiteValueListClass(aClass: TClass): boolean;
@@ -1523,42 +1585,277 @@ begin
   end;
 end;
 
-{ TBasiteList<T> }
+{ TBasiteListCore }
 
-procedure TBasiteList<T>.Clear;
+class procedure TBasiteListCore.RangeError;
 begin
-  if (fOwner <> nil) and (Count > 0) then
-    fOwner.ChildrenRemoved(Self);
-  fClearing := True;
-  try
-    inherited;
-  finally
-    fClearing := False;
-  end;
+  raise EArgumentOutOfRangeException.CreateRes(@SArgumentOutOfRange);
 end;
 
-procedure TBasiteList<T>.Notify(const aItem: T; aAction: TCollectionNotification);
+procedure TBasiteListCore.CheckIndex(aIndex: TBasiteIndex);
 begin
-  if (fOwner <> nil) and not fClearing and (aAction in [cnRemoved, cnExtracted]) then
-    fOwner.ChildRemoved(aItem);
-  inherited;
+  if NativeUInt(aIndex) >= NativeUInt(fCount) then
+    RangeError;
+end;
+
+procedure TBasiteListCore.SetCapacity(aValue: TBasiteIndex);
+begin
+  if aValue < 0 then
+    RangeError;
+  while fCount > aValue do
+    TObject(Take(fCount - 1)).Free;
+  SetLength(fItems, aValue);
+end;
+
+procedure TBasiteListCore.Insert(aIndex: TBasiteIndex; aItem: Pointer);
+begin
+  if NativeUInt(aIndex) > NativeUInt(fCount) then
+    RangeError;
+  var capacity: TBasiteIndex := Length(fItems);
+  if fCount = capacity then
+  begin
+    // the RTL's steps
+    if capacity > 64 then
+      capacity := capacity + capacity div 2
+    else if capacity > 8 then
+      capacity := capacity + 16
+    else
+      capacity := capacity + 4;
+    SetLength(fItems, capacity);
+  end;
+  if aIndex < fCount then
+    Move(fItems[aIndex], fItems[aIndex + 1], (fCount - aIndex) * SizeOf(Pointer));
+  fItems[aIndex] := aItem;
+  Inc(fCount);
+end;
+
+function TBasiteListCore.Take(aIndex: TBasiteIndex): Pointer;
+begin
+  CheckIndex(aIndex);
+  Result := fItems[aIndex];
+  Dec(fCount);
+  if aIndex < fCount then
+    Move(fItems[aIndex + 1], fItems[aIndex], (fCount - aIndex) * SizeOf(Pointer));
+  fItems[fCount] := nil;
+  if fOwner <> nil then
+    fOwner.ChildRemoved(TBasite(Result));
+end;
+
+procedure TBasiteListCore.Put(aIndex: TBasiteIndex; aItem: Pointer);
+begin
+  CheckIndex(aIndex);
+  var old: Pointer := fItems[aIndex];
+  if old = aItem then
+    Exit;
+  fItems[aIndex] := aItem;
+  if fOwner <> nil then
+    fOwner.ChildRemoved(TBasite(old));
+  TObject(old).Free;
+end;
+
+function TBasiteListCore.IndexOf(aItem: Pointer): TBasiteIndex;
+begin
+  for Result := 0 to fCount - 1 do
+    if fItems[Result] = aItem then
+      Exit;
+  Result := -1;
+end;
+
+procedure TBasiteListCore.Exchange(aIndex, aOther: TBasiteIndex);
+begin
+  CheckIndex(aIndex);
+  CheckIndex(aOther);
+  var item: Pointer := fItems[aIndex];
+  fItems[aIndex] := fItems[aOther];
+  fItems[aOther] := item;
+end;
+
+procedure TBasiteListCore.Clear(aList: TObject);
+var
+  items: TArray<Pointer>;
+begin
+  if fCount = 0 then
+  begin
+    fItems := nil;
+    Exit;
+  end;
+  if fOwner <> nil then
+    fOwner.ChildrenRemoved(aList);
+  // empty before the items go: a destructor that looks back finds no dead item
+  items := fItems;
+  var count: TBasiteIndex := fCount;
+  fItems := nil;
+  fCount := 0;
+  for var i: TBasiteIndex := 0 to count - 1 do
+    TObject(items[i]).Free;
+end;
+
+{ TBasiteList<T>.TEnumerator }
+
+constructor TBasiteList<T>.TEnumerator.Create(aList: TBasiteList<T>);
+begin
+  inherited Create;
+  fList := aList;
+  fIndex := -1;
+end;
+
+function TBasiteList<T>.TEnumerator.GetCurrent: T;
+begin
+  Result := fList.GetItem(fIndex);
+end;
+
+function TBasiteList<T>.TEnumerator.MoveNext: boolean;
+begin
+  Inc(fIndex);
+  Result := fIndex < fList.fCore.fCount;
+end;
+
+function TBasiteList<T>.TEnumerator.DoGetCurrent: T;
+begin
+  Result := GetCurrent;
+end;
+
+function TBasiteList<T>.TEnumerator.DoMoveNext: boolean;
+begin
+  Result := MoveNext;
+end;
+
+{ TBasiteList<T> }
+
+constructor TBasiteList<T>.Create;
+begin
+  inherited Create;
 end;
 
 destructor TBasiteList<T>.Destroy;
 begin
-  fOwner := nil; // the owner is going: nothing to tell
+  fCore.fOwner := nil; // the owner is going: nothing to tell
+  fCore.Clear(Self);
   inherited;
 end;
 
-constructor TBasiteList<T>.Create;
+function TBasiteList<T>.DoGetEnumerator: TEnumerator<T>;
 begin
-  // owning explicitly: 10.3's TObjectList<T> has no parameterless constructor
-  inherited Create(True);
+  Result := TEnumerator.Create(Self);
+end;
+
+function TBasiteList<T>.GetEnumerator: TEnumerator;
+begin
+  Result := TEnumerator.Create(Self);
+end;
+
+function TBasiteList<T>.GetCapacity: TBasiteIndex;
+begin
+  Result := Length(fCore.fItems);
+end;
+
+procedure TBasiteList<T>.SetCapacity(aValue: TBasiteIndex);
+begin
+  fCore.SetCapacity(aValue);
+end;
+
+function TBasiteList<T>.GetItem(aIndex: TBasiteIndex): T;
+begin
+  fCore.CheckIndex(aIndex);
+  Result := T(fCore.fItems[aIndex]);
+end;
+
+procedure TBasiteList<T>.SetItem(aIndex: TBasiteIndex; const aValue: T);
+begin
+  fCore.Put(aIndex, Pointer(aValue));
 end;
 
 function TBasiteList<T>.IsEmpty: boolean;
 begin
   Result := Count = 0;
+end;
+
+function TBasiteList<T>.Add(const aValue: T): TBasiteIndex;
+begin
+  Result := fCore.fCount;
+  fCore.Insert(Result, Pointer(aValue));
+end;
+
+procedure TBasiteList<T>.AddRange(const aCollection: TEnumerable<T>);
+begin
+  // its items as an array first: the collection may be this list
+  for var item: T in aCollection.ToArray do
+    Add(item);
+end;
+
+procedure TBasiteList<T>.Insert(aIndex: TBasiteIndex; const aValue: T);
+begin
+  fCore.Insert(aIndex, Pointer(aValue));
+end;
+
+procedure TBasiteList<T>.Delete(aIndex: TBasiteIndex);
+begin
+  TObject(fCore.Take(aIndex)).Free;
+end;
+
+function TBasiteList<T>.Remove(const aValue: T): TBasiteIndex;
+begin
+  Result := fCore.IndexOf(Pointer(aValue));
+  if Result >= 0 then
+    TObject(fCore.Take(Result)).Free;
+end;
+
+function TBasiteList<T>.Extract(const aValue: T): T;
+begin
+  var index: TBasiteIndex := fCore.IndexOf(Pointer(aValue));
+  if index < 0 then
+    Exit(nil);
+  Result := T(fCore.Take(index));
+end;
+
+procedure TBasiteList<T>.Exchange(aIndex, aOther: TBasiteIndex);
+begin
+  fCore.Exchange(aIndex, aOther);
+end;
+
+procedure TBasiteList<T>.Clear;
+begin
+  fCore.Clear(Self);
+end;
+
+function TBasiteList<T>.First: T;
+begin
+  Result := GetItem(0);
+end;
+
+function TBasiteList<T>.Last: T;
+begin
+  Result := GetItem(fCore.fCount - 1);
+end;
+
+function TBasiteList<T>.IndexOf(const aValue: T): TBasiteIndex;
+begin
+  Result := fCore.IndexOf(Pointer(aValue));
+end;
+
+function TBasiteList<T>.Contains(const aValue: T): boolean;
+begin
+  Result := fCore.IndexOf(Pointer(aValue)) >= 0;
+end;
+
+function TBasiteList<T>.ToArray: TArray<T>;
+begin
+  SetLength(Result, fCore.fCount);
+  for var i: TBasiteIndex := 0 to fCore.fCount - 1 do
+    Result[i] := T(fCore.fItems[i]);
+end;
+
+procedure TBasiteList<T>.Sort(const aComparer: IComparer<T>);
+begin
+  Sort(aComparer, 0, fCore.fCount);
+end;
+
+procedure TBasiteList<T>.Sort(const aComparer: IComparer<T>; aIndex, aCount: TBasiteIndex);
+begin
+  if (aIndex < 0) or (aCount < 0) or (aIndex > fCore.fCount - aCount) then
+    TBasiteListCore.RangeError;
+  if aCount > 1 then
+    TArray.Sort<T>(TArray<T>(fCore.fItems), aComparer, aIndex, aCount);
 end;
 
 class function TBasiteList<T>.Meta: TMetaBasiteList;
@@ -2616,7 +2913,7 @@ begin
   try
     Result.Create;
     Result.AfterConstruction;
-    Result.fOwner := aOwner;
+    Result.Owner := aOwner;
   except
     Result.Free;
     raise;

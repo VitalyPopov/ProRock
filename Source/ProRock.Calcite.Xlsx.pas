@@ -62,7 +62,7 @@ type
     fValuesChanged: boolean;
     fFormulasWritten: boolean;
 
-    function ItemIndex<T: TXmlite>(aItems: TObjectList<T>; var aKeys: TDictionary<T, integer>; aWanted: T): integer;
+    function ItemIndex<T: TXmlite, constructor>(aItems: TXmliteList<T>; var aKeys: TDictionary<T, integer>; aWanted: T): integer;
     function XfIndex(aWanted: TXfCT): integer;
     function HasStyles: boolean;
     function ChangedAspects(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): TAspects;
@@ -1064,7 +1064,7 @@ begin
 end;
 
 // aWanted (owned) found in aItems by content or added (the keys built on the first need)
-function TXlsxBook.ItemIndex<T>(aItems: TObjectList<T>; var aKeys: TDictionary<T, integer>; aWanted: T): integer;
+function TXlsxBook.ItemIndex<T>(aItems: TXmliteList<T>; var aKeys: TDictionary<T, integer>; aWanted: T): integer;
 begin
   if aKeys = nil then
   begin
