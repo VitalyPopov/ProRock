@@ -233,6 +233,133 @@ begin
     Result := Format('TABLE(,%s)', [aFormula.R1]);
 end;
 
+type
+  TLooked = (loOther, loRow, loCell);
+
+// a row's r as it is read: a number above 0
+function NumberReads(aValue, aFinish: PChar): boolean;
+begin
+  if (aValue = aFinish) or (aFinish - aValue > 7) or (aValue^ < '1') or (aValue^ > '9') then
+    Exit(False);
+  Inc(aValue);
+  while (aValue < aFinish) and (aValue^ >= '0') and (aValue^ <= '9') do
+    Inc(aValue);
+  Result := aValue = aFinish;
+end;
+
+// a cell's r as TUtility.ColumnOf takes it, capital letters only
+function ColumnReads(aValue, aFinish: PChar): boolean;
+begin
+  var column: integer := 0;
+  while (aValue < aFinish) and (aValue^ >= 'A') and (aValue^ <= 'Z') and (column <= TUtility.cMaxColumn) do
+  begin
+    column := column * 26 + Ord(aValue^) - Ord('A') + 1;
+    Inc(aValue);
+  end;
+  Result := (column > 0) and (column <= TUtility.cMaxColumn);
+end;
+
+// a start tag's attributes, to its >: False when the tag does not read here, or a row's or a cell's has no r that reads
+function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked): boolean;
+begin
+  Result := False;
+  var found: boolean := aLooked = loOther;
+  while True do
+  begin
+    while (aCursor < aFinish) and ((aCursor^ <= ' ') or (aCursor^ = '/')) do
+      Inc(aCursor);
+    if aCursor >= aFinish then
+      Exit;
+    if aCursor^ = '>' then
+      Exit(found);
+    var name: PChar := aCursor;
+    while (aCursor < aFinish) and (aCursor^ > ' ') and (aCursor^ <> '=') and (aCursor^ <> '>') do
+      Inc(aCursor);
+    var isR: boolean := (aCursor - name = 1) and (name^ = 'r');
+    // the reader takes a prefixed r for r too
+    if (aLooked <> loOther) and (aCursor - name > 2) and ((aCursor - 1)^ = 'r') and ((aCursor - 2)^ = ':') then
+      Exit;
+    while (aCursor < aFinish) and (aCursor^ <= ' ') do
+      Inc(aCursor);
+    if (aCursor >= aFinish) or (aCursor^ <> '=') then
+      Exit;
+    Inc(aCursor);
+    while (aCursor < aFinish) and (aCursor^ <= ' ') do
+      Inc(aCursor);
+    if (aCursor >= aFinish) or ((aCursor^ <> '"') and (aCursor^ <> '''')) then
+      Exit;
+    var quote: char := aCursor^;
+    Inc(aCursor);
+    var value: PChar := aCursor;
+    while (aCursor < aFinish) and (aCursor^ <> quote) do
+      Inc(aCursor);
+    if aCursor >= aFinish then
+      Exit;
+    if isR and (aLooked = loRow) then
+      found := NumberReads(value, aCursor)
+    else if isR and (aLooked = loCell) then
+      found := ColumnReads(value, aCursor);
+    if isR and not found then
+      Exit;
+    Inc(aCursor);
+  end;
+end;
+
+// a row's text: every row and c start tag has an r that reads; False too for what is not looked into (a comment, CDATA)
+function RowNumbered(aText: PChar; aLength: integer; out aFormula: boolean): boolean;
+begin
+  Result := False;
+  aFormula := True; // not known when False
+  var formula: boolean := False;
+  var cursor: PChar := aText;
+  var finish: PChar := aText + aLength;
+  while cursor < finish do
+  begin
+    if cursor^ <> '<' then
+    begin
+      Inc(cursor);
+      Continue;
+    end;
+    Inc(cursor);
+    if (cursor >= finish) or (cursor^ = '!') or (cursor^ = '?') then
+      Exit;
+    if cursor^ = '/' then
+      Continue; // an end tag: no < before its >
+    var name: PChar := cursor;
+    while (cursor < finish) and (cursor^ > ' ') and (cursor^ <> '/') and (cursor^ <> '>') do
+    begin
+      if cursor^ = ':' then
+        name := cursor + 1;
+      Inc(cursor);
+    end;
+    var looked: TLooked := loOther;
+    if (cursor - name = 3) and (name[0] = 'r') and (name[1] = 'o') and (name[2] = 'w') then
+      looked := loRow
+    else if (cursor - name = 1) and (name^ = 'c') then
+      looked := loCell
+    else if (cursor - name = 1) and (name^ = 'f') then
+      formula := True;
+    if not AttributesNumbered(cursor, finish, looked) then
+      Exit;
+  end;
+  aFormula := formula;
+  Result := True;
+end;
+
+// every row unread and numbered in its text: nothing to fill in, the rows stay unread
+function RowsNumbered(aRows: TRowCTList): boolean;
+begin
+  for var i: integer := 0 to integer(aRows.Count) - 1 do
+  begin
+    var text: PChar;
+    var size: integer;
+    var formula: boolean;
+    if not aRows.UnreadText(i, text, size) or not RowNumbered(text, size, formula) then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
 { TXlsxSheet }
 
 constructor TXlsxSheet.Create(aBook: TXlsxBook; const aPart: string);
@@ -272,6 +399,8 @@ begin
   if fPrepared then
     Exit;
   fPrepared := True;
+  if RowsNumbered(Result.SheetData.Row) then
+    Exit;
   // r is optional (other writers leave it out): the next row, the next column - the part stays unchanged
   var rowNumber: cardinal := 0;
   for var row: TRowCT in Result.SheetData.Row do
@@ -768,8 +897,16 @@ begin
   var spills: TList<TArea> := TList<TArea>.Create;
   var dataTables: TList<TArea> := TList<TArea>.Create;
   try
-    for var row: TRowCT in Objects(False).SheetData.Row do
-      for var cell: TCellCT in row.C do
+    var rows: TRowCTList := Objects(False).SheetData.Row;
+    for var index: integer := 0 to integer(rows.Count) - 1 do
+    begin
+      // an unread row whose text has no formula stays unread
+      var text: PChar;
+      var size: integer;
+      var formula: boolean;
+      if rows.UnreadText(index, text, size) and RowNumbered(text, size, formula) and not formula then
+        Continue;
+      for var cell: TCellCT in rows[index].C do
         if cell.IsPresent('F') and (cell.F.T <> stcftNormal) then
           if cell.F.T = stcftShared then
           begin
@@ -790,6 +927,7 @@ begin
             else
               dataTables.Add(area);
           end;
+    end;
     fAreas[akArray] := arrays.ToArray;
     fAreas[akSpill] := spills.ToArray;
     fAreas[akDataTable] := dataTables.ToArray;

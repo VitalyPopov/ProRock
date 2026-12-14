@@ -410,6 +410,7 @@ constructor TXlsxBook.Create;
 begin
   inherited Create;
   fPackage := TPackageOoxml.Create;
+  fPackage.PartLazy[TWorksheetE] := [TRowCT];
 end;
 
 destructor TXlsxBook.Destroy;

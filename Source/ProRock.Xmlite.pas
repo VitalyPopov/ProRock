@@ -306,6 +306,7 @@ type
     procedure SetXmlLazy(const aValue: TArray<TXmliteClass>);
     // the unread item aMark of aList (a list of this unit's), made of aClass and read from its fragment
     class function ReadLate(aList: TObject; aClass: TClass; aMark: NativeUInt): TBasite; static;
+    class function UnreadFragment(aList: TObject; aMark: NativeUInt; out aText: PChar; out aLength: integer): boolean; static;
   private const
     // the order's own kinds (TBasiteOrderItem.Format): a text run, a kept element (Index in XmlUnknown, Text its name)
     cOrderText = 1;
@@ -375,6 +376,9 @@ type
   TXmliteList<T: TXmlite, constructor> = class(TBasiteList<T>)
   protected
     function ReadItem(aMark: NativeUInt): TBasite; override;
+  public
+    // an unread item's exact text, not copied, good until an item of its document is read; False: the item is made
+    function UnreadText(aIndex: TBasiteIndex; out aText: PChar; out aLength: integer): boolean;
   end;
 
   // a list of plain values: TXstringSTList = class(TXmliteValueList<TXstringST>) - Authors.Author.Add('Ann')
@@ -3769,6 +3773,21 @@ begin
   Result := ReadAllUnder(Self);
 end;
 
+class function TXmlite.UnreadFragment(aList: TObject; aMark: NativeUInt; out aText: PChar; out aLength: integer): boolean;
+begin
+  aText := nil;
+  aLength := 0;
+  var owner: TBasite := TBasiteList(aList).Owner;
+  if not (owner is TXmlite) or (TXmlite(owner).fXmlns = nil) then
+    Exit(False);
+  var source: TXmlSource := TXmlite(owner).fXmlns.Source;
+  if (source = nil) or (aMark >= NativeUInt(Length(source.Fragments))) or (source.Fragments[aMark].Start < 0) then
+    Exit(False);
+  aText := PChar(Pointer(source.Text)) + source.Fragments[aMark].Start;
+  aLength := source.Fragments[aMark].Length;
+  Result := True;
+end;
+
 class function TXmlite.ReadLate(aList: TObject; aClass: TClass; aMark: NativeUInt): TBasite;
 begin
   var owner: TBasite := TBasiteList(aList).Owner;
@@ -3842,6 +3861,12 @@ end;
 function TXmliteList<T>.ReadItem(aMark: NativeUInt): TBasite;
 begin
   Result := TXmlite.ReadLate(Self, T, aMark);
+end;
+
+function TXmliteList<T>.UnreadText(aIndex: TBasiteIndex; out aText: PChar; out aLength: integer): boolean;
+begin
+  var mark: NativeUInt;
+  Result := IsUnread(aIndex, mark) and TXmlite.UnreadFragment(Self, mark, aText, aLength);
 end;
 
 // created on the first need: an element read takes its scope's
