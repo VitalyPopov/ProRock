@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx;
+  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxPeek;
 
 type
   // the areas Excel writes only by their own rules: array formulas (spills: the dynamic ones), data tables, tables (table
@@ -45,6 +45,8 @@ type
     fAreas: array[TAreaKind] of TArray<TArea>;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TCellCT>;
+    // dropped with fObjects: another text may stand at the same address
+    fPlace: TPeekPlace;
 
     procedure Find(aKind: TAreaKind);
     procedure FindFormulas;
@@ -52,6 +54,9 @@ type
     procedure FindMerges;
     procedure ForgetFormulas;
     function CellForValue(aRow, aColumn: integer): TCellCT;
+    // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
+    function Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
+    function Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
   public
     constructor Create(aBook: TXlsxBook; const aPart: string);
     destructor Destroy; override;
@@ -90,6 +95,8 @@ type
     function AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
     function ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellValueType;
     function ValueOf(aCell: TCellCT; out aValue: Variant): TCellValueType;
+    // the number as the file holds it, a date's too
+    function StoredNumber(aRow, aColumn: integer; out aNumber: Double): boolean;
     // the formula without its =: a shared one's cells the first one's text moved to them, an array formula's and a data
     // table's cells their first one's
     function FormulaText(aRow, aColumn: integer; out aText: string): boolean;
@@ -233,119 +240,6 @@ begin
     Result := Format('TABLE(,%s)', [aFormula.R1]);
 end;
 
-type
-  TLooked = (loOther, loRow, loCell);
-
-// a row's r as it is read: a number above 0
-function NumberReads(aValue, aFinish: PChar): boolean;
-begin
-  if (aValue = aFinish) or (aFinish - aValue > 7) or (aValue^ < '1') or (aValue^ > '9') then
-    Exit(False);
-  Inc(aValue);
-  while (aValue < aFinish) and (aValue^ >= '0') and (aValue^ <= '9') do
-    Inc(aValue);
-  Result := aValue = aFinish;
-end;
-
-// a cell's r as TUtility.ColumnOf takes it, capital letters only
-function ColumnReads(aValue, aFinish: PChar): boolean;
-begin
-  var column: integer := 0;
-  while (aValue < aFinish) and (aValue^ >= 'A') and (aValue^ <= 'Z') and (column <= TUtility.cMaxColumn) do
-  begin
-    column := column * 26 + Ord(aValue^) - Ord('A') + 1;
-    Inc(aValue);
-  end;
-  Result := (column > 0) and (column <= TUtility.cMaxColumn);
-end;
-
-// a start tag's attributes, to its >: False when the tag does not read here, or a row's or a cell's has no r that reads
-function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked): boolean;
-begin
-  Result := False;
-  var found: boolean := aLooked = loOther;
-  while True do
-  begin
-    while (aCursor < aFinish) and ((aCursor^ <= ' ') or (aCursor^ = '/')) do
-      Inc(aCursor);
-    if aCursor >= aFinish then
-      Exit;
-    if aCursor^ = '>' then
-      Exit(found);
-    var name: PChar := aCursor;
-    while (aCursor < aFinish) and (aCursor^ > ' ') and (aCursor^ <> '=') and (aCursor^ <> '>') do
-      Inc(aCursor);
-    var isR: boolean := (aCursor - name = 1) and (name^ = 'r');
-    // the reader takes a prefixed r for r too
-    if (aLooked <> loOther) and (aCursor - name > 2) and ((aCursor - 1)^ = 'r') and ((aCursor - 2)^ = ':') then
-      Exit;
-    while (aCursor < aFinish) and (aCursor^ <= ' ') do
-      Inc(aCursor);
-    if (aCursor >= aFinish) or (aCursor^ <> '=') then
-      Exit;
-    Inc(aCursor);
-    while (aCursor < aFinish) and (aCursor^ <= ' ') do
-      Inc(aCursor);
-    if (aCursor >= aFinish) or ((aCursor^ <> '"') and (aCursor^ <> '''')) then
-      Exit;
-    var quote: char := aCursor^;
-    Inc(aCursor);
-    var value: PChar := aCursor;
-    while (aCursor < aFinish) and (aCursor^ <> quote) do
-      Inc(aCursor);
-    if aCursor >= aFinish then
-      Exit;
-    if isR and (aLooked = loRow) then
-      found := NumberReads(value, aCursor)
-    else if isR and (aLooked = loCell) then
-      found := ColumnReads(value, aCursor);
-    if isR and not found then
-      Exit;
-    Inc(aCursor);
-  end;
-end;
-
-// a row's text: every row and c start tag has an r that reads; False too for what is not looked into (a comment, CDATA)
-function RowNumbered(aText: PChar; aLength: integer; out aFormula: boolean): boolean;
-begin
-  Result := False;
-  aFormula := True; // not known when False
-  var formula: boolean := False;
-  var cursor: PChar := aText;
-  var finish: PChar := aText + aLength;
-  while cursor < finish do
-  begin
-    if cursor^ <> '<' then
-    begin
-      Inc(cursor);
-      Continue;
-    end;
-    Inc(cursor);
-    if (cursor >= finish) or (cursor^ = '!') or (cursor^ = '?') then
-      Exit;
-    if cursor^ = '/' then
-      Continue; // an end tag: no < before its >
-    var name: PChar := cursor;
-    while (cursor < finish) and (cursor^ > ' ') and (cursor^ <> '/') and (cursor^ <> '>') do
-    begin
-      if cursor^ = ':' then
-        name := cursor + 1;
-      Inc(cursor);
-    end;
-    var looked: TLooked := loOther;
-    if (cursor - name = 3) and (name[0] = 'r') and (name[1] = 'o') and (name[2] = 'w') then
-      looked := loRow
-    else if (cursor - name = 1) and (name^ = 'c') then
-      looked := loCell
-    else if (cursor - name = 1) and (name^ = 'f') then
-      formula := True;
-    if not AttributesNumbered(cursor, finish, looked) then
-      Exit;
-  end;
-  aFormula := formula;
-  Result := True;
-end;
-
 // every row unread and numbered in its text: nothing to fill in, the rows stay unread
 function RowsNumbered(aRows: TRowCTList): boolean;
 begin
@@ -378,6 +272,7 @@ end;
 procedure TXlsxSheet.Forget;
 begin
   fObjects := nil;
+  fPlace.Text := nil;
   fFound := [];
   FreeAndNil(fShared);
 end;
@@ -393,6 +288,7 @@ begin
   else
     Result := package.Part<TWorksheetE>(fPart);
   fObjects := Result;
+  fPlace.Text := nil;
   fObjectsPackage := package;
   fObjectsVersion := package.Version;
   fObjectsEdited := aEdit;
@@ -422,6 +318,81 @@ begin
   end;
 end;
 
+// a row's number, an unread row's from its text
+function RowNumber(aRows: TRowCTList; aIndex: integer): cardinal;
+begin
+  Result := 0;
+  var text: PChar;
+  var size: integer;
+  var walk: TRowPeek;
+  if aRows.UnreadText(aIndex, text, size) then
+    Result := walk.Start(text, size);
+  if Result = 0 then
+    Result := aRows[aIndex].R;
+end;
+
+// an unread row's first and last cell's columns from its text (0: no cells); False: the row's objects tell
+function RowEnds(aRows: TRowCTList; aIndex: integer; out aNumber: cardinal; out aFirst, aLast: integer): boolean;
+begin
+  aFirst := 0;
+  aLast := 0;
+  aNumber := 0;
+  var text: PChar;
+  var size: integer;
+  if not aRows.UnreadText(aIndex, text, size) then
+    Exit(False);
+  var walk: TRowPeek;
+  aNumber := walk.Start(text, size);
+  if aNumber = 0 then
+    Exit(False);
+  while True do
+  begin
+    var cell: TPeekCell;
+    case walk.Next(cell) of
+      pkEnd:
+        Exit(True);
+      pkUnknown:
+        Exit(False);
+    end;
+    if aFirst = 0 then
+      aFirst := cell.Column;
+    aLast := cell.Column;
+  end;
+end;
+
+function TXlsxSheet.Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
+begin
+  aObject := nil;
+  var sheet: TWorksheetE := Objects(False);
+  var rows: TRowCTList := sheet.SheetData.Row;
+  var text: PChar;
+  var size: integer;
+  var index: integer := fPlace.Index;
+  var kept: boolean := (fPlace.Text <> nil) and (index < integer(rows.Count)) and rows.UnreadText(index, text, size) and
+    (text = fPlace.Text);
+  if not kept or (fPlace.Row <> cardinal(aRow)) then
+  begin
+    // values are mostly asked for in order: the row after the kept one first
+    if kept and (fPlace.Row < cardinal(aRow)) and (index + 1 < integer(rows.Count)) and
+      (RowNumber(rows, index + 1) = cardinal(aRow)) then
+      Inc(index)
+    else if not FindRow(sheet, aRow, index) then
+      Exit(pkEnd);
+    fPlace.Text := nil;
+    if rows.UnreadText(index, text, size) then
+      fPlace.Start(text, size, index);
+  end;
+  Result := pkUnknown;
+  if fPlace.Text <> nil then
+    Result := fPlace.Find(aColumn, aCell);
+  if Result <> pkUnknown then
+    Exit;
+  fPlace.Text := nil;
+  var cellIndex: integer;
+  if FindInRow(rows[index], aColumn, cellIndex) then
+    aObject := rows[index].C[cellIndex];
+end;
+
 function TXlsxSheet.FindRow(aSheet: TWorksheetE; aRow: integer; out aIndex: integer): boolean;
 begin
   var rows: TRowCTList := aSheet.SheetData.Row;
@@ -430,7 +401,7 @@ begin
   while low <= high do
   begin
     var middle: integer := (low + high) shr 1;
-    var number: cardinal := rows[middle].R;
+    var number: cardinal := RowNumber(rows, middle);
     if number = cardinal(aRow) then
     begin
       aIndex := middle;
@@ -859,14 +830,30 @@ begin
   var left: integer := MaxInt;
   var bottom: integer := 0;
   var right: integer := 0;
-  for var row: TRowCT in Objects(False).SheetData.Row do
-    if row.C.Count > 0 then
+  var rows: TRowCTList := Objects(False).SheetData.Row;
+  for var index: integer := 0 to integer(rows.Count) - 1 do
+  begin
+    var number: cardinal;
+    var first, last: integer;
+    if not RowEnds(rows, index, number, first, last) then
     begin
-      top := Min(top, row.R);
-      bottom := Max(bottom, row.R);
-      left := Min(left, TUtility.ColumnOf(row.C.First.R));
-      right := Max(right, TUtility.ColumnOf(row.C.Last.R));
+      var row: TRowCT := rows[index];
+      number := row.R;
+      first := 0;
+      last := 0;
+      if row.C.Count > 0 then
+      begin
+        first := TUtility.ColumnOf(row.C.First.R);
+        last := TUtility.ColumnOf(row.C.Last.R);
+      end;
     end;
+    if last = 0 then
+      Continue;
+    top := Min(top, integer(number));
+    bottom := Max(bottom, integer(number));
+    left := Min(left, first);
+    right := Max(right, last);
+  end;
   if bottom = 0 then
     Result := TArea.Make(1, 1, 1, 1)
   else
@@ -1250,54 +1237,83 @@ end;
 
 function TXlsxSheet.ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellValueType;
 begin
-  Result := ValueOf(FindCell(aRow, aColumn), aValue);
+  var cell: TPeekCell;
+  var cellObject: TCellCT;
+  case Peek(aRow, aColumn, cell, cellObject) of
+    pkCell:
+      if cell.ValueSize >= 0 then
+        Exit(Decode(cell.Kind, cell.Style, cell.ValueText, aValue));
+    pkUnknown:
+      Exit(ValueOf(cellObject, aValue));
+  end;
+  aValue := Unassigned;
+  Result := cvEmpty;
+end;
+
+function TXlsxSheet.StoredNumber(aRow, aColumn: integer; out aNumber: Double): boolean;
+begin
+  var text: string := '';
+  var cell: TPeekCell;
+  var cellObject: TCellCT;
+  case Peek(aRow, aColumn, cell, cellObject) of
+    pkCell:
+      text := cell.ValueText;
+    pkUnknown:
+      if cellObject <> nil then
+        text := cellObject.V;
+  end;
+  Result := TUtility.TryFloatFromText(text.Trim, aNumber);
 end;
 
 function TXlsxSheet.ValueOf(aCell: TCellCT; out aValue: Variant): TCellValueType;
 begin
   aValue := Unassigned;
-  var cell: TCellCT := aCell;
-  if cell = nil then
+  if aCell = nil then
     Exit(cvEmpty);
-  var hasValue: boolean := cell.Present[@cell.V];
-  if cell.T = stctInlineStr then
+  if aCell.T = stctInlineStr then
   begin
-    if not cell.IsPresent('Is') then
+    if not aCell.IsPresent('Is') then
       Exit(cvEmpty);
-    aValue := RichText(cell.&Is);
+    aValue := RichText(aCell.&Is);
     Exit(cvText);
   end;
-  if not hasValue then
+  if not aCell.Present[@aCell.V] then
     Exit(cvEmpty);
-  case cell.T of
+  Result := Decode(aCell.T, aCell.S, aCell.V, aValue);
+end;
+
+// a cell's v as a value; an inline string is not its
+function TXlsxSheet.Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
+begin
+  case aKind of
     stctS:
       begin
-        aValue := fBook.SharedString(StrToIntDef(cell.V, -1));
+        aValue := fBook.SharedString(StrToIntDef(aText, -1));
         Result := cvText;
       end;
     stctStr:
       begin
-        aValue := DecodeText(cell.V);
+        aValue := DecodeText(aText);
         Result := cvText;
       end;
     stctB:
       begin
-        aValue := (cell.V = '1') or SameText(cell.V, 'true');
+        aValue := (aText = '1') or SameText(aText, 'true');
         Result := cvBoolean;
       end;
     stctE:
       begin
-        aValue := string(cell.V);
+        aValue := aText;
         Result := cvError;
       end;
   else
     var number: Double;
-    if not TUtility.TryFloatFromText(string(cell.V).Trim, number) then
+    if not TUtility.TryFloatFromText(aText.Trim, number) then
     begin // not a number: shown as it is
-      aValue := string(cell.V);
+      aValue := aText;
       Exit(cvText);
     end;
-    if fBook.IsDateStyle(cell.S) then
+    if fBook.IsDateStyle(aStyle) then
     begin
       aValue := VarFromDateTime(TUtility.SerialToDate(number, fBook.Date1904));
       Result := cvDate;

@@ -968,7 +968,7 @@ begin
     cvNumber:
       Result := value;
     cvDate: // the number stored, as Excel's Value2
-      TUtility.TryFloatFromText(string(fSheet.fStore.FindCell(fTop, fLeft).V).Trim, Result);
+      fSheet.fStore.StoredNumber(fTop, fLeft, Result);
     cvBoolean:
       Result := Ord(boolean(value));
   else
