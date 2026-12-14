@@ -62,6 +62,8 @@ type
       fChanged: boolean;
       fNew: boolean; // not in the package yet
       fLeftOut: boolean; // removed: its name is in fRemoved, GetPart's quick lookup passes it by
+      fLazy: boolean; // read with items left unread: an item read later may still report
+      fLate: integer; // how many of its late issues the package has taken
     public
       destructor Destroy; override;
     end;
@@ -76,11 +78,18 @@ type
     fMainType: string; // what the main part's relationship type starts with: Transitional and Strict differ
     fProperties: TCoreProperties;
     fIssues: TIssues;
+    fLazy: TDictionary<TXmliteClass, TArray<TXmliteClass>>;
+    fTaking: boolean; // TakeLate goes on: an OnIssue handler asking Issues gets what is known so far
 
     procedure Close;
     procedure Exchange(aOther: TPackageOoxml);
     function Fail(const aCode, aError: string): boolean;
+    procedure AddNamed(const aPart: string; const aIssue: TIssue);
     function ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes): boolean;
+    procedure TakeLate;
+    function GetIssues: TIssues;
+    function GetPartLazy(aClass: TXmliteClass): TArray<TXmliteClass>;
+    procedure SetPartLazy(aClass: TXmliteClass; const aValue: TArray<TXmliteClass>);
     function PartIndex(const aName: string): integer;
     function FindPart(const aName: string): string;
     function GetPart(const aName: string; aClass: TXmliteClass; aEdit: boolean): TXmlite;
@@ -121,7 +130,7 @@ type
     // why the last Open or Save returned False
     property Error: string read fError;
     // since the last Open: what Open and Save could not do, parts read not quite right
-    property Issues: TIssues read fIssues;
+    property Issues: TIssues read GetIssues;
     property OnIssue: TIssueEvent read fIssues.OnIssue write fIssues.OnIssue;
     property Properties: TCoreProperties read fProperties;
     // the package has a digital signature: it usually covers the core properties, so saving changes breaks it
@@ -129,6 +138,8 @@ type
     // changes when the objects of a part read before may be freed or no longer found (Open, RemovePart): an object kept for
     // speed is valid only while Version is the same
     property Version: cardinal read fVersion;
+    // parts read as aClass from now on leave list items of these classes unread; their issues come when Issues is asked
+    property PartLazy[aClass: TXmliteClass]: TArray<TXmliteClass> read GetPartLazy write SetPartLazy;
   end;
 
 implementation
@@ -321,6 +332,7 @@ begin
   fRemoved := TList<string>.Create;
   fProperties := TCoreProperties.Create;
   fProperties.fPackage := Self;
+  fLazy := TDictionary<TXmliteClass, TArray<TXmliteClass>>.Create;
 end;
 
 destructor TPackageOoxml.Destroy;
@@ -329,6 +341,7 @@ begin
   fProperties.Free;
   fRemoved.Free;
   fParts.Free;
+  fLazy.Free;
   inherited;
 end;
 
@@ -343,7 +356,7 @@ begin
   fMainType := '';
 end;
 
-// everything but Error and Properties: what is open here goes to aOther
+// everything but Error, Properties and PartLazy: what is open here goes to aOther
 procedure TPackageOoxml.Exchange(aOther: TPackageOoxml);
 begin
   Inc(fVersion);
@@ -384,15 +397,72 @@ begin
   var read: TIssues;
   Result := aXml.FromXmlBytes(aBytes, read);
   for var issue: TIssue in read do
-    if issue.Severity <> TIssueSeverity.isHint then
+    AddNamed(aPart, issue);
+end;
+
+procedure TPackageOoxml.AddNamed(const aPart: string; const aIssue: TIssue);
+begin
+  if aIssue.Severity = TIssueSeverity.isHint then
+    Exit;
+  var named: TIssue := aIssue;
+  if named.Where.IsEmpty then
+    named.Where := aPart
+  else
+    named.Where := aPart + ', ' + named.Where;
+  fIssues.Add(named);
+end;
+
+// what items read since the last call reported; an error among it: the part no longer reads back exactly
+procedure TPackageOoxml.TakeLate;
+begin
+  if fTaking then
+    Exit;
+  fTaking := True;
+  try
+    for var pair: TPair<string, TPart> in fParts do
     begin
-      var named: TIssue := issue;
-      if named.Where.IsEmpty then
-        named.Where := aPart
-      else
-        named.Where := aPart + ', ' + named.Where;
-      fIssues.Add(named);
+      var part: TPart := pair.Value;
+      if not part.fLazy then
+        Continue;
+      var late: TIssues := part.fXml.XmlIssues;
+      // the object read again by its user: its issues start anew
+      if part.fLate > late.Count then
+        part.fLate := 0;
+      while part.fLate < late.Count do
+      begin
+        // counted before it is told: OnIssue may raise, and the issue is not taken twice
+        var issue: TIssue := late[part.fLate];
+        Inc(part.fLate);
+        if issue.Severity = TIssueSeverity.isError then
+          part.fExact := False;
+        AddNamed(pair.Key, issue);
+      end;
     end;
+  finally
+    fTaking := False;
+  end;
+end;
+
+function TPackageOoxml.GetIssues: TIssues;
+begin
+  TakeLate;
+  Result := fIssues;
+end;
+
+function TPackageOoxml.GetPartLazy(aClass: TXmliteClass): TArray<TXmliteClass>;
+begin
+  if fLazy.TryGetValue(aClass, Result) then
+    Result := Copy(Result)
+  else
+    Result := nil;
+end;
+
+procedure TPackageOoxml.SetPartLazy(aClass: TXmliteClass; const aValue: TArray<TXmliteClass>);
+begin
+  if Length(aValue) = 0 then
+    fLazy.Remove(aClass)
+  else
+    fLazy.AddOrSetValue(aClass, Copy(aValue));
 end;
 
 function TPackageOoxml.Open(const aFileName: string): boolean;
@@ -431,6 +501,8 @@ begin
   var opened: TPackageOoxml := TPackageOoxml.Create;
   try
     opened.fIssues.OnIssue := fIssues.OnIssue;
+    for var pair: TPair<TXmliteClass, TArray<TXmliteClass>> in fLazy do
+      opened.fLazy.Add(pair.Key, pair.Value);
     try
       // a copy in memory: the parts are read from it on first use, and the file itself may be saved over
       opened.fSource := TBytesStream.Create;
@@ -551,6 +623,12 @@ begin
     var bytes: TBytes;
     fZip.Read(PartIndex(name), bytes);
     part.fXml := aClass.Create;
+    var lazy: TArray<TXmliteClass>;
+    if fLazy.TryGetValue(aClass, lazy) then
+    begin
+      part.fXml.XmlLazy := lazy;
+      part.fLazy := True;
+    end;
     // False: read as far as it goes, but it would not be written back as it was
     part.fExact := ReadXml(part.fXml, name, bytes);
   end;
@@ -757,9 +835,10 @@ function TPackageOoxml.CanWrite: boolean;
 begin
   if fZip = nil then
     Exit(Fail('NotOpen', 'Nothing is open'));
+  TakeLate;
   // refused rather than written broken
   for var pair: TPair<string, TPart> in fParts do
-    if pair.Value.fChanged and not pair.Value.fExact then
+    if pair.Value.fChanged and not pair.Value.fLeftOut and not pair.Value.fExact then
       Exit(Fail('NotExact', Format('%s cannot be saved changed: it did not read back exactly, writing it could lose something',
         [pair.Key])));
   Result := True;
