@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.XlsxPeek;
 
-// a worksheet row's text looked at without its objects: its number, its cells (internal)
+// a worksheet row's text looked at without its objects: its number, its cells; a shared string's text (internal)
 
 interface
 
@@ -53,6 +53,8 @@ type
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
 function RowNumbered(aText: PChar; aLength: integer; out aFormula: boolean): boolean;
+// a shared string item's text: one t of plain characters, as the file holds it; False for what is not looked into
+function SharedText(aText: PChar; aLength: integer; out aValue: string): boolean;
 
 implementation
 
@@ -232,6 +234,51 @@ begin
   end;
   aFormula := formula;
   Result := True;
+end;
+
+function SharedText(aText: PChar; aLength: integer; out aValue: string): boolean;
+begin
+  Result := False;
+  aValue := '';
+  var cursor: PChar := aText;
+  var finish: PChar := aText + aLength;
+  if not Starts(cursor, finish, '<si>') then
+    Exit;
+  Inc(cursor, 4);
+  while (cursor < finish) and (cursor^ <= ' ') do
+    Inc(cursor);
+  if not Starts(cursor, finish, '<t') or not NameEnds(cursor + 2, finish) then
+    Exit;
+  Inc(cursor, 2);
+  var attribute: TAttribute;
+  while NextAttribute(cursor, finish, attribute) do
+    if (attribute.NameSize <> 9) or not Starts(attribute.Name, finish, 'xml:space') then
+      Exit;
+  if cursor = nil then
+    Exit;
+  if cursor^ = '/' then
+  begin
+    if not Starts(cursor, finish, '/>') then
+      Exit;
+    Inc(cursor, 2);
+  end
+  else
+  begin
+    Inc(cursor);
+    var value: PChar := cursor;
+    // a reference or a line end is the reader's to turn into characters
+    while (cursor < finish) and (cursor^ >= ' ') and (cursor^ <> '<') and (cursor^ <> '&') do
+      Inc(cursor);
+    if not Starts(cursor, finish, '</t>') then
+      Exit;
+    SetString(aValue, value, cursor - value);
+    Inc(cursor, 4);
+  end;
+  while (cursor < finish) and (cursor^ <= ' ') do
+    Inc(cursor);
+  Result := Starts(cursor, finish, '</si>') and (cursor + 5 = finish);
+  if not Result then
+    aValue := '';
 end;
 
 { TPeekCell }

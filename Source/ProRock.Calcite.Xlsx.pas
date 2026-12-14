@@ -162,7 +162,7 @@ function RgbValue(const aHex: string): integer;
 implementation
 
 uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formulas, ProRock.Calcite.Formats,
-  ProRock.Xmlite.Schema.Ooxml.DmlMain;
+  ProRock.Calcite.XlsxPeek, ProRock.Xmlite.Schema.Ooxml.DmlMain;
 
 type
   {$REGION 'ProRock.Xmlite.Schema.Ooxml types aliases'}
@@ -411,6 +411,7 @@ begin
   inherited Create;
   fPackage := TPackageOoxml.Create;
   fPackage.PartLazy[TWorksheetE] := [TRowCT];
+  fPackage.PartLazy[TSstE] := [TRstCT];
 end;
 
 destructor TXlsxBook.Destroy;
@@ -751,13 +752,29 @@ begin
   Result := workbook.IsPresent('WorkbookPr') and workbook.WorkbookPr.Date1904;
 end;
 
+// an item's text when it has no runs; an unread plain one answers from its text and stays unread
+function PlainString(aItems: TRstCTList; aIndex: integer; out aText: string): boolean;
+begin
+  var text: PChar;
+  var size: integer;
+  Result := aItems.UnreadText(aIndex, text, size) and SharedText(text, size, aText);
+  if not Result then
+  begin
+    var item: TRstCT := aItems[aIndex];
+    Result := item.R.Count = 0;
+    aText := item.T;
+  end;
+  if Result then
+    aText := DecodeText(aText);
+end;
+
 function TXlsxBook.SharedString(aIndex: integer): string;
 begin
   Result := '';
   if fSharedStringsPart.IsEmpty then
     Exit;
   var strings: TSstE := fPackage.Part<TSstE>(fSharedStringsPart);
-  if (aIndex >= 0) and (aIndex < strings.Si.Count) then
+  if (aIndex >= 0) and (aIndex < strings.Si.Count) and not PlainString(strings.Si, aIndex, Result) then
     Result := RichText(strings.Si[aIndex]);
 end;
 
@@ -781,10 +798,11 @@ begin
   var strings: TSstE := fPackage.EditPart<TSstE>(fSharedStringsPart);
   if fStrings = nil then
   begin
-    fStrings := TDictionary<string, integer>.Create;
+    fStrings := TDictionary<string, integer>.Create(strings.Si.Count);
+    var plain: string;
     for var i := 0 to strings.Si.Count - 1 do
-      if strings.Si[i].R.Count = 0 then // plain text only: rich text stays its own
-        fStrings.TryAdd(DecodeText(strings.Si[i].T), i);
+      if PlainString(strings.Si, i, plain) then // plain text only: rich text stays its own
+        fStrings.TryAdd(plain, i);
   end;
   if not fStrings.TryGetValue(aText, Result) then
   begin
