@@ -63,6 +63,7 @@ type
     function Fault(aSettled: boolean): string;
 
     property Count: integer read GetCount;
+    property HandedOut: boolean read fHandedOut;
   end;
 
 implementation

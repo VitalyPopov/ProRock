@@ -216,22 +216,19 @@ begin
       Exit(Format('a table of the sheet does not read (%s)', [table.Part]))
     else if (table.Id <> aOwn) and table.Area.Overlaps(aArea) then
       Exit('A table can''t overlap another table.');
-  for var pivot: TArea in aStore.Areas(akPivot) do
-    if pivot.Overlaps(aArea) then
-      Exit('A table cannot overlap a range that contains a PivotTable report, query results, protected cells or another ' +
-        'table.');
+  if aStore.AreasOver(akPivot, aArea) <> nil then
+    Exit('A table cannot overlap a range that contains a PivotTable report, query results, protected cells or another table.');
   for var kind: TAreaKind in [akArray, akSpill, akDataTable] do
-    for var formula: TArea in aStore.Areas(kind) do
-      if formula.Overlaps(aArea) and ((kind = akDataTable) or (formula.Bottom > formula.Top) or (formula.Right > formula.Left)) then
+    for var formula: TArea in aStore.AreasOver(kind, aArea) do
+      if (kind = akDataTable) or (formula.Bottom > formula.Top) or (formula.Right > formula.Left) then
         Exit('Multi-cell array formulas aren''t allowed in tables.');
-  for var merged: TArea in aStore.Areas(akMerge) do
-    if merged.Overlaps(aArea) then
-      if aMerged then
-        Exit(Format('Cannot complete operation: A table cannot overlap with a PivotTable report, query results, a table, ' +
-          'merged cells, or an XML mapping. (the merged area %s)', [merged.CellsAddress]))
-      else if not aArea.Contains(merged) then
-        Exit(Format('the merged area %s crosses the table''s edge: Excel grows the table over it, Calcite does not',
-          [merged.CellsAddress]));
+  for var merged: TArea in aStore.AreasOver(akMerge, aArea) do
+    if aMerged then
+      Exit(Format('Cannot complete operation: A table cannot overlap with a PivotTable report, query results, a table, ' +
+        'merged cells, or an XML mapping. (the merged area %s)', [merged.CellsAddress]))
+    else if not aArea.Contains(merged) then
+      Exit(Format('the merged area %s crosses the table''s edge: Excel grows the table over it, Calcite does not',
+        [merged.CellsAddress]));
   var sheet: TWorksheetE := aStore.Objects(False);
   var filter: TArea;
   if sheet.IsPresent('AutoFilter') and TArea.TryParse(sheet.AutoFilter.Ref, filter) and filter.Overlaps(aArea) then
@@ -488,9 +485,8 @@ begin
     Exit(Format(aNotYet, ['a cell', TUtility.CellName(row, column)]));
   for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
     if (cKinds[kind] <> '') and not (aOwn and (kind = akTable)) then
-      for var area: TArea in aStore.Areas(kind) do
-        if area.Overlaps(aStrip) then
-          Exit(Format(aNotYet, [cKinds[kind], area.CellsAddress]));
+      for var area: TArea in aStore.AreasOver(kind, aStrip) do
+        Exit(Format(aNotYet, [cKinds[kind], area.CellsAddress]));
   var what, where: string;
   if Attached(aBook, aStore, aStrip, True, what, where) then
     Exit(Format(aNotYet, [what, where]));
@@ -1049,13 +1045,11 @@ type
 function SortBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aBody: TArea): string;
 begin
   Result := '';
-  for var merged: TArea in aStore.Areas(akMerge) do
-    if merged.Overlaps(aBody) then
-      Exit(Format('the rows hold a merged area (%s)', [merged.CellsAddress]));
+  for var merged: TArea in aStore.AreasOver(akMerge, aBody) do
+    Exit(Format('the rows hold a merged area (%s)', [merged.CellsAddress]));
   for var kind: TAreaKind in [akArray, akSpill, akDataTable] do
-    for var formula: TArea in aStore.Areas(kind) do
-      if formula.Overlaps(aBody) then
-        Exit(Format('the rows hold an array formula (%s): Calcite does not move one yet', [formula.CellsAddress]));
+    for var formula: TArea in aStore.AreasOver(kind, aBody) do
+      Exit(Format('the rows hold an array formula (%s): Calcite does not move one yet', [formula.CellsAddress]));
   var what, where: string;
   if Attached(aBook, aStore, aBody, False, what, where) then
     Result := Format('the rows hold %s (%s): Excel moves it with its row, Calcite does not yet', [what, where]);

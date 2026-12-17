@@ -6,7 +6,7 @@ interface
 
 {$SCOPEDENUMS ON}
 
-uses System.SysUtils, System.Math, System.Variants,
+uses System.SysUtils, System.Math, System.Variants, System.Generics.Collections,
   ProRock.Xmlite.Utility;
 
 type
@@ -61,6 +61,31 @@ type
     function Address: string;
     // A1:C10 for any area, whole columns too: what the file's dimension and refs hold
     function CellsAddress: string;
+  end;
+
+  // areas found by their place, in the order of their first cells
+  TAreaList = class
+  private
+    fItems: TList<TArea>;
+    // the lowest bottom of the area there and all before it
+    fLowest: TList<integer>;
+    // the first area not before aArea
+    function PlaceOf(const aArea: TArea): integer;
+    // the first area that may reach down to aRow
+    function FirstTo(aRow: integer): integer;
+    procedure Measure(aIndex: integer);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Assign(aAreas: TArray<TArea>);
+    procedure Clear;
+    procedure Add(const aArea: TArea);
+    // False: there is none exactly so
+    function Remove(const aArea: TArea): boolean;
+    function Find(aRow, aColumn: integer; out aArea: TArea): boolean;
+    // those with a cell in aArea
+    function Over(const aArea: TArea): TArray<TArea>;
+    function ToArray: TArray<TArea>;
   end;
 
   // a table's rows (with its header and totals) and columns, its data rows among them
@@ -212,7 +237,7 @@ type
 
 implementation
 
-uses System.Character, System.RegularExpressions;
+uses System.Character, System.RegularExpressions, System.Generics.Defaults;
 
 class function TUtility.ColumnName(aColumn: integer): string;
 begin
@@ -1140,6 +1165,145 @@ begin
   Result := TUtility.CellName(Top, Left);
   if (Bottom <> Top) or (Right <> Left) then
     Result := Result + ':' + TUtility.CellName(Bottom, Right);
+end;
+
+{ TAreaList }
+
+function CompareAreas(const aLeft, aRight: TArea): integer;
+begin
+  Result := aLeft.Top - aRight.Top;
+  if Result = 0 then
+    Result := aLeft.Left - aRight.Left;
+  if Result = 0 then
+    Result := aLeft.Bottom - aRight.Bottom;
+  if Result = 0 then
+    Result := aLeft.Right - aRight.Right;
+end;
+
+constructor TAreaList.Create;
+begin
+  inherited Create;
+  fItems := TList<TArea>.Create;
+  fLowest := TList<integer>.Create;
+end;
+
+destructor TAreaList.Destroy;
+begin
+  fLowest.Free;
+  fItems.Free;
+  inherited;
+end;
+
+procedure TAreaList.Assign(aAreas: TArray<TArea>);
+begin
+  TArray.Sort<TArea>(aAreas, TComparer<TArea>.Construct(CompareAreas));
+  Clear;
+  for var area: TArea in aAreas do
+    Add(area);
+end;
+
+procedure TAreaList.Clear;
+begin
+  fItems.Clear;
+  fLowest.Clear;
+end;
+
+function TAreaList.PlaceOf(const aArea: TArea): integer;
+begin
+  Result := 0;
+  var last: integer := fItems.Count;
+  while Result < last do
+  begin
+    var middle: integer := (Result + last) div 2;
+    if CompareAreas(fItems[middle], aArea) < 0 then
+      Result := middle + 1
+    else
+      last := middle;
+  end;
+end;
+
+function TAreaList.FirstTo(aRow: integer): integer;
+begin
+  Result := 0;
+  var last: integer := fLowest.Count;
+  while Result < last do
+  begin
+    var middle: integer := (Result + last) div 2;
+    if fLowest[middle] < aRow then
+      Result := middle + 1
+    else
+      last := middle;
+  end;
+end;
+
+// the first one unchanged: so are those after it
+procedure TAreaList.Measure(aIndex: integer);
+begin
+  for var index: integer := aIndex to fItems.Count - 1 do
+  begin
+    var lowest: integer := fItems[index].Bottom;
+    if index > 0 then
+      lowest := Max(lowest, fLowest[index - 1]);
+    if fLowest[index] = lowest then
+      Exit;
+    fLowest[index] := lowest;
+  end;
+end;
+
+procedure TAreaList.Add(const aArea: TArea);
+begin
+  var index: integer := PlaceOf(aArea);
+  fItems.Insert(index, aArea);
+  fLowest.Insert(index, 0);
+  Measure(index);
+end;
+
+function TAreaList.Remove(const aArea: TArea): boolean;
+begin
+  var index: integer := PlaceOf(aArea);
+  Result := (index < fItems.Count) and (CompareAreas(fItems[index], aArea) = 0);
+  if not Result then
+    Exit;
+  fItems.Delete(index);
+  fLowest.Delete(index);
+  Measure(index);
+end;
+
+function TAreaList.Find(aRow, aColumn: integer; out aArea: TArea): boolean;
+begin
+  for var index: integer := FirstTo(aRow) to fItems.Count - 1 do
+  begin
+    aArea := fItems[index];
+    if aArea.Top > aRow then
+      Exit(False);
+    if aArea.Holds(aRow, aColumn) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function TAreaList.Over(const aArea: TArea): TArray<TArea>;
+begin
+  Result := nil;
+  var count: integer := 0;
+  for var index: integer := FirstTo(aArea.Top) to fItems.Count - 1 do
+  begin
+    var area: TArea := fItems[index];
+    if area.Top > aArea.Bottom then
+      Break;
+    if not area.Overlaps(aArea) then
+      Continue;
+    if count = Length(Result) then
+      SetLength(Result, Max(4, count * 2));
+    Result[count] := area;
+    Inc(count);
+  end;
+  SetLength(Result, count);
+end;
+
+function TAreaList.ToArray: TArray<TArea>;
+begin
+  Result := fItems.ToArray;
 end;
 
 end.

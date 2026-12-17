@@ -2161,8 +2161,8 @@ begin
   while grown do
   begin
     grown := False;
-    for var area: TArea in fStore.Areas(akMerge) do
-      if area.Overlaps(Result) and not Result.Contains(area) then
+    for var area: TArea in fStore.AreasOver(akMerge, Result) do
+      if not Result.Contains(area) then
       begin
         Result := TArea.Make(Min(Result.Top, area.Top), Min(Result.Left, area.Left), Max(Result.Bottom, area.Bottom),
           Max(Result.Right, area.Right));
@@ -2177,18 +2177,14 @@ begin
     Exit;
   var area: TArea := WithMerges(aRange);
   var why: string := '';
-  for var fixed: TArea in fStore.Areas(akArray) do
-    if fixed.Overlaps(area) then
-      why := 'an array formula (' + fixed.Address + '), which Excel changes only as a whole';
-  for var fixed: TArea in fStore.Areas(akDataTable) do
-    if fixed.Overlaps(area) then
-      why := 'a data table, which Excel''s what-if analysis fills';
-  for var fixed: TArea in fStore.Areas(akTable) do
-    if fixed.Overlaps(area) then
-      why := 'a table, where Excel merges no cells';
-  for var fixed: TArea in fStore.Areas(akPivot) do
-    if fixed.Overlaps(area) then
-      why := 'a pivot table, which Excel builds again';
+  for var fixed: TArea in fStore.AreasOver(akArray, area) do
+    why := 'an array formula (' + fixed.Address + '), which Excel changes only as a whole';
+  if fStore.AreasOver(akDataTable, area) <> nil then
+    why := 'a data table, which Excel''s what-if analysis fills';
+  if fStore.AreasOver(akTable, area) <> nil then
+    why := 'a table, where Excel merges no cells';
+  if fStore.AreasOver(akPivot, area) <> nil then
+    why := 'a pivot table, which Excel builds again';
   if why <> '' then
   begin
     fWorkbook.fIssues.Add(TIssueSeverity.isError, 'Merge', fName + '!' + area.Address, 'over ' + why + ' - not merged');
@@ -2438,25 +2434,20 @@ begin
   if not CheckFormula(aRange.fTop, aRange.fLeft, aFormula, text) then
     Exit;
   var why: string := '';
-  for var area: TArea in fStore.Areas(akArray) do
-    if area.Overlaps(aRange.Area) and not aRange.Area.Contains(area) then
+  for var area: TArea in fStore.AreasOver(akArray, aRange.Area) do
+    if not aRange.Area.Contains(area) then
       why := 'part of an array formula (' + area.Address + '), which Excel changes only as a whole';
-  for var area: TArea in fStore.Areas(akDataTable) do
-    if area.Overlaps(aRange.Area) then
-      why := 'a data table, which Excel''s what-if analysis fills';
-  for var area: TArea in fStore.Areas(akTableRow) do
-    if area.Overlaps(aRange.Area) then
-      why := 'a table''s header or totals row (part of the table''s definition, which Calcite does not change yet)';
+  if fStore.AreasOver(akDataTable, aRange.Area) <> nil then
+    why := 'a data table, which Excel''s what-if analysis fills';
+  if fStore.AreasOver(akTableRow, aRange.Area) <> nil then
+    why := 'a table''s header or totals row (part of the table''s definition, which Calcite does not change yet)';
   if (aRange.RowCount > 1) or (aRange.ColumnCount > 1) then
-    for var area: TArea in fStore.Areas(akTable) do
-      if area.Overlaps(aRange.Area) then
-        why := 'a table, where Excel allows no array formula of several cells';
-  for var area: TArea in fStore.Areas(akPivot) do
-    if area.Overlaps(aRange.Area) then
-      why := 'a pivot table, which Excel builds again';
-  for var area: TArea in fStore.Areas(akMerge) do
-    if area.Overlaps(aRange.Area) then
-      why := 'merged cells (' + area.Address + '), where Excel allows no array formula';
+    if fStore.AreasOver(akTable, aRange.Area) <> nil then
+      why := 'a table, where Excel allows no array formula of several cells';
+  if fStore.AreasOver(akPivot, aRange.Area) <> nil then
+    why := 'a pivot table, which Excel builds again';
+  for var area: TArea in fStore.AreasOver(akMerge, aRange.Area) do
+    why := 'merged cells (' + area.Address + '), where Excel allows no array formula';
   if why <> '' then
   begin
     Refuse(aRange.fTop, aRange.fLeft, 'Formula', 'an array formula over ' + why);

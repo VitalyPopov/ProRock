@@ -41,9 +41,9 @@ type
     fObjectsPackage: TPackageOoxml;
     fObjectsVersion: cardinal;
     fObjectsEdited: boolean;
-    // found on the first need (fFound), until a write here changes them or Forget: the areas by kind, shared formulas'
-    // first cells by si
-    fAreas: array[TAreaKind] of TArray<TArea>;
+    // found on the first need (fFound), until Forget: the areas by kind (the writes here keep them), shared formulas' first
+    // cells by si
+    fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TCellCT>;
     // dropped with fObjects: another text may stand at the same address
@@ -55,7 +55,11 @@ type
     procedure FindFormulas;
     procedure FindFixedAreas;
     procedure FindMerges;
+    function IsSpilled(aCell: TCellCT): boolean;
+    procedure ForgetFormula(aCell: TCellCT);
     procedure ForgetFormulas;
+    // a change made here may go into the known areas; False: found again on the next need (the user may hold the objects)
+    function StillFound(aKind: TAreaKind): boolean;
     function CellForValue(aRow, aColumn: integer): TCellCT;
     function CellForFormula(aRow, aColumn: integer): TCellCT;
     // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
@@ -99,6 +103,8 @@ type
     // the table's part, its query's and its entry on the sheet gone; the cells stay
     procedure RemoveTable(const aTable: TXlsxTable);
     function Areas(aKind: TAreaKind): TArray<TArea>;
+    // those with a cell in aArea
+    function AreasOver(aKind: TAreaKind; const aArea: TArea): TArray<TArea>;
     function AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
     function ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellValueType;
     function ValueOf(aCell: TCellCT; out aValue: Variant): TCellValueType;
@@ -137,6 +143,9 @@ type
     // Excel's frozen pane and its selections, as Excel writes them for one view; 1, 1: none
     procedure Freeze(aRow, aColumn: integer);
 
+    // for the tests: the known areas are not those found anew, '' when they are
+    function Fault: string;
+
     property Part: string read fPart;
   end;
 
@@ -155,6 +164,8 @@ uses System.Math, System.Variants, System.TypInfo, System.Generics.Defaults, Pro
 const
   // in points: a sheet's rows without a height of their own and no default in the file
   cDefaultRowHeight = 15;
+  // found together, with the shared formulas
+  cFormulaKinds = [akArray, akSpill, akDataTable];
 
 function WidthToFile(aCharacters: Double): Double;
 begin
@@ -257,10 +268,14 @@ begin
   fBook := aBook;
   fPart := aPart;
   fRows := TXlsxRows.Create;
+  for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
+    fAreas[kind] := TAreaList.Create;
 end;
 
 destructor TXlsxSheet.Destroy;
 begin
+  for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
+    fAreas[kind].Free;
   fShared.Free;
   fRows.Free;
   inherited;
@@ -779,13 +794,13 @@ begin
   end;
 end;
 
+// gathered beside the known ones: the user's OnIssue may ask this sheet, or take its objects, in between
 procedure TXlsxSheet.FindFormulas;
 begin
-  FreeAndNil(fShared);
-  fShared := TDictionary<cardinal, TCellCT>.Create;
   var arrays: TList<TArea> := TList<TArea>.Create;
   var spills: TList<TArea> := TList<TArea>.Create;
   var dataTables: TList<TArea> := TList<TArea>.Create;
+  var shared: TDictionary<cardinal, TCellCT> := TDictionary<cardinal, TCellCT>.Create;
   try
     var rows: TXlsxRows := RowList(False);
     for var index: integer := 0 to rows.Count - 1 do
@@ -799,7 +814,7 @@ begin
           if cell.F.T = stcftShared then
           begin
             if cell.F.Ref <> '' then // the first cell: its text, the group's area
-              fShared.AddOrSetValue(cell.F.Si, cell);
+              shared.AddOrSetValue(cell.F.Si, cell);
           end
           else
           begin
@@ -809,7 +824,7 @@ begin
             if cell.F.T = stcftArray then
             begin
               arrays.Add(area);
-              if (cell.Cm > 0) and fBook.IsDynamicArray(cell.Cm) then
+              if IsSpilled(cell) then
                 spills.Add(area);
             end
             else
@@ -817,38 +832,42 @@ begin
           end;
         end;
     end;
-    fAreas[akArray] := arrays.ToArray;
-    fAreas[akSpill] := spills.ToArray;
-    fAreas[akDataTable] := dataTables.ToArray;
+    fAreas[akArray].Assign(arrays.ToArray);
+    fAreas[akSpill].Assign(spills.ToArray);
+    fAreas[akDataTable].Assign(dataTables.ToArray);
+    fShared.Free;
+    fShared := shared;
+    shared := nil;
   finally
+    shared.Free;
     dataTables.Free;
     spills.Free;
     arrays.Free;
   end;
-  fFound := fFound + [akArray, akSpill, akDataTable];
+  fFound := fFound + cFormulaKinds;
 end;
 
 // from the tables' and pivot tables' own parts
 procedure TXlsxSheet.FindFixedAreas;
 begin
-  fAreas[akTable] := nil;
-  fAreas[akTableRow] := nil;
-  fAreas[akPivot] := nil;
+  fAreas[akTable].Clear;
+  fAreas[akTableRow].Clear;
+  fAreas[akPivot].Clear;
   for var table: TXlsxTable in Tables do
     if table.Reads then
     begin
-      fAreas[akTable] := fAreas[akTable] + [table.Area];
+      fAreas[akTable].Add(table.Area);
       var row: TArea := table.Area;
       if table.DataTop > table.Area.Top then
       begin
         row.Bottom := table.DataTop - 1;
-        fAreas[akTableRow] := fAreas[akTableRow] + [row];
+        fAreas[akTableRow].Add(row);
       end;
       if table.DataBottom < table.Area.Bottom then
       begin
         row.Top := table.DataBottom + 1;
         row.Bottom := table.Area.Bottom;
-        fAreas[akTableRow] := fAreas[akTableRow] + [row];
+        fAreas[akTableRow].Add(row);
       end;
     end;
   for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fPart, cPivotTable) do
@@ -859,7 +878,7 @@ begin
     begin
       if pivot.Location.RowPageCount > 0 then // the page fields and a blank row
         area.Top := Max(1, area.Top - integer(pivot.Location.RowPageCount) - 1);
-      fAreas[akPivot] := fAreas[akPivot] + [area];
+      fAreas[akPivot].Add(area);
     end;
   end;
   fFound := fFound + [akTable, akTableRow, akPivot];
@@ -959,66 +978,113 @@ end;
 
 procedure TXlsxSheet.FindMerges;
 begin
-  var merges: TList<TArea> := TList<TArea>.Create;
-  try
-    var sheet: TWorksheetE := Objects(False);
-    if sheet.IsPresent('MergeCells') then
-      for var merged: TMergeCellCT in sheet.MergeCells.MergeCell do
-      begin
-        var area: TArea;
-        if TArea.TryParse(merged.Ref, area) then
-          merges.Add(area);
-      end;
-    fAreas[akMerge] := merges.ToArray;
-  finally
-    merges.Free;
+  var merges: TArray<TArea> := nil;
+  var sheet: TWorksheetE := Objects(False);
+  if sheet.IsPresent('MergeCells') then
+  begin
+    var count: integer := 0;
+    SetLength(merges, sheet.MergeCells.MergeCell.Count);
+    for var merged: TMergeCellCT in sheet.MergeCells.MergeCell do
+      if TArea.TryParse(merged.Ref, merges[count]) then
+        Inc(count);
+    SetLength(merges, count);
   end;
+  fAreas[akMerge].Assign(merges);
   Include(fFound, akMerge);
 end;
 
 procedure TXlsxSheet.ForgetFormulas;
 begin
-  fFound := fFound - [akArray, akSpill, akDataTable];
+  fFound := fFound - cFormulaKinds;
   FreeAndNil(fShared);
+end;
+
+function TXlsxSheet.StillFound(aKind: TAreaKind): boolean;
+begin
+  if fRows.HandedOut then
+    if aKind in cFormulaKinds then
+      ForgetFormulas
+    else
+      Exclude(fFound, aKind);
+  Result := aKind in fFound;
 end;
 
 function TXlsxSheet.Areas(aKind: TAreaKind): TArray<TArea>;
 begin
   Find(aKind);
-  Result := fAreas[aKind];
+  Result := fAreas[aKind].ToArray;
+end;
+
+function TXlsxSheet.AreasOver(aKind: TAreaKind; const aArea: TArea): TArray<TArea>;
+begin
+  Find(aKind);
+  Result := fAreas[aKind].Over(aArea);
 end;
 
 function TXlsxSheet.AreaAt(aKind: TAreaKind; aRow, aColumn: integer; out aArea: TArea): boolean;
 begin
-  for var area: TArea in Areas(aKind) do
-    if area.Holds(aRow, aColumn) then
-    begin
-      aArea := area;
-      Exit(True);
-    end;
-  Result := False;
+  Find(aKind);
+  Result := fAreas[aKind].Find(aRow, aColumn, aArea);
+end;
+
+function TXlsxSheet.Fault: string;
+var
+  found: set of TAreaKind;
+  kept: array[TAreaKind] of TArray<TArea>;
+begin
+  Result := '';
+  if fRows.HandedOut then
+    Exit;
+  found := fFound;
+  for var kind: TAreaKind in found do
+    kept[kind] := fAreas[kind].ToArray;
+  Forget;
+  for var kind: TAreaKind in found do
+  begin
+    var there: TArray<TArea> := Areas(kind);
+    var same: boolean := Length(there) = Length(kept[kind]);
+    for var index: integer := 0 to High(there) do
+      same := same and (there[index].Address = kept[kind][index].Address);
+    if not same then
+      Exit(Format('%s: %d areas known, %d there, or not the same', [GetEnumName(TypeInfo(TAreaKind), Ord(kind)),
+        Length(kept[kind]), Length(there)]));
+  end;
+end;
+
+// where aArea stands in the list: by its address as Calcite and Excel write it, else by what it reads as
+function MergeIndex(aList: TMergeCellCTList; const aArea: TArea): integer;
+begin
+  var address: string := aArea.CellsAddress;
+  for var i := 0 to aList.Count - 1 do
+    if aList[i].Ref = address then
+      Exit(i);
+  for var i := 0 to aList.Count - 1 do
+  begin
+    var area: TArea;
+    if TArea.TryParse(aList[i].Ref, area) and (area.CellsAddress = address) then
+      Exit(i);
+  end;
+  Result := -1;
 end;
 
 procedure TXlsxSheet.RemoveMerges(const aArea: TArea);
 begin
+  StillFound(akMerge);
   var sheet: TWorksheetE := Objects(False);
   if not sheet.IsPresent('MergeCells') then
     Exit;
   var list: TMergeCellCTList := sheet.MergeCells.MergeCell;
-  for var i := list.Count - 1 downto 0 do
+  for var area: TArea in AreasOver(akMerge, aArea) do
   begin
-    var area: TArea;
-    if TArea.TryParse(list[i].Ref, area) and area.Overlaps(aArea) then
-    begin
-      Objects(True);
-      list.Delete(i);
-    end;
+    Objects(True);
+    list.Delete(MergeIndex(list, area));
+    fAreas[akMerge].Remove(area);
   end;
   if list.Count = 0 then // the schema wants one at least
     sheet.Clear('MergeCells')
   else if sheet.MergeCells.Present[@sheet.MergeCells.Count] then
     sheet.MergeCells.Count := list.Count;
-  Exclude(fFound, akMerge);
+  StillFound(akMerge); // found again above
 end;
 
 procedure TXlsxSheet.AddMerge(const aArea: TArea);
@@ -1029,7 +1095,8 @@ begin
   sheet.MergeCells.MergeCell.Add(added);
   sheet.MergeCells.Count := sheet.MergeCells.MergeCell.Count;
   sheet.MergeCells.SetPresent(@sheet.MergeCells.Count);
-  Exclude(fFound, akMerge);
+  if StillFound(akMerge) then
+    fAreas[akMerge].Add(aArea);
 end;
 
 {$ENDREGION}
@@ -1300,6 +1367,23 @@ begin
   Result := True;
 end;
 
+// a dynamic array's cell
+function TXlsxSheet.IsSpilled(aCell: TCellCT): boolean;
+begin
+  Result := (aCell.Cm > 0) and fBook.IsDynamicArray(aCell.Cm);
+end;
+
+// an array formula leaves the known areas, with another kind they are found again
+procedure TXlsxSheet.ForgetFormula(aCell: TCellCT);
+begin
+  var area: TArea;
+  if not StillFound(akArray) or (aCell.F.T <> stcftArray) or not TArea.TryParse(aCell.F.Ref, area) or
+    not fAreas[akArray].Remove(area) then
+    ForgetFormulas
+  else if IsSpilled(aCell) then
+    fAreas[akSpill].Remove(area);
+end;
+
 procedure TXlsxSheet.RemoveValue(aCell: TCellCT);
 begin
   if (aCell.T = stctS) and aCell.Present[@aCell.V] then
@@ -1307,7 +1391,7 @@ begin
   if aCell.IsPresent('F') then
   begin
     if aCell.F.T <> stcftNormal then
-      ForgetFormulas;
+      ForgetFormula(aCell);
     aCell.Clear('F');
     fBook.FormulaChanged;
   end;
@@ -1385,7 +1469,8 @@ begin
   formula.T := stcftArray;
   formula.Ref := aArea.CellsAddress;
   formula.XmlValue := EncodeText(aText);
-  ForgetFormulas;
+  if StillFound(akArray) then
+    fAreas[akArray].Add(aArea);
 end;
 
 procedure TXlsxSheet.MoveValue(aFrom: TCellCT; aRow, aColumn: integer);
