@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Formats;
 
-// Excel's number formats: a code checked, a number shown as it shows it (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

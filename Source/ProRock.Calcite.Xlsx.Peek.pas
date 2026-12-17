@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx.Peek;
 
-// a worksheet row's text looked at without its objects: its number, its cells; a shared string's text (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

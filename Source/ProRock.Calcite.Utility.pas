@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Utility;
 
-// Excel's language, format-neutral: limits, A1 addresses and references, serial dates, text widths, colors (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

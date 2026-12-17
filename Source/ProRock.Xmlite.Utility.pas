@@ -1,6 +1,6 @@
 ﻿unit ProRock.Xmlite.Utility;
 
-// XML-level functions: reading, escaping, names (internal)
+{ INTERNAL: use ProRock.Xmlite; this unit may change in any release }
 
 interface
 

@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx.Sheet;
 
-// the xlsx backend of a worksheet: its part's cells, rows, columns, values and areas (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

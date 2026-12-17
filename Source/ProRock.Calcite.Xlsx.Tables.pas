@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx.Tables;
 
-// the xlsx backend's tables made, deleted, resized, sorted, given totals and calculated columns as Excel does (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

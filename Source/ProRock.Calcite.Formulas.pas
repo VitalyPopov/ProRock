@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Formulas;
 
-// Excel's formula language: its functions, a formula read, checked and its references moved (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

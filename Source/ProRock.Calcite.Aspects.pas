@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Aspects;
 
-// Excel's value types, cell formatting and sheet visibility, format-neutral: in the words every backend gives (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

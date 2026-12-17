@@ -1,6 +1,6 @@
 ﻿unit ProRock.Utility;
 
-// The most common functions: issues, naming, floats, writers (internal)
+{ INTERNAL: use the public ProRock units; this unit may change in any release }
 
 interface
 

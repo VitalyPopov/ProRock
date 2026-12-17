@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx.Objects;
 
-// the xlsx backend's walk over what sits on the cells - tables, pivot tables, drawings, charts, notes - and its run (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

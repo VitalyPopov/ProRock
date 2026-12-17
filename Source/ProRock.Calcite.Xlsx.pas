@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx;
 
-// the xlsx backend: a workbook's package and the parts every sheet shares, with the caches over them (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 

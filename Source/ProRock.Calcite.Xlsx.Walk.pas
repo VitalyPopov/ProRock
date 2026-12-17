@@ -1,6 +1,6 @@
 ﻿unit ProRock.Calcite.Xlsx.Walk;
 
-// the xlsx backend's insert and delete: rows, columns, sheets, and what names them moved as Excel does (internal)
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 
