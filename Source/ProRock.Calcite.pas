@@ -7,7 +7,7 @@ interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes,
   ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.CoreProperties,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxSheet;
+  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet;
 
 const
   // Excel's built-in dates: each reader sees them as their own short date, 31.12.2026 or 12/31/2026
@@ -776,8 +776,8 @@ type
 implementation
 
 uses System.Math, System.Variants, System.DateUtils, System.TypInfo, System.Character, System.Generics.Defaults, System.Zip,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Formats, ProRock.Calcite.XlsxWalk, ProRock.Calcite.XlsxObjects,
-  ProRock.Calcite.XlsxTables;
+  ProRock.Calcite.Formulas, ProRock.Calcite.Formats, ProRock.Calcite.Xlsx.Walk, ProRock.Calcite.Xlsx.Objects,
+  ProRock.Calcite.Xlsx.Tables;
 
 const
 

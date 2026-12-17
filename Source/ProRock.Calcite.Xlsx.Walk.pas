@@ -1,4 +1,4 @@
-﻿unit ProRock.Calcite.XlsxWalk;
+﻿unit ProRock.Calcite.Xlsx.Walk;
 
 // the xlsx backend's insert and delete: rows, columns, sheets, and what names them moved as Excel does (internal)
 
@@ -6,7 +6,7 @@ interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
   ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx,
-  ProRock.Calcite.XlsxSheet;
+  ProRock.Calcite.Xlsx.Sheet;
 
 type
   TXlsxWalk = class;

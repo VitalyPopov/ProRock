@@ -1,11 +1,11 @@
-﻿unit ProRock.Calcite.XlsxTables;
+﻿unit ProRock.Calcite.Xlsx.Tables;
 
 // the xlsx backend's tables made, deleted, resized, sorted, given totals and calculated columns as Excel does (internal)
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxSheet, ProRock.Calcite.XlsxWalk,
-  ProRock.Calcite.XlsxObjects;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk,
+  ProRock.Calcite.Xlsx.Objects;
 
 type
   // a sort's key: the table's column from 0

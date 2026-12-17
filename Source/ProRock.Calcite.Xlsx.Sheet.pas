@@ -1,11 +1,11 @@
-﻿unit ProRock.Calcite.XlsxSheet;
+﻿unit ProRock.Calcite.Xlsx.Sheet;
 
 // the xlsx backend of a worksheet: its part's cells, rows, columns, values and areas (internal)
 
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxPeek;
+  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek;
 
 type
   // the areas Excel writes only by their own rules: array formulas (spills: the dynamic ones), data tables, tables (table

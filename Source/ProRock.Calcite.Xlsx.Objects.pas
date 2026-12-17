@@ -1,10 +1,10 @@
-﻿unit ProRock.Calcite.XlsxObjects;
+﻿unit ProRock.Calcite.Xlsx.Objects;
 
 // the xlsx backend's walk over what sits on the cells - tables, pivot tables, drawings, charts, notes - and its run (internal)
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.XlsxWalk;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Xlsx.Walk;
 
 type
   // a worksheet's element (its property's name) or a relationship's type (its last segment) as the walk knows it: Handler
@@ -38,7 +38,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.XlsxSheet, ProRock.Calcite.Formulas,
+  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Formulas,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 

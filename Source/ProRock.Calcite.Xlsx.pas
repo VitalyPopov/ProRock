@@ -162,7 +162,7 @@ function RgbValue(const aHex: string): integer;
 implementation
 
 uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formulas, ProRock.Calcite.Formats,
-  ProRock.Calcite.XlsxPeek, ProRock.Xmlite.Schema.Ooxml.DmlMain;
+  ProRock.Calcite.Xlsx.Peek, ProRock.Xmlite.Schema.Ooxml.DmlMain;
 
 type
   {$REGION 'ProRock.Xmlite.Schema.Ooxml types aliases'}

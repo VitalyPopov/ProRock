@@ -1,4 +1,4 @@
-﻿unit ProRock.Calcite.XlsxPeek;
+﻿unit ProRock.Calcite.Xlsx.Peek;
 
 // a worksheet row's text looked at without its objects: its number, its cells; a shared string's text (internal)
 
