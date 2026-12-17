@@ -54,13 +54,6 @@ type
 
   TPackageOoxml = class
   private type
-    // what a part's items report when read after the part: told to the package while the part is in it
-    ILate = interface
-      procedure Tell(const aIssue: TIssue);
-      // nil: the part is gone
-      procedure Hold(aPackage: TPackageOoxml);
-    end;
-
     TPart = class
     private
       fClass: TXmliteClass;
@@ -69,20 +62,15 @@ type
       fChanged: boolean;
       fNew: boolean; // not in the package yet
       fLeftOut: boolean; // removed: its name is in fRemoved, GetPart's quick lookup passes it by
-      fLate: ILate; // read with items left unread: an item read later may still report
-    public
-      destructor Destroy; override;
-    end;
-
-    TLate = class(TInterfacedObject, ILate)
-    private
+      // read with items left unread: what one read later reports is told to the package
       fPackage: TPackageOoxml;
-      fPart: TPart;
       fName: string;
       fReading: boolean; // the part's own read goes on: its issues are taken after it, as any part's
-      procedure Tell(const aIssue: TIssue);
-      procedure Hold(aPackage: TPackageOoxml);
-      function Handler: TIssueEvent;
+      fSource: TXmlSource; // shared: it holds the handler, and an item taken out of the part may outlive the part
+      procedure TellLate(const aIssue: TIssue);
+      function LateHandler: TIssueEvent;
+    public
+      destructor Destroy; override;
     end;
   private
     fFileName: string;
@@ -101,7 +89,7 @@ type
     procedure Exchange(aOther: TPackageOoxml);
     function Fail(const aCode, aError: string): boolean;
     procedure AddNamed(const aPart: string; const aIssue: TIssue);
-    function ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TLate = nil): boolean;
+    function ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TPart = nil): boolean;
     function GetPartLazy(aClass: TXmliteClass): TArray<TXmliteClass>;
     procedure SetPartLazy(aClass: TXmliteClass; const aValue: TArray<TXmliteClass>);
     function PartIndex(const aName: string): integer;
@@ -333,45 +321,35 @@ end;
 
 destructor TPackageOoxml.TPart.Destroy;
 begin
-  if fLate <> nil then
-    fLate.Hold(nil);
+  if fSource <> nil then
+    fSource.Issues.OnIssue := nil;
+  fSource.Release;
   fXml.Free;
   inherited;
 end;
 
-{ TPackageOoxml.TLate }
-
 // an error: the part no longer reads back exactly
-procedure TPackageOoxml.TLate.Tell(const aIssue: TIssue);
+procedure TPackageOoxml.TPart.TellLate(const aIssue: TIssue);
 begin
-  if (fPackage = nil) or fReading then
+  if fReading then
     Exit;
   if aIssue.Severity = TIssueSeverity.isError then
-    fPart.fExact := False;
+    fExact := False;
   try
     fPackage.AddNamed(fName, aIssue);
   except
     // OnIssue raised inside the item's read: the item is lost, the part cannot be written from its objects
-    fPart.fExact := False;
+    fExact := False;
     raise;
   end;
 end;
 
-procedure TPackageOoxml.TLate.Hold(aPackage: TPackageOoxml);
+function TPackageOoxml.TPart.LateHandler: TIssueEvent;
 begin
-  fPackage := aPackage;
-end;
-
-// a declared variable: Delphi 10.3 does not capture an inline one
-function TPackageOoxml.TLate.Handler: TIssueEvent;
-var
-  hold: ILate;
-begin
-  hold := Self;
   Result :=
     procedure(const aIssue: TIssue)
     begin
-      hold.Tell(aIssue);
+      TellLate(aIssue);
     end;
 end;
 
@@ -435,11 +413,9 @@ begin
   fIssues := aOther.fIssues;
   aOther.fIssues := issues;
   for var part: TPart in fParts.Values do
-    if part.fLate <> nil then
-      part.fLate.Hold(Self);
+    part.fPackage := Self;
   for var part: TPart in aOther.fParts.Values do
-    if part.fLate <> nil then
-      part.fLate.Hold(aOther);
+    part.fPackage := aOther;
 end;
 
 function TPackageOoxml.Fail(const aCode, aError: string): boolean;
@@ -450,20 +426,26 @@ begin
 end;
 
 // what the read reports, the part named; content not in the schema is kept anyway (left out)
-function TPackageOoxml.ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TLate): boolean;
+function TPackageOoxml.ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TPart): boolean;
 begin
   var read: TIssues;
   if aLate <> nil then
   begin
     // the read keeps the handler for its unread items
-    read.OnIssue := aLate.Handler();
+    read.OnIssue := aLate.LateHandler();
     aLate.fReading := True;
   end;
   try
     Result := aXml.FromXmlBytes(aBytes, read);
   finally
     if aLate <> nil then
+    begin
       aLate.fReading := False;
+      // before the issues are told: OnIssue may raise
+      var source: TXmlSource := TXmlnsScope(aXml.Xmlns).Source;
+      if source <> nil then
+        aLate.fSource := source.Share;
+    end;
   end;
   for var issue: TIssue in read do
     AddNamed(aPart, issue);
@@ -659,12 +641,9 @@ begin
     if fLazy.TryGetValue(aClass, lazy) then
     begin
       part.fXml.XmlLazy := lazy;
-      var late: TLate := TLate.Create;
-      late.fPackage := Self;
-      late.fPart := part;
-      late.fName := name;
-      part.fLate := late;
-      part.fExact := ReadXml(part.fXml, name, bytes, late);
+      part.fPackage := Self;
+      part.fName := name;
+      part.fExact := ReadXml(part.fXml, name, bytes, part);
     end
     else
       // False: read as far as it goes, but it would not be written back as it was
