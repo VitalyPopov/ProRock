@@ -69,6 +69,8 @@ type
     procedure Forget;
     // the part's objects for the user to keep and change
     function HandOut: TWorksheetE;
+    // the objects as the file takes them: before a save
+    procedure Settle;
 
     // the part's objects, a missing r filled on the first call; the rows only through RowList
     function Objects(aEdit: boolean): TWorksheetE;
@@ -119,8 +121,8 @@ type
     procedure PutArray(const aArea: TArea; const aText: string);
     // the cell's value as stored (a shared string's count stays), aFrom's gone
     procedure MoveValue(aFrom: TCellCT; aRow, aColumn: integer);
-    // the first cell with a value, row by row; nil when there is none
-    function FirstValue(const aArea: TArea): TCellCT;
+    // the first cell with a value, row by row, and its place; nil when there is none
+    function FirstValue(const aArea: TArea; out aRow, aColumn: integer): TCellCT;
     // the values of the area gone where aClearable lets them; cells and rows with nothing left of their own go too
     procedure ClearValues(const aArea: TArea; const aClearable: TFunc<integer, integer, boolean>);
     procedure RemoveValue(aCell: TCellCT);
@@ -276,6 +278,11 @@ begin
   fPlace.Text := nil;
   Result := Objects(True);
   fRows.HandOut;
+end;
+
+procedure TXlsxSheet.Settle;
+begin
+  fRows.Settle;
 end;
 
 function TXlsxSheet.Objects(aEdit: boolean): TWorksheetE;
@@ -787,6 +794,8 @@ begin
         Continue;
       for var cell: TCellCT in rows.Row(index).C do
         if cell.IsPresent('F') and (cell.F.T <> stcftNormal) then
+        begin
+          rows.SettleCell(index, cell); // its place is taken from its address, a shared one's later
           if cell.F.T = stcftShared then
           begin
             if cell.F.Ref <> '' then // the first cell: its text, the group's area
@@ -806,6 +815,7 @@ begin
             else
               dataTables.Add(area);
           end;
+        end;
     end;
     fAreas[akArray] := arrays.ToArray;
     fAreas[akSpill] := spills.ToArray;
@@ -1387,8 +1397,10 @@ begin
   aFrom.Clear(@aFrom.T);
 end;
 
-function TXlsxSheet.FirstValue(const aArea: TArea): TCellCT;
+function TXlsxSheet.FirstValue(const aArea: TArea; out aRow, aColumn: integer): TCellCT;
 begin
+  aRow := 0;
+  aColumn := 0;
   var rows: TXlsxRows := RowList(False);
   var first, last: integer;
   rows.Span(aArea.Top, aArea.Bottom, first, last);
@@ -1400,7 +1412,11 @@ begin
     while (cellIndex < cells.Count) and (TUtility.ColumnOf(cells[cellIndex].R) <= aArea.Right) do
     begin
       if HasValue(cells[cellIndex]) then
+      begin
+        aRow := rows.Number(rowIndex);
+        aColumn := TUtility.ColumnOf(cells[cellIndex].R);
         Exit(cells[cellIndex]);
+      end;
       Inc(cellIndex);
     end;
   end;

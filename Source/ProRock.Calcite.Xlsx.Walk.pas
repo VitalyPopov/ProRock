@@ -406,9 +406,11 @@ begin
   if fMap.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
     for var index: integer := 0 to rows.Count - 1 do
     begin
-      var left, right: integer;
-      rows.Ends(index, left, right);
-      if IfThen(fMap.ByRows, rows.Number(index), right) <= limit - fMap.Delta then
+      var left: integer;
+      var furthest: integer := rows.Number(index);
+      if not fMap.ByRows then
+        rows.Ends(index, left, furthest);
+      if furthest <= limit - fMap.Delta then
         Continue;
       for var cell: TCellCT in rows.Row(index).C do
         if HasValue(cell) and (fMap.ByRows or (TUtility.ColumnOf(cell.R) > limit - fMap.Delta)) then
@@ -1162,6 +1164,7 @@ begin
       move.Column := TUtility.ColumnOf(cell.R);
       if not aSheet.fStore.FormulaText(move.Row, move.Column, move.Before) then
         Continue;
+      var where: string := TUtility.CellName(move.Row, move.Column);
       if aSheet = fSheet then
         if fMap.ByRows then
           move.Row := fMap.MovedIndex(move.Row)
@@ -1169,7 +1172,7 @@ begin
           move.Column := fMap.MovedIndex(move.Column);
       if (move.Row = 0) or (move.Column = 0) then
         Continue;
-      if not Changed(aSheet, map, move.Before, cell.R, move.After, Result) then
+      if not Changed(aSheet, map, move.Before, where, move.After, Result) then
         Exit;
       aMoves.Add(move);
     end;
@@ -1364,7 +1367,7 @@ begin
         if IsBare(spilled, ['S', 'Ph', 'ExtLst']) then
           row.Remove(spilled);
       end;
-    cell.F.Ref := cell.R;
+    cell.F.Ref := TUtility.CellName(move.Row, move.Column);
     if TRegEx.IsMatch(move.After, '^(?:(?:''(?:[^'']|'''')*''|[^''!]+)!)?#REF!$') then
     begin
       cell.T := stctE;

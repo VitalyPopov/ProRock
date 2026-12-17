@@ -728,6 +728,7 @@ type
     function Load: boolean;
     function Fail(const aCode, aError: string): boolean;
     procedure Exchange(aOther: TWorkbook);
+    procedure Settle;
     function SheetNameError(const aName: string; aExcept: TWorksheet): string;
     function AddSheet(const aName: string): TWorksheet;
 
@@ -2196,21 +2197,20 @@ begin
   // the merged areas met become part of this one
   fStore.RemoveMerges(area);
   // the first value read row by row goes to the top-left cell, as Excel keeps it
-  var first: TCellCT := fStore.FirstValue(area);
-  if (first <> nil) and (string(first.R) <> TUtility.CellName(area.Top, area.Left)) then
+  var row, column: integer;
+  var first: TCellCT := fStore.FirstValue(area, row, column);
+  if (first <> nil) and ((row <> area.Top) or (column <> area.Left)) then
   begin
-    var at: TArea;
-    TArea.TryParse(first.R, at);
     var text: string;
     var value: Variant;
     if first.IsPresent('F') then
     begin
-      if fStore.FormulaText(at.Top, at.Left, text) then
+      if fStore.FormulaText(row, column, text) then
         WriteFormula(area.Top, area.Left, text, MakeRange(area));
     end
     else if first.IsPresent('Is') then
     begin
-      fStore.ValueAt(at.Top, at.Left, value);
+      fStore.ValueAt(row, column, value);
       WriteText(area.Top, area.Left, VarToStr(value), MakeRange(area));
     end
     else if CanWrite(area.Top, area.Left, MakeRange(area)) then
@@ -3301,8 +3301,16 @@ begin
     Result := Format('Calcite writes %s, not %s', [kind, extension]);
 end;
 
+// the sheets' objects as the file takes them: before every save
+procedure TWorkbook.Settle;
+begin
+  for var sheet: TWorksheet in fSheets do
+    sheet.fStore.Settle;
+end;
+
 function TWorkbook.Save: boolean;
 begin
+  Settle;
   Result := fBook.Package.Save;
   fError := fBook.Package.Error;
 end;
@@ -3312,12 +3320,14 @@ begin
   var error: string := ExtensionError(aFileName);
   if not error.IsEmpty then
     Exit(Fail('Extension', error));
+  Settle;
   Result := fBook.Package.SaveAs(aFileName);
   fError := fBook.Package.Error;
 end;
 
 function TWorkbook.SaveAs(aStream: TStream): boolean;
 begin
+  Settle;
   Result := fBook.Package.SaveAs(aStream);
   fError := fBook.Package.Error;
 end;

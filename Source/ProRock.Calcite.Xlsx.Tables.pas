@@ -483,9 +483,9 @@ const
   cKinds: array[TAreaKind] of string = ('an array formula', 'an array formula', 'a data table', 'a table', '', 'a pivot table',
     'a merged area');
 begin
-  var filled: TCellCT := aStore.FirstValue(aStrip);
-  if filled <> nil then
-    Exit(Format(aNotYet, ['a cell', string(filled.R)]));
+  var row, column: integer;
+  if aStore.FirstValue(aStrip, row, column) <> nil then
+    Exit(Format(aNotYet, ['a cell', TUtility.CellName(row, column)]));
   for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
     if (cKinds[kind] <> '') and not (aOwn and (kind = akTable)) then
       for var area: TArea in aStore.Areas(kind) do

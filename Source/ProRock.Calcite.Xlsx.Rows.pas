@@ -17,6 +17,8 @@ type
     fCount: integer;
     // False: the rows themselves answer - the objects are handed out, or Fill did not end (the user's OnIssue may raise)
     fKept, fHandedOut: boolean;
+    // from here on the cells' addresses may tell the row before a Shift (the column is right), until Settle; cNone: nowhere
+    fStaleFrom: integer;
     // where the last search ended
     fHint: integer;
     procedure Fill;
@@ -27,7 +29,7 @@ type
   public
     // the sheet's rows from now on, a missing r filled; nothing is done for the sheet it has already
     procedure Attach(aSheet: TWorksheetE);
-    // the user may change the objects at any time: the entries are dropped for good
+    // the user may change the objects at any time: the addresses are put right, the entries dropped for good
     procedure HandOut;
 
     // the index of row aRow, or where it goes
@@ -48,13 +50,17 @@ type
     function Insert(aIndex, aNumber: integer): TRowCT; overload;
     procedure Insert(aIndex: integer; const aRows: TArray<TRowCT>); overload;
     procedure Delete(aIndex: integer);
-    // the rows from aFrom on are aDelta further, their cells' addresses too
+    // the rows from aFrom on are aDelta further; their cells' addresses wait for Settle: take a cell's row from Number
     procedure Shift(aFrom, aDelta: integer);
+    // this cell's address right now; its row is the one at aIndex
+    procedure SettleCell(aIndex: integer; aCell: TCellCT);
+    // every cell's address right again: before a save
+    procedure Settle;
     // a formula was put into a cell of the row
     procedure FormulaAdded(aIndex: integer);
 
-    // for the tests: where the entries and the rows differ, '' when nowhere
-    function Fault: string;
+    // for the tests: where the entries and the rows differ, '' when nowhere; aSettled: no address may wait
+    function Fault(aSettled: boolean): string;
 
     property Count: integer read GetCount;
   end;
@@ -62,6 +68,9 @@ type
 implementation
 
 uses System.SysUtils, System.Math;
+
+const
+  cNone = MaxInt;
 
 function NumberOf(aRow: TRowCT): integer;
 begin
@@ -74,6 +83,12 @@ begin
     if cell.IsPresent('F') then
       Exit(True);
   Result := False;
+end;
+
+procedure SetAddresses(aRow: TRowCT);
+begin
+  for var cell: TCellCT in aRow.C do
+    cell.R := TUtility.CellName(aRow.R, TUtility.ColumnOf(cell.R));
 end;
 
 { TXlsxRows }
@@ -89,6 +104,7 @@ begin
   fSheet := aSheet;
   fList := aSheet.SheetData.Row;
   fHint := 0;
+  fStaleFrom := cNone;
   fHandedOut := False;
   fKept := False;
   Fill;
@@ -136,6 +152,7 @@ end;
 
 procedure TXlsxRows.HandOut;
 begin
+  Settle;
   fHandedOut := True;
   fKept := False;
   fEntries := nil;
@@ -264,6 +281,8 @@ begin
     Move(fEntries[aIndex], fEntries[aIndex + aCount], (fCount - aIndex) * SizeOf(TRowShape));
   FillChar(fEntries[aIndex], aCount * SizeOf(TRowShape), 0);
   Inc(fCount, aCount);
+  if (aIndex <= fStaleFrom) and (fStaleFrom <> cNone) then
+    Inc(fStaleFrom, aCount);
 end;
 
 function TXlsxRows.Insert(aIndex, aNumber: integer): TRowCT;
@@ -299,21 +318,43 @@ begin
   if not fKept then
     Exit;
   Dec(fCount);
+  if (aIndex < fStaleFrom) and (fStaleFrom <> cNone) then
+    Dec(fStaleFrom);
   if aIndex < fCount then
     Move(fEntries[aIndex + 1], fEntries[aIndex], (fCount - aIndex) * SizeOf(TRowShape));
 end;
 
 procedure TXlsxRows.Shift(aFrom, aDelta: integer);
 begin
+  // all read before the first changes: the user's OnIssue may raise, or take the objects
+  for var index: integer := aFrom to Count - 1 do
+    fList[index];
   for var index: integer := aFrom to Count - 1 do
   begin
     var moved: TRowCT := fList[index];
     moved.R := integer(moved.R) + aDelta;
-    for var cell: TCellCT in moved.C do
-      cell.R := TUtility.CellName(moved.R, TUtility.ColumnOf(cell.R));
     if fKept then
-      fEntries[index].Number := NumberOf(moved);
+      fEntries[index].Number := NumberOf(moved)
+    else
+      SetAddresses(moved);
   end;
+  if fKept then
+    fStaleFrom := Min(fStaleFrom, aFrom);
+end;
+
+procedure TXlsxRows.SettleCell(aIndex: integer; aCell: TCellCT);
+begin
+  if aIndex >= fStaleFrom then
+    aCell.R := TUtility.CellName(Number(aIndex), TUtility.ColumnOf(aCell.R));
+end;
+
+procedure TXlsxRows.Settle;
+begin
+  if fStaleFrom = cNone then
+    Exit;
+  for var index: integer := fStaleFrom to fCount - 1 do
+    SetAddresses(fList[index]);
+  fStaleFrom := cNone;
 end;
 
 procedure TXlsxRows.FormulaAdded(aIndex: integer);
@@ -322,11 +363,13 @@ begin
     fEntries[aIndex].MayHoldFormula := True;
 end;
 
-function TXlsxRows.Fault: string;
+function TXlsxRows.Fault(aSettled: boolean): string;
 begin
   Result := '';
   if not fKept then
     Exit;
+  if aSettled and (fStaleFrom <> cNone) then
+    Exit(Format('the addresses from the row at %d on are not put right', [fStaleFrom]));
   if fCount <> Count then
     Exit(Format('%d entries, %d rows', [fCount, Count]));
   for var index: integer := 0 to fCount - 1 do
@@ -351,7 +394,7 @@ begin
     if HasFormula(there) and not entry.MayHoldFormula then
       Exit(Format('row %d holds a formula, its entry none', [entry.Number]));
     for var cell: TCellCT in there.C do
-      if not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
+      if (index < fStaleFrom) and not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
         Exit(Format('the cell %s is in row %d', [cell.R, entry.Number]));
   end;
 end;
