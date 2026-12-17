@@ -44,7 +44,7 @@ type
 implementation
 
 uses System.SysUtils, System.Character, System.Math, System.Generics.Collections, System.Generics.Defaults, ProRock.Xmlite,
-  ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas;
+  ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
 
 const
   cTableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
@@ -1156,18 +1156,14 @@ end;
 function UnshareIn(aStore: TXlsxSheet; const aArea: TArea): boolean;
 begin
   var shared: TArray<cardinal> := nil;
-  var sheet: TWorksheetE := aStore.Objects(False);
-  var rows: TRowCTList := sheet.SheetData.Row;
-  var rowIndex: integer;
-  aStore.FindRow(sheet, aArea.Top, rowIndex);
-  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aArea.Bottom)) do
-  begin
-    for var cell: TCellCT in rows[rowIndex].C do
+  var rows: TXlsxRows := aStore.RowList(False);
+  var first, last: integer;
+  rows.Span(aArea.Top, aArea.Bottom, first, last);
+  for var rowIndex: integer := first to last do
+    for var cell: TCellCT in rows.Row(rowIndex).C do
       if cell.IsPresent('F') and (cell.F.T = stcftShared) and aArea.Holds(aArea.Top, TUtility.ColumnOf(cell.R)) and
         ((shared = nil) or (shared[High(shared)] <> cell.F.Si)) then
         shared := shared + [cell.F.Si];
-    Inc(rowIndex);
-  end;
   for var index: cardinal in shared do
     if not aStore.Unshare(index) then
       Exit(False);
@@ -1191,7 +1187,7 @@ function MoveRows(aStore: TXlsxSheet; const aArea: TArea; const aRows: TArray<TS
   aHidden: boolean): boolean;
 begin
   Result := False;
-  var sheet: TWorksheetE := aStore.Objects(True);
+  var rows: TXlsxRows := aStore.RowList(True);
   var styles: TArray<TArray<cardinal>>;
   var cells: TArray<TArray<TCellCT>>;
   var hidden: TArray<boolean>;
@@ -1210,9 +1206,9 @@ begin
   for var index := 0 to High(aRows) do
   begin
     var rowIndex, first: integer;
-    if (aRows[index].Row = aTargets[index]) or not aStore.FindRow(sheet, aRows[index].Row, rowIndex) then
+    if (aRows[index].Row = aTargets[index]) or not rows.Find(aRows[index].Row, rowIndex) then
       Continue;
-    var row: TRowCT := sheet.SheetData.Row[rowIndex];
+    var row: TRowCT := rows.Row(rowIndex);
     FindInRow(row, aArea.Left, first);
     while (first < row.C.Count) and (TUtility.ColumnOf(row.C[first].R) <= aArea.Right) do
       cells[index] := cells[index] + [row.C.Extract(row.C[first])];
@@ -1232,6 +1228,8 @@ begin
         if cell.IsPresent('F') then
         begin
           MoveFormula(cell, target - aRows[index].Row);
+          if rows.Find(target, at) then
+            rows.FormulaAdded(at);
           Result := True;
         end;
         FindInRow(row, column, at);

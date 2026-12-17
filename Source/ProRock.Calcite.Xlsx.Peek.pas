@@ -19,6 +19,17 @@ type
     function ValueText: string;
   end;
 
+  // a row's text at once
+  TRowShape = record
+    Number: integer;
+    // its first and last cell's columns, 0 without cells
+    First, Last: word;
+    // False: it has none
+    MayHoldFormula: boolean;
+    // an ht or a customHeight
+    Height: boolean;
+  end;
+
   // pkUnknown: what is not looked into - the row's objects answer
   TPeeked = (pkCell, pkEnd, pkUnknown);
 
@@ -52,7 +63,7 @@ type
   end;
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
-function RowNumbered(aText: PChar; aLength: integer; out aFormula: boolean): boolean;
+function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
 // a shared string item's text: one t of plain characters, as the file holds it; False for what is not looked into
 function SharedText(aText: PChar; aLength: integer; out aValue: string): boolean;
 
@@ -131,13 +142,17 @@ begin
 end;
 
 // a start tag's attributes, to its >; False: not read here, or a row's or a cell's r missing; aNumber: that r's number
-function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked; out aNumber: integer): boolean;
+function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked; out aNumber: integer;
+  var aHeight: boolean): boolean;
 begin
   aNumber := 0;
   var found: boolean := aLooked = loOther;
   var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
   begin
+    if (aLooked = loRow) and (attribute.NameSize >= 2) and (attribute.Name[attribute.NameSize - 2] = 'h') and
+      (attribute.Name[attribute.NameSize - 1] = 't') then
+      aHeight := True;
     if (aLooked = loOther) or not (Named(attribute, 'r') or Prefixed(attribute, 'r')) then
       Continue;
     if Prefixed(attribute, 'r') then
@@ -157,12 +172,12 @@ begin
   Result := found and (aCursor < aFinish) and (aCursor^ = '>');
 end;
 
-function RowNumbered(aText: PChar; aLength: integer; out aFormula: boolean): boolean;
+function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
 begin
   Result := False;
-  aFormula := True; // not known when False
+  aShape := Default(TRowShape);
+  aShape.MayHoldFormula := True; // not known when False
   var formula: boolean := False;
-  var column: integer := 0;
   var cursor: PChar := aText;
   var finish: PChar := aText + aLength;
   while cursor < finish do
@@ -190,18 +205,24 @@ begin
     else if (cursor - name = 1) and (name^ = 'c') then
       looked := loCell
     else if (cursor - name = 1) and (name^ = 'f') then
-      formula := True;
+      formula := True
+    else if (cursor - name = 6) and Starts(name, finish, 'extLst') then
+      Exit; // what is in there may be named as a cell
     var number: integer;
-    if not AttributesNumbered(cursor, finish, looked, number) then
+    if not AttributesNumbered(cursor, finish, looked, number, aShape.Height) then
       Exit;
-    if looked = loCell then
+    if looked = loRow then
+      aShape.Number := number
+    else if looked = loCell then
     begin
-      if number <= column then
+      if number <= aShape.Last then
         Exit;
-      column := number;
+      aShape.Last := number;
+      if aShape.First = 0 then
+        aShape.First := number;
     end;
   end;
-  aFormula := formula;
+  aShape.MayHoldFormula := formula;
   Result := True;
 end;
 

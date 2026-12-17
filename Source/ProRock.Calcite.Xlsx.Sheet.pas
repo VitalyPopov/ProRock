@@ -5,7 +5,8 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek;
+  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
+  ProRock.Calcite.Xlsx.Rows;
 
 type
   // the areas Excel writes only by their own rules: array formulas (spills: the dynamic ones), data tables, tables (table
@@ -33,7 +34,7 @@ type
   private
     fBook: TXlsxBook;
     fPart: string;
-    fPrepared: boolean;
+    fRows: TXlsxRows;
     // the part's objects as Objects last gave them, valid while the package and its Version are the same (Exchange swaps
     // packages between workbooks)
     fObjects: TWorksheetE;
@@ -47,6 +48,8 @@ type
     fShared: TDictionary<cardinal, TCellCT>;
     // dropped with fObjects: another text may stand at the same address
     fPlace: TPeekPlace;
+    // where ColumnEntry found the last one
+    fColumnAt: integer;
 
     procedure Find(aKind: TAreaKind);
     procedure FindFormulas;
@@ -54,6 +57,7 @@ type
     procedure FindMerges;
     procedure ForgetFormulas;
     function CellForValue(aRow, aColumn: integer): TCellCT;
+    function CellForFormula(aRow, aColumn: integer): TCellCT;
     // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
     function Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
     function Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
@@ -61,13 +65,14 @@ type
     constructor Create(aBook: TXlsxBook; const aPart: string);
     destructor Destroy; override;
 
-    // every cache dropped: the objects handed out, or changed outside the backend
+    // the areas and the shared formulas found again on the next need: their objects were changed elsewhere
     procedure Forget;
+    // the part's objects for the user to keep and change
+    function HandOut: TWorksheetE;
 
-    // the part's objects, a missing r filled on the first call
+    // the part's objects, a missing r filled on the first call; the rows only through RowList
     function Objects(aEdit: boolean): TWorksheetE;
-    // binary search: aSheet's row aRow, or where it goes
-    function FindRow(aSheet: TWorksheetE; aRow: integer; out aIndex: integer): boolean;
+    function RowList(aEdit: boolean): TXlsxRows;
     function FindCell(aRow, aColumn: integer): TCellCT;
     function EffectiveStyle(aRow, aColumn: integer): cardinal;
     function CellForStyle(aRow, aColumn: integer): TCellCT;
@@ -183,6 +188,8 @@ begin
   var cells: TCellCTList := aRow.C;
   var low: integer := 0;
   var high: integer := cells.Count - 1;
+  if (high >= 0) and (TUtility.ColumnOf(cells[high].R) < aColumn) then // a row is mostly written left to right
+    low := high + 1;
   while low <= high do
   begin
     var middle: integer := (low + high) shr 1;
@@ -240,20 +247,6 @@ begin
     Result := Format('TABLE(,%s)', [aFormula.R1]);
 end;
 
-// every row unread and numbered in its text: nothing to fill in, the rows stay unread
-function RowsNumbered(aRows: TRowCTList): boolean;
-begin
-  for var i: integer := 0 to integer(aRows.Count) - 1 do
-  begin
-    var text: PChar;
-    var size: integer;
-    var formula: boolean;
-    if not aRows.UnreadText(i, text, size) or not RowNumbered(text, size, formula) then
-      Exit(False);
-  end;
-  Result := True;
-end;
-
 { TXlsxSheet }
 
 constructor TXlsxSheet.Create(aBook: TXlsxBook; const aPart: string);
@@ -261,20 +254,28 @@ begin
   inherited Create;
   fBook := aBook;
   fPart := aPart;
+  fRows := TXlsxRows.Create;
 end;
 
 destructor TXlsxSheet.Destroy;
 begin
   fShared.Free;
+  fRows.Free;
   inherited;
 end;
 
 procedure TXlsxSheet.Forget;
 begin
-  fObjects := nil;
-  fPlace.Text := nil;
   fFound := [];
   FreeAndNil(fShared);
+end;
+
+function TXlsxSheet.HandOut: TWorksheetE;
+begin
+  Forget;
+  fPlace.Text := nil;
+  Result := Objects(True);
+  fRows.HandOut;
 end;
 
 function TXlsxSheet.Objects(aEdit: boolean): TWorksheetE;
@@ -292,94 +293,30 @@ begin
   fObjectsPackage := package;
   fObjectsVersion := package.Version;
   fObjectsEdited := aEdit;
-  if fPrepared then
-    Exit;
-  fPrepared := True;
-  if RowsNumbered(Result.SheetData.Row) then
-    Exit;
-  // r is optional (other writers leave it out): the next row, the next column - the part stays unchanged
-  var rowNumber: cardinal := 0;
-  for var row: TRowCT in Result.SheetData.Row do
-  begin
-    if row.R = 0 then
-      row.R := rowNumber + 1;
-    rowNumber := row.R;
-    var column: integer := 0;
-    for var cell: TCellCT in row.C do
-    begin
-      var cellColumn: integer := TUtility.ColumnOf(cell.R);
-      if cellColumn = 0 then
-      begin
-        cellColumn := column + 1;
-        cell.R := TUtility.CellName(rowNumber, cellColumn);
-      end;
-      column := cellColumn;
-    end;
-  end;
+  fRows.Attach(Result);
 end;
 
-// a row's number, an unread row's from its text
-function RowNumber(aRows: TRowCTList; aIndex: integer): cardinal;
+function TXlsxSheet.RowList(aEdit: boolean): TXlsxRows;
 begin
-  Result := 0;
-  var text: PChar;
-  var size: integer;
-  var walk: TRowPeek;
-  if aRows.UnreadText(aIndex, text, size) then
-    Result := walk.Start(text, size);
-  if Result = 0 then
-    Result := aRows[aIndex].R;
-end;
-
-// an unread row's first and last cell's columns from its text (0: no cells); False: the row's objects tell
-function RowEnds(aRows: TRowCTList; aIndex: integer; out aNumber: cardinal; out aFirst, aLast: integer): boolean;
-begin
-  aFirst := 0;
-  aLast := 0;
-  aNumber := 0;
-  var text: PChar;
-  var size: integer;
-  if not aRows.UnreadText(aIndex, text, size) then
-    Exit(False);
-  var walk: TRowPeek;
-  aNumber := walk.Start(text, size);
-  if aNumber = 0 then
-    Exit(False);
-  while True do
-  begin
-    var cell: TPeekCell;
-    case walk.Next(cell) of
-      pkEnd:
-        Exit(True);
-      pkUnknown:
-        Exit(False);
-    end;
-    if aFirst = 0 then
-      aFirst := cell.Column;
-    aLast := cell.Column;
-  end;
+  fRows.Attach(Objects(aEdit));
+  Result := fRows;
 end;
 
 function TXlsxSheet.Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
 begin
   aObject := nil;
-  var sheet: TWorksheetE := Objects(False);
-  var rows: TRowCTList := sheet.SheetData.Row;
+  var rows: TXlsxRows := RowList(False);
   var text: PChar;
   var size: integer;
   var index: integer := fPlace.Index;
-  var kept: boolean := (fPlace.Text <> nil) and (index < integer(rows.Count)) and rows.UnreadText(index, text, size) and
+  var kept: boolean := (fPlace.Text <> nil) and (index < rows.Count) and rows.Text(index, text, size) and
     (text = fPlace.Text);
   if not kept or (fPlace.Row <> cardinal(aRow)) then
   begin
-    // values are mostly asked for in order: the row after the kept one first
-    if kept and (fPlace.Row < cardinal(aRow)) and (index + 1 < integer(rows.Count)) and
-      (RowNumber(rows, index + 1) = cardinal(aRow)) then
-      Inc(index)
-    else if not FindRow(sheet, aRow, index) then
+    if not rows.Find(aRow, index) then
       Exit(pkEnd);
     fPlace.Text := nil;
-    if rows.UnreadText(index, text, size) then
+    if rows.Text(index, text, size) then
       fPlace.Start(text, size, index);
   end;
   Result := pkUnknown;
@@ -389,61 +326,34 @@ begin
     Exit;
   fPlace.Text := nil;
   var cellIndex: integer;
-  if FindInRow(rows[index], aColumn, cellIndex) then
-    aObject := rows[index].C[cellIndex];
-end;
-
-function TXlsxSheet.FindRow(aSheet: TWorksheetE; aRow: integer; out aIndex: integer): boolean;
-begin
-  var rows: TRowCTList := aSheet.SheetData.Row;
-  var low: integer := 0;
-  var high: integer := rows.Count - 1;
-  while low <= high do
-  begin
-    var middle: integer := (low + high) shr 1;
-    var number: cardinal := RowNumber(rows, middle);
-    if number = cardinal(aRow) then
-    begin
-      aIndex := middle;
-      Exit(True);
-    end;
-    if number < cardinal(aRow) then
-      low := middle + 1
-    else
-      high := middle - 1;
-  end;
-  aIndex := low;
-  Result := False;
+  if FindInRow(rows.Row(index), aColumn, cellIndex) then
+    aObject := rows.Row(index).C[cellIndex];
 end;
 
 function TXlsxSheet.FindCell(aRow, aColumn: integer): TCellCT;
 begin
   Result := nil;
-  var sheet: TWorksheetE := Objects(False);
+  var rows: TXlsxRows := RowList(False);
   var rowIndex, cellIndex: integer;
-  if FindRow(sheet, aRow, rowIndex) and FindInRow(sheet.SheetData.Row[rowIndex], aColumn, cellIndex) then
-    Result := sheet.SheetData.Row[rowIndex].C[cellIndex];
+  if rows.Find(aRow, rowIndex) and FindInRow(rows.Row(rowIndex), aColumn, cellIndex) then
+    Result := rows.Row(rowIndex).C[cellIndex];
 end;
 
 // the style a new cell takes, as in Excel: a formatted row's, else its column's
 function TXlsxSheet.EffectiveStyle(aRow, aColumn: integer): cardinal;
 begin
-  var sheet: TWorksheetE := Objects(False);
+  var rows: TXlsxRows := RowList(False);
   var rowIndex: integer;
-  if FindRow(sheet, aRow, rowIndex) then
+  if rows.Find(aRow, rowIndex) then
   begin
-    var row: TRowCT := sheet.SheetData.Row[rowIndex];
+    var row: TRowCT := rows.Row(rowIndex);
     var cellIndex: integer;
     if FindInRow(row, aColumn, cellIndex) then
       Exit(row.C[cellIndex].S);
     if row.CustomFormat then
       Exit(row.S);
   end;
-  for var columns: TColsCT in sheet.Cols do
-    for var column: TColCT in columns.Col do
-      if (cardinal(aColumn) >= column.Min) and (cardinal(aColumn) <= column.Max) then
-        Exit(column.Style);
-  Result := 0;
+  Result := ColumnStyle(aColumn);
 end;
 
 // the cell as it is, created where Excel expects it (rows in order, cells by column) with the style it shows
@@ -451,15 +361,13 @@ function TXlsxSheet.CellForStyle(aRow, aColumn: integer): TCellCT;
 begin
   var style: cardinal := EffectiveStyle(aRow, aColumn);
   var sheet: TWorksheetE := Objects(True);
-  var rows: TRowCTList := sheet.SheetData.Row;
+  var rows: TXlsxRows := RowList(True);
   var rowIndex: integer;
-  if not FindRow(sheet, aRow, rowIndex) then
-  begin
-    var newRow: TRowCT := TRowCT.Create;
-    newRow.R := aRow;
-    rows.Insert(rowIndex, newRow);
-  end;
-  var row: TRowCT := rows[rowIndex];
+  var row: TRowCT;
+  if rows.Find(aRow, rowIndex) then
+    row := rows.Row(rowIndex)
+  else
+    row := rows.Insert(rowIndex, aRow);
   var cellIndex: integer;
   if FindInRow(row, aColumn, cellIndex) then
     Result := row.C[cellIndex]
@@ -534,12 +442,12 @@ function TXlsxSheet.AxisOf(aByRows: boolean; aIndex: integer): TAxisFormat;
 begin
   if aByRows then
   begin
-    var sheet: TWorksheetE := Objects(False);
+    var rows: TXlsxRows := RowList(False);
     var rowIndex: integer;
-    if not FindRow(sheet, aIndex, rowIndex) then
+    if not rows.Find(aIndex, rowIndex) then
       Result := AxisDefault(True)
     else
-      Result := RowAxis(sheet.SheetData.Row[rowIndex], AxisDefault(True));
+      Result := RowAxis(rows.Row(rowIndex), AxisDefault(True));
   end
   else
   begin
@@ -556,18 +464,18 @@ function TXlsxSheet.AxisEntries(aByRows: boolean): TArray<TPair<integer, TAxisFo
 var
   default: TAxisFormat;
 begin
-  var sheet: TWorksheetE := Objects(False);
   var entries: TList<TPair<integer, TAxisFormat>> := TList<TPair<integer, TAxisFormat>>.Create;
   try
     if aByRows then
     begin
       default := AxisDefault(True);
-      for var row: TRowCT in sheet.SheetData.Row do
-        entries.Add(TPair<integer, TAxisFormat>.Create(row.R, RowAxis(row, default)));
+      var rows: TXlsxRows := RowList(False);
+      for var index: integer := 0 to rows.Count - 1 do
+        entries.Add(TPair<integer, TAxisFormat>.Create(rows.Number(index), RowAxis(rows.Row(index), default)));
     end
     else
     begin
-      for var columns: TColsCT in sheet.Cols do // not SortedColumns: it would add an empty <cols>, which Excel refuses
+      for var columns: TColsCT in Objects(False).Cols do // not SortedColumns: it would add an empty <cols>, which Excel refuses
         for var column: TColCT in columns.Col do
           for var index := column.Min to Min(column.Max, TUtility.cMaxColumn) do
             entries.Add(TPair<integer, TAxisFormat>.Create(index, ColumnAxis(column)));
@@ -593,13 +501,12 @@ begin
     or ((aspects = [axHidden]) and aByRows and AxisDefault(True).Hidden);
   if aByRows and not entries then
   begin
-    var sheet: TWorksheetE := Objects(False);
-    var rows: TRowCTList := sheet.SheetData.Row;
-    var rowIndex: integer;
-    FindRow(sheet, aFirst, rowIndex);
-    while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aLast)) do
+    var rows: TXlsxRows := RowList(False);
+    var first, last: integer;
+    rows.Span(aFirst, aLast, first, last);
+    for var rowIndex: integer := first to last do
     begin
-      var row: TRowCT := rows[rowIndex];
+      var row: TRowCT := rows.Row(rowIndex);
       if (axDefaultSize in aspects) and (row.Present[@row.Ht] or row.CustomHeight) then
       begin
         Objects(True);
@@ -611,7 +518,6 @@ begin
         Objects(True);
         row.Clear(@row.Hidden);
       end;
-      Inc(rowIndex);
     end;
   end
   else if aByRows then
@@ -669,7 +575,7 @@ end;
 
 procedure TXlsxSheet.SetStyles(const aArea: TArea; const aNewStyle: TFunc<cardinal, cardinal>; aExisting: boolean);
 begin
-  var sheet: TWorksheetE := Objects(True);
+  var rows: TXlsxRows := RowList(True);
   var wholeColumns: boolean := (aArea.Top = 1) and (aArea.Bottom = TUtility.cMaxRow);
   var wholeRows: boolean := (aArea.Left = 1) and (aArea.Right = TUtility.cMaxColumn);
   if wholeColumns or wholeRows or aExisting then
@@ -683,16 +589,8 @@ begin
         column.SetPresent(@column.Style);
       end
     else
-      for var number := aArea.Top to aArea.Bottom do
+      for var row: TRowCT in RowEntries(aArea.Top, aArea.Bottom) do
       begin
-        var rowIndex: integer;
-        if not FindRow(sheet, number, rowIndex) then
-        begin
-          var added: TRowCT := TRowCT.Create;
-          added.R := number;
-          sheet.SheetData.Row.Insert(rowIndex, added);
-        end;
-        var row: TRowCT := sheet.SheetData.Row[rowIndex];
         if row.CustomFormat then
           row.S := aNewStyle(row.S)
         else
@@ -700,12 +598,11 @@ begin
         row.CustomFormat := True;
       end;
     // the cells there already
-    var rowIndex: integer;
-    FindRow(sheet, aArea.Top, rowIndex);
-    var rows: TRowCTList := sheet.SheetData.Row;
-    while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aArea.Bottom)) do
+    var first, last: integer;
+    rows.Span(aArea.Top, aArea.Bottom, first, last);
+    for var rowIndex: integer := first to last do
     begin
-      var row: TRowCT := rows[rowIndex];
+      var row: TRowCT := rows.Row(rowIndex);
       if wholeColumns and wholeRows and row.CustomFormat and not aExisting then
         row.S := aNewStyle(row.S); // the whole sheet: a formatted row's empty cells too
       var cellIndex: integer;
@@ -715,7 +612,6 @@ begin
         row.C[cellIndex].S := aNewStyle(row.C[cellIndex].S);
         Inc(cellIndex);
       end;
-      Inc(rowIndex);
     end;
   end
   else
@@ -729,12 +625,28 @@ end;
 
 // the column's <col>, nil when it has none
 function TXlsxSheet.ColumnEntry(aColumn: integer): TColCT;
+
+  function Found(aColumns: TColCTList; aFirst, aLast: integer): TColCT;
+  begin
+    for var index: integer := aFirst to Min(aLast, integer(aColumns.Count) - 1) do
+      if (cardinal(aColumn) >= aColumns[index].Min) and (cardinal(aColumn) <= aColumns[index].Max) then
+      begin
+        fColumnAt := index;
+        Exit(aColumns[index]);
+      end;
+    Result := nil;
+  end;
+
 begin
-  for var columns: TColsCT in Objects(False).Cols do
-    for var column: TColCT in columns.Col do
-      if (cardinal(aColumn) >= column.Min) and (cardinal(aColumn) <= column.Max) then
-        Exit(column);
   Result := nil;
+  for var columns: TColsCT in Objects(False).Cols do
+  begin
+    Result := Found(columns.Col, fColumnAt, fColumnAt + 1); // columns are mostly asked for in order
+    if Result = nil then
+      Result := Found(columns.Col, 0, MaxInt);
+    if Result <> nil then
+      Exit;
+  end;
 end;
 
 function TXlsxSheet.ColumnStyle(aColumn: integer): cardinal;
@@ -806,20 +718,16 @@ end;
 // the <row> entries of aTop..aBottom, made where missing
 function TXlsxSheet.RowEntries(aTop, aBottom: integer): TArray<TRowCT>;
 begin
-  var sheet: TWorksheetE := Objects(True);
-  var rows: TRowCTList := sheet.SheetData.Row;
+  var rows: TXlsxRows := RowList(True);
   SetLength(Result, aBottom - aTop + 1);
   var rowIndex: integer;
-  FindRow(sheet, aTop, rowIndex);
+  rows.Find(aTop, rowIndex);
   for var number := aTop to aBottom do
   begin
-    if (rowIndex >= rows.Count) or (rows[rowIndex].R <> cardinal(number)) then
-    begin
-      var added: TRowCT := TRowCT.Create;
-      added.R := number;
-      rows.Insert(rowIndex, added);
-    end;
-    Result[number - aTop] := rows[rowIndex];
+    if (rowIndex < rows.Count) and (rows.Number(rowIndex) = number) then
+      Result[number - aTop] := rows.Row(rowIndex)
+    else
+      Result[number - aTop] := rows.Insert(rowIndex, number);
     Inc(rowIndex);
   end;
 end;
@@ -830,27 +738,15 @@ begin
   var left: integer := MaxInt;
   var bottom: integer := 0;
   var right: integer := 0;
-  var rows: TRowCTList := Objects(False).SheetData.Row;
-  for var index: integer := 0 to integer(rows.Count) - 1 do
+  var rows: TXlsxRows := RowList(False);
+  for var index: integer := 0 to rows.Count - 1 do
   begin
-    var number: cardinal;
     var first, last: integer;
-    if not RowEnds(rows, index, number, first, last) then
-    begin
-      var row: TRowCT := rows[index];
-      number := row.R;
-      first := 0;
-      last := 0;
-      if row.C.Count > 0 then
-      begin
-        first := TUtility.ColumnOf(row.C.First.R);
-        last := TUtility.ColumnOf(row.C.Last.R);
-      end;
-    end;
+    rows.Ends(index, first, last);
     if last = 0 then
       Continue;
-    top := Min(top, integer(number));
-    bottom := Max(bottom, integer(number));
+    top := Min(top, rows.Number(index));
+    bottom := Max(bottom, rows.Number(index));
     left := Min(left, first);
     right := Max(right, last);
   end;
@@ -884,16 +780,12 @@ begin
   var spills: TList<TArea> := TList<TArea>.Create;
   var dataTables: TList<TArea> := TList<TArea>.Create;
   try
-    var rows: TRowCTList := Objects(False).SheetData.Row;
-    for var index: integer := 0 to integer(rows.Count) - 1 do
+    var rows: TXlsxRows := RowList(False);
+    for var index: integer := 0 to rows.Count - 1 do
     begin
-      // an unread row whose text has no formula stays unread
-      var text: PChar;
-      var size: integer;
-      var formula: boolean;
-      if rows.UnreadText(index, text, size) and RowNumbered(text, size, formula) and not formula then
+      if not rows.MayHoldFormula(index) then
         Continue;
-      for var cell: TCellCT in rows[index].C do
+      for var cell: TCellCT in rows.Row(index).C do
         if cell.IsPresent('F') and (cell.F.T <> stcftNormal) then
           if cell.F.T = stcftShared then
           begin
@@ -1376,13 +1268,12 @@ begin
     Exit(False);
   var at: TArea;
   TArea.TryParse(first.R, at);
-  var sheet: TWorksheetE := Objects(True);
-  var rowIndex: integer;
-  FindRow(sheet, area.Top, rowIndex);
-  var rows: TRowCTList := sheet.SheetData.Row;
-  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(area.Bottom)) do
+  var rows: TXlsxRows := RowList(True);
+  var firstRow, lastRow: integer;
+  rows.Span(area.Top, area.Bottom, firstRow, lastRow);
+  for var rowIndex: integer := firstRow to lastRow do
   begin
-    var row: TRowCT := rows[rowIndex];
+    var row: TRowCT := rows.Row(rowIndex);
     for var cell: TCellCT in row.C do
       if cell.IsPresent('F') and (cell.F.T = stcftShared) and (cell.F.Si = aIndex) then
       begin
@@ -1393,7 +1284,6 @@ begin
         cell.F.Clear('Ref');
         cell.F.XmlValue := EncodeText(moved);
       end;
-    Inc(rowIndex);
   end;
   ForgetFormulas;
   fBook.FormulaChanged;
@@ -1424,6 +1314,16 @@ begin
   Result := CellForStyle(aRow, aColumn);
   RemoveValue(Result);
   fBook.ValueChanged;
+end;
+
+function TXlsxSheet.CellForFormula(aRow, aColumn: integer): TCellCT;
+begin
+  Result := CellForValue(aRow, aColumn);
+  var rows: TXlsxRows := RowList(True);
+  var rowIndex: integer;
+  if rows.Find(aRow, rowIndex) then
+    rows.FormulaAdded(rowIndex);
+  fBook.FormulaChanged;
 end;
 
 procedure TXlsxSheet.PutNumber(aRow, aColumn: integer; aValue: Double);
@@ -1466,18 +1366,16 @@ end;
 
 procedure TXlsxSheet.PutFormula(aRow, aColumn: integer; const aText: string);
 begin
-  CellForValue(aRow, aColumn).F.XmlValue := EncodeText(aText);
-  fBook.FormulaChanged;
+  CellForFormula(aRow, aColumn).F.XmlValue := EncodeText(aText);
 end;
 
 procedure TXlsxSheet.PutArray(const aArea: TArea; const aText: string);
 begin
-  var formula: TCellFormulaCT := CellForValue(aArea.Top, aArea.Left).F;
+  var formula: TCellFormulaCT := CellForFormula(aArea.Top, aArea.Left).F;
   formula.T := stcftArray;
   formula.Ref := aArea.CellsAddress;
   formula.XmlValue := EncodeText(aText);
   ForgetFormulas;
-  fBook.FormulaChanged;
 end;
 
 procedure TXlsxSheet.MoveValue(aFrom: TCellCT; aRow, aColumn: integer);
@@ -1491,35 +1389,32 @@ end;
 
 function TXlsxSheet.FirstValue(const aArea: TArea): TCellCT;
 begin
-  var sheet: TWorksheetE := Objects(False);
-  var rowIndex: integer;
-  FindRow(sheet, aArea.Top, rowIndex);
-  var rows: TRowCTList := sheet.SheetData.Row;
-  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aArea.Bottom)) do
+  var rows: TXlsxRows := RowList(False);
+  var first, last: integer;
+  rows.Span(aArea.Top, aArea.Bottom, first, last);
+  for var rowIndex: integer := first to last do
   begin
     var cellIndex: integer;
-    FindInRow(rows[rowIndex], aArea.Left, cellIndex);
-    var cells: TCellCTList := rows[rowIndex].C;
+    FindInRow(rows.Row(rowIndex), aArea.Left, cellIndex);
+    var cells: TCellCTList := rows.Row(rowIndex).C;
     while (cellIndex < cells.Count) and (TUtility.ColumnOf(cells[cellIndex].R) <= aArea.Right) do
     begin
       if HasValue(cells[cellIndex]) then
         Exit(cells[cellIndex]);
       Inc(cellIndex);
     end;
-    Inc(rowIndex);
   end;
   Result := nil;
 end;
 
 procedure TXlsxSheet.ClearValues(const aArea: TArea; const aClearable: TFunc<integer, integer, boolean>);
 begin
-  var sheet: TWorksheetE := Objects(False);
-  var rowIndex: integer;
-  FindRow(sheet, aArea.Top, rowIndex);
-  var rows: TRowCTList := sheet.SheetData.Row;
-  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aArea.Bottom)) do
+  var rows: TXlsxRows := RowList(False);
+  var rowIndex, last: integer;
+  rows.Span(aArea.Top, aArea.Bottom, rowIndex, last);
+  while rowIndex <= last do
   begin
-    var row: TRowCT := rows[rowIndex];
+    var row: TRowCT := rows.Row(rowIndex);
     var cellIndex: integer;
     FindInRow(row, aArea.Left, cellIndex);
     while (cellIndex < row.C.Count) and (TUtility.ColumnOf(row.C[cellIndex].R) <= aArea.Right) do
@@ -1548,7 +1443,8 @@ begin
       'ThickTop', 'ThickBot', 'Ph', 'ExtLst']) then
     begin
       Objects(True);
-      sheet.SheetData.Remove(row);
+      rows.Delete(rowIndex);
+      Dec(last);
     end
     else
       Inc(rowIndex);

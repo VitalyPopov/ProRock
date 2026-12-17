@@ -7,7 +7,8 @@ interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes,
   ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.CoreProperties,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet;
+  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Xlsx.Sheet;
 
 const
   // Excel's built-in dates: each reader sees them as their own short date, 31.12.2026 or 12/31/2026
@@ -1737,8 +1738,7 @@ end;
 
 function TWorksheetXlsx.GetWorksheet: TWorksheetE;
 begin
-  fSheet.fStore.Forget;
-  Result := fSheet.fStore.Objects(True);
+  Result := fSheet.fStore.HandOut;
 end;
 
 { TWorksheet }
@@ -2068,15 +2068,14 @@ end;
 // (numbers and dates a digit more)
 procedure TWorksheet.AutoFit(const aRange: TRange);
 begin
-  var sheet: TWorksheetE := fStore.Objects(False);
   var widths: TArray<Double>;
   SetLength(widths, aRange.fRight - aRange.fLeft + 1);
-  var rows: TRowCTList := sheet.SheetData.Row;
-  var rowIndex: integer;
-  fStore.FindRow(sheet, aRange.fTop, rowIndex);
-  while (rowIndex < rows.Count) and (rows[rowIndex].R <= cardinal(aRange.fBottom)) do
+  var rows: TXlsxRows := fStore.RowList(False);
+  var first, last: integer;
+  rows.Span(aRange.fTop, aRange.fBottom, first, last);
+  for var rowIndex: integer := first to last do
   begin
-    var row: TRowCT := rows[rowIndex];
+    var row: TRowCT := rows.Row(rowIndex);
     var cellIndex: integer;
     FindInRow(row, aRange.fLeft, cellIndex);
     while (cellIndex < row.C.Count) and (TUtility.ColumnOf(row.C[cellIndex].R) <= aRange.fRight) do
@@ -2118,7 +2117,6 @@ begin
       end;
       Inc(cellIndex);
     end;
-    Inc(rowIndex);
   end;
   for var i := 0 to High(widths) do
     if widths[i] > 0 then

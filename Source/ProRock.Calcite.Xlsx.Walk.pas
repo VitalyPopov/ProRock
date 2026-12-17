@@ -6,7 +6,7 @@ interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
   ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx,
-  ProRock.Calcite.Xlsx.Sheet;
+  ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
 
 type
   TXlsxWalk = class;
@@ -361,7 +361,7 @@ const
   end;
 
 begin
-  var sheet: TWorksheetE := fStore.Objects(False);
+  var rows: TXlsxRows := fStore.RowList(False);
   var last: integer := fMap.Last;
   var limit: integer := fMap.Limit;
   for var area: TArea in fStore.Areas(akArray) do
@@ -377,18 +377,24 @@ begin
       if moved + high - low > limit then
         Exit(Format('the dynamic array at %s spilled past the end of the worksheet (Excel shows #SPILL!)', [anchor]) +
           cNotYet);
-      for var row: TRowCT in sheet.SheetData.Row do
-        for var cell: TCellCT in row.C do
-          if HasValue(cell) and not area.Holds(integer(row.R), TUtility.ColumnOf(cell.R)) then
+      for var index: integer := 0 to rows.Count - 1 do
+      begin
+        var number: integer := rows.Number(index);
+        if fMap.ByRows and ((fMap.MovedIndex(number) < moved) or (fMap.MovedIndex(number) > moved + high - low)) or
+          not fMap.ByRows and ((number < area.Top) or (number > area.Bottom)) then
+          Continue;
+        for var cell: TCellCT in rows.Row(index).C do
+          if HasValue(cell) and not area.Holds(number, TUtility.ColumnOf(cell.R)) then
           begin
-            var along: integer := IfThen(fMap.ByRows, integer(row.R), TUtility.ColumnOf(cell.R));
-            var across: integer := IfThen(fMap.ByRows, TUtility.ColumnOf(cell.R), integer(row.R));
+            var along: integer := IfThen(fMap.ByRows, number, TUtility.ColumnOf(cell.R));
+            var across: integer := IfThen(fMap.ByRows, TUtility.ColumnOf(cell.R), number);
             var place: integer := fMap.MovedIndex(along);
             if (place >= moved) and (place <= moved + high - low) and (across >= IfThen(fMap.ByRows, area.Left, area.Top)) and
               (across <= IfThen(fMap.ByRows, area.Right, area.Bottom)) then
               Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) +
                 cNotYet);
           end;
+      end;
       Continue;
     end;
     if (fMap.Delta > 0) and (fMap.First > low) and (fMap.First <= high) or
@@ -398,11 +404,16 @@ begin
   if Length(fStore.Areas(akDataTable)) > 0 then
     Exit('a data table' + cLater);
   if fMap.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
-    for var row: TRowCT in sheet.SheetData.Row do
-      for var cell: TCellCT in row.C do
-        if HasValue(cell) and (fMap.ByRows and (integer(row.R) > limit - fMap.Delta) or
-          not fMap.ByRows and (TUtility.ColumnOf(cell.R) > limit - fMap.Delta)) then
+    for var index: integer := 0 to rows.Count - 1 do
+    begin
+      var left, right: integer;
+      rows.Ends(index, left, right);
+      if IfThen(fMap.ByRows, rows.Number(index), right) <= limit - fMap.Delta then
+        Continue;
+      for var cell: TCellCT in rows.Row(index).C do
+        if HasValue(cell) and (fMap.ByRows or (TUtility.ColumnOf(cell.R) > limit - fMap.Delta)) then
           Exit(cPushedOff);
+    end;
   Result := '';
 end;
 
@@ -508,44 +519,44 @@ end;
 // the rows or columns moved, those deleted gone (their values released), new ones as the row above or the column left
 procedure TCellsHandler.ShiftCells;
 begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  var rows: TRowCTList := sheet.SheetData.Row;
+  var rows: TXlsxRows := fStore.RowList(True);
   var last: integer := fMap.Last;
   if fMap.ByRows then
   begin
     var index: integer;
-    fStore.FindRow(sheet, fMap.First, index);
+    rows.Find(fMap.First, index);
     if fMap.Delta < 0 then
-      while (index < rows.Count) and (integer(rows[index].R) <= last) do
+      while (index < rows.Count) and (rows.Number(index) <= last) do
       begin
-        for var cell: TCellCT in rows[index].C do
+        for var cell: TCellCT in rows.Row(index).C do
           fStore.RemoveValue(cell);
         rows.Delete(index);
       end
     else
       for var i := rows.Count - 1 downto index do
-        if integer(rows[i].R) + fMap.Delta > TUtility.cMaxRow then // only formats there (Plan)
+        if rows.Number(i) + fMap.Delta > TUtility.cMaxRow then // only formats there (Plan)
           rows.Delete(i);
-    for var i := index to rows.Count - 1 do
-    begin
-      var row: TRowCT := rows[i];
-      row.R := integer(row.R) + fMap.Delta;
-      for var cell: TCellCT in row.C do
-        cell.R := TUtility.CellName(row.R, TUtility.ColumnOf(cell.R));
-    end;
+    rows.Shift(index, fMap.Delta);
     var above: integer;
-    if (fMap.Delta > 0) and (fMap.First > 1) and fStore.FindRow(sheet, fMap.First - 1, above) then
-      for var number := fMap.First + fMap.Delta - 1 downto fMap.First do
-      begin
-        var added: TRowCT := CopiedRow(rows[above], number);
-        if added <> nil then
-          rows.Insert(above + 1, added);
-      end;
+    if (fMap.Delta > 0) and (fMap.First > 1) and rows.Find(fMap.First - 1, above) then
+    begin
+      var copies: TArray<TRowCT>;
+      SetLength(copies, fMap.Delta);
+      for var i := 0 to High(copies) do
+        copies[i] := CopiedRow(rows.Row(above), fMap.First + i);
+      if copies[0] <> nil then // nil: all are
+        rows.Insert(above + 1, copies);
+    end;
     Exit;
   end;
   ShiftColumnEntries;
-  for var row: TRowCT in rows do
+  for var rowIndex: integer := 0 to rows.Count - 1 do
   begin
+    var leftmost, rightmost: integer;
+    rows.Ends(rowIndex, leftmost, rightmost);
+    if rightmost < fMap.First - Ord(fMap.Delta > 0) then // a column inserted takes the format left of it
+      Continue;
+    var row: TRowCT := rows.Row(rowIndex);
     var cells: TCellCTList := row.C;
     var index: integer;
     FindInRow(row, fMap.First, index);
@@ -589,17 +600,17 @@ end;
 function TCellsHandler.LiftSpills: TArray<TSpill>;
 begin
   Result := nil;
-  var rows: TRowCTList := fStore.Objects(False).SheetData.Row;
+  var rows: TXlsxRows := fStore.RowList(False);
   for var area: TArea in fStore.Areas(akSpill) do
   begin
     var spill: TSpill;
     spill.Area := area;
     spill.Values := nil;
-    var index: integer;
-    fStore.FindRow(fStore.Objects(False), area.Top, index);
-    while (index < rows.Count) and (integer(rows[index].R) <= area.Bottom) do
+    var first, last: integer;
+    rows.Span(area.Top, area.Bottom, first, last);
+    for var index: integer := first to last do
     begin
-      var row: TRowCT := rows[index];
+      var row: TRowCT := rows.Row(index);
       for var i := row.C.Count - 1 downto 0 do
       begin
         var cell: TCellCT := row.C[i];
@@ -621,7 +632,6 @@ begin
           ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
           row.C.Delete(i);
       end;
-      Inc(index);
     end;
     Result := Result + [spill];
   end;
@@ -665,20 +675,26 @@ procedure TCellsHandler.FitAgain;
 begin
   if fMap.ByRows then
     Exit;
-  var rows: TRowCTList := fStore.Objects(False).SheetData.Row;
+  var rows: TXlsxRows := fStore.RowList(False);
   var moved: boolean := False;
-  for var row: TRowCT in rows do
-    if (row.C.Count > 0) and (TUtility.ColumnOf(row.C[row.C.Count - 1].R) >= fMap.First) then
-      moved := True;
+  for var index: integer := 0 to rows.Count - 1 do
+  begin
+    var left, right: integer;
+    rows.Ends(index, left, right);
+    moved := moved or (right >= fMap.First);
+  end;
   if not moved and (fMap.Delta > 0) then
     for var area: TArea in fStore.Areas(akMerge) do
       if (area.Left < fMap.First) and (area.Right >= fMap.First) then
         moved := True;
   if not moved then
     Exit;
-  for var row: TRowCT in rows do
-    if row.Present[@row.Ht] and not row.CustomHeight then
+  for var index: integer := 0 to rows.Count - 1 do
+    if rows.MayHoldHeight(index) then
     begin
+      var row: TRowCT := rows.Row(index);
+      if not row.Present[@row.Ht] or row.CustomHeight then
+        Continue;
       fStore.Objects(True);
       row.Clear(@row.Ht);
     end;
@@ -1129,9 +1145,12 @@ begin
   var map: TReferenceMap := fMap;
   map.OnSheet := (map.Change <> TReferenceChange.rcSheetDelete) and AnsiSameText(aSheet.fName, map.Sheet);
   map.InName := False;
-  var sheet: TWorksheetE := aSheet.fStore.Objects(False);
-  for var row: TRowCT in sheet.SheetData.Row do
-    for var cell: TCellCT in row.C do
+  var rows: TXlsxRows := aSheet.fStore.RowList(False);
+  for var index: integer := 0 to rows.Count - 1 do
+  begin
+    if not rows.MayHoldFormula(index) then
+      Continue;
+    for var cell: TCellCT in rows.Row(index).C do
     begin
       if not cell.IsPresent('F') or (cell.F.T = stcftDataTable) then
         Continue;
@@ -1139,7 +1158,7 @@ begin
         aRefs.AddOrSetValue(cell.F.Si, cell.F.Ref);
       var move: TFormulaMove;
       move.Cell := cell;
-      move.Row := row.R;
+      move.Row := rows.Number(index);
       move.Column := TUtility.ColumnOf(cell.R);
       if not aSheet.fStore.FormulaText(move.Row, move.Column, move.Before) then
         Continue;
@@ -1154,6 +1173,7 @@ begin
         Exit;
       aMoves.Add(move);
     end;
+  end;
   Result := PlanRules(aSheet, map);
 end;
 
@@ -1720,8 +1740,9 @@ end;
 procedure TSheetHandler.Apply;
 begin
   ShowAnother;
-  for var row: TRowCT in fStore.Objects(False).SheetData.Row do
-    for var cell: TCellCT in row.C do
+  var rows: TXlsxRows := fStore.RowList(False);
+  for var index: integer := 0 to rows.Count - 1 do
+    for var cell: TCellCT in rows.Row(index).C do
       if (cell.T = stctS) and cell.Present[@cell.V] then
         fBook.SharedStringReleased;
   RemoveParts;
