@@ -12,7 +12,7 @@ type
   private
     fSheet: TWorksheetE;
     fList: TRowCTList;
-    // an entry a row; First, Last and Height hold for an unread row only
+    // an entry a row; First, Last, MayHoldArea and Height hold for an unread row only
     fEntries: TArray<TRowShape>;
     fCount: integer;
     // False: the rows themselves answer - the objects are handed out, or Fill did not end (the user's OnIssue may raise)
@@ -21,6 +21,8 @@ type
     fStaleFrom: integer;
     // where the last search ended
     fHint: integer;
+    // by index, how often Look let the row's text be walked; not moved with the rows: it decides the speed only
+    fLooks: TArray<byte>;
     procedure Fill;
     procedure OpenEntries(aIndex, aCount: integer);
     function GetCount: integer;
@@ -41,9 +43,13 @@ type
     procedure Ends(aIndex: integer; out aFirst, aLast: integer);
     // False: the row has none; True: look
     function MayHoldFormula(aIndex: integer): boolean;
+    // an array formula, a data table, a shared formula's first cell
+    function MayHoldArea(aIndex: integer): boolean;
     function MayHoldHeight(aIndex: integer): boolean;
     // an unread row's text; False: the row is read already
     function Text(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
+    // Text, to walk it from its start; False too for a row walked often: its objects are faster then
+    function Look(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
     // the row's object: reads it
     function Row(aIndex: integer): TRowCT;
 
@@ -72,6 +78,8 @@ uses System.SysUtils, System.Math;
 
 const
   cNone = MaxInt;
+  // a row read costs about as much as ten walks to the middle of it
+  cMaxLooks = 20;
 
 function NumberOf(aRow: TRowCT): integer;
 begin
@@ -105,6 +113,7 @@ begin
   fSheet := aSheet;
   fList := aSheet.SheetData.Row;
   fHint := 0;
+  fLooks := nil;
   fStaleFrom := cNone;
   fHandedOut := False;
   fKept := False;
@@ -257,6 +266,14 @@ begin
   Result := not Unread(aIndex, shape) or shape.MayHoldFormula;
 end;
 
+function TXlsxRows.MayHoldArea(aIndex: integer): boolean;
+begin
+  if fKept and not fEntries[aIndex].MayHoldFormula then
+    Exit(False);
+  var shape: TRowShape;
+  Result := not Unread(aIndex, shape) or shape.MayHoldArea;
+end;
+
 function TXlsxRows.MayHoldHeight(aIndex: integer): boolean;
 begin
   var shape: TRowShape;
@@ -266,6 +283,18 @@ end;
 function TXlsxRows.Text(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
 begin
   Result := fList.UnreadText(aIndex, aText, aSize);
+end;
+
+function TXlsxRows.Look(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
+begin
+  Result := Text(aIndex, aText, aSize);
+  if not Result then
+    Exit;
+  if aIndex >= Length(fLooks) then
+    SetLength(fLooks, Count);
+  Result := fLooks[aIndex] < cMaxLooks;
+  if Result then
+    Inc(fLooks[aIndex]);
 end;
 
 function TXlsxRows.Row(aIndex: integer): TRowCT;
@@ -385,6 +414,7 @@ begin
     begin
       if not RowNumbered(source, size, shape) or (shape.Number <> entry.Number) or (shape.First <> entry.First) or
         (shape.Last <> entry.Last) or (shape.Height <> entry.Height) or
+        (shape.MayHoldArea <> entry.MayHoldArea) or
         shape.MayHoldFormula and not entry.MayHoldFormula then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
       Continue;

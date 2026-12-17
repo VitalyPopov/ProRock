@@ -64,6 +64,8 @@ type
     function CellForFormula(aRow, aColumn: integer): TCellCT;
     // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
     function Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
+    // the cell's own formula, Text as FormulaText gives it
+    function FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula): boolean;
     function Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
   public
     constructor Create(aBook: TXlsxBook; const aPart: string);
@@ -331,22 +333,25 @@ begin
   var text: PChar;
   var size: integer;
   var index: integer := fPlace.Index;
-  var kept: boolean := (fPlace.Text <> nil) and (index < rows.Count) and rows.Text(index, text, size) and
-    (text = fPlace.Text);
-  if not kept or (fPlace.Row <> cardinal(aRow)) then
+  var kept: boolean := (fPlace.Text <> nil) and (fPlace.Row = cardinal(aRow)) and not fPlace.Passed(aColumn) and
+    (index < rows.Count) and rows.Text(index, text, size) and (text = fPlace.Text);
+  if not kept then
   begin
     if not rows.Find(aRow, index) then
       Exit(pkEnd);
-    fPlace.Text := nil;
-    if rows.Text(index, text, size) then
+    // a row read already leaves the place kept: an array's cells ask its first one in between
+    kept := rows.Look(index, text, size);
+    if kept then
       fPlace.Start(text, size, index);
   end;
   Result := pkUnknown;
-  if fPlace.Text <> nil then
+  if kept then
+  begin
     Result := fPlace.Find(aColumn, aCell);
-  if Result <> pkUnknown then
-    Exit;
-  fPlace.Text := nil;
+    if Result <> pkUnknown then
+      Exit;
+    fPlace.Text := nil;
+  end;
   var cellIndex: integer;
   if FindInRow(rows.Row(index), aColumn, cellIndex) then
     aObject := rows.Row(index).C[cellIndex];
@@ -364,16 +369,25 @@ end;
 // the style a new cell takes, as in Excel: a formatted row's, else its column's
 function TXlsxSheet.EffectiveStyle(aRow, aColumn: integer): cardinal;
 begin
+  var cell: TPeekCell;
+  var cellObject: TCellCT;
+  if Peek(aRow, aColumn, cell, cellObject) = pkCell then
+    Exit(cell.Style);
+  if cellObject <> nil then
+    Exit(cellObject.S);
   var rows: TXlsxRows := RowList(False);
-  var rowIndex: integer;
-  if rows.Find(aRow, rowIndex) then
+  var index, size: integer;
+  if rows.Find(aRow, index) then
   begin
-    var row: TRowCT := rows.Row(rowIndex);
-    var cellIndex: integer;
-    if FindInRow(row, aColumn, cellIndex) then
-      Exit(row.C[cellIndex].S);
-    if row.CustomFormat then
-      Exit(row.S);
+    var text: PChar;
+    var formatted: boolean;
+    if not rows.Text(index, text, size) or not RowStyle(text, size, formatted, Result) then
+    begin
+      formatted := rows.Row(index).CustomFormat;
+      Result := rows.Row(index).S;
+    end;
+    if formatted then
+      Exit;
   end;
   Result := ColumnStyle(aColumn);
 end;
@@ -805,7 +819,7 @@ begin
     var rows: TXlsxRows := RowList(False);
     for var index: integer := 0 to rows.Count - 1 do
     begin
-      if not rows.MayHoldFormula(index) then
+      if not rows.MayHoldArea(index) then
         Continue;
       for var cell: TCellCT in rows.Row(index).C do
         if cell.IsPresent('F') and (cell.F.T <> stcftNormal) then
@@ -1295,32 +1309,55 @@ begin
   end;
 end;
 
+function TXlsxSheet.FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula): boolean;
+begin
+  var cell: TPeekCell;
+  var cellObject: TCellCT;
+  case Peek(aRow, aColumn, cell, cellObject) of
+    pkEnd:
+      Exit(False);
+    pkCell:
+      begin
+        if cell.Formula = nil then
+          Exit(False);
+        if FormulaIn(cell, aFormula) then
+        begin
+          aFormula.Text := DecodeText(aFormula.Text);
+          Exit(True);
+        end;
+        cellObject := FindCell(aRow, aColumn);
+      end;
+  end;
+  Result := (cellObject <> nil) and cellObject.IsPresent('F');
+  if not Result then
+    Exit;
+  aFormula.Kind := cellObject.F.T;
+  aFormula.Index := cellObject.F.Si;
+  if aFormula.Kind = stcftDataTable then
+    aFormula.Text := TableFormula(cellObject.F)
+  else
+    aFormula.Text := DecodeText(cellObject.F.XmlValue);
+end;
+
 function TXlsxSheet.FormulaText(aRow, aColumn: integer; out aText: string): boolean;
 begin
   aText := '';
-  var cell: TCellCT := FindCell(aRow, aColumn);
-  if (cell <> nil) and cell.IsPresent('F') then
-    case cell.F.T of
-      stcftShared:
-        if cell.F.XmlValue <> '' then
-          aText := DecodeText(cell.F.XmlValue)
-        else
-        begin
-          Find(akArray);
-          var first: TCellCT;
-          var at: TArea;
-          if fShared.TryGetValue(cell.F.Si, first) and TArea.TryParse(first.R, at) then
-          begin
-            var why: string;
-            if not ShiftFormula(DecodeText(first.F.XmlValue), TReferenceMap.Fill(aRow - at.Top, aColumn - at.Left), aText, why) then
-              aText := '';
-          end;
-        end;
-      stcftDataTable:
-        aText := TableFormula(cell.F);
+  var formula: TPeekFormula;
+  if FormulaOf(aRow, aColumn, formula) then
+    if (formula.Kind = stcftShared) and (formula.Text = '') then
+    begin
+      Find(akArray);
+      var first: TCellCT;
+      var at: TArea;
+      if fShared.TryGetValue(formula.Index, first) and TArea.TryParse(first.R, at) then
+      begin
+        var why: string;
+        if not ShiftFormula(DecodeText(first.F.XmlValue), TReferenceMap.Fill(aRow - at.Top, aColumn - at.Left), aText, why) then
+          aText := '';
+      end;
+    end
     else
-      aText := DecodeText(cell.F.XmlValue);
-    end;
+      aText := formula.Text;
   if aText = '' then
   begin
     var area: TArea;

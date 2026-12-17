@@ -15,8 +15,17 @@ type
     Value: PChar;
     // -1: no v
     ValueSize: integer;
-    Formula: boolean;
+    // its f from after the name to its end, nil: none; FormulaIn looks into it
+    Formula: PChar;
+    FormulaSize: integer;
     function ValueText: string;
+  end;
+
+  // a cell's own formula; Text '': a shared one's, told by the group's first cell; Index: its si
+  TPeekFormula = record
+    Kind: TCellFormulaTypeST;
+    Index: cardinal;
+    Text: string;
   end;
 
   // a row's text at once
@@ -26,6 +35,8 @@ type
     First, Last: word;
     // False: it has none
     MayHoldFormula: boolean;
+    // False: no array formula, no data table, no shared formula's first cell
+    MayHoldArea: boolean;
     // an ht or a customHeight
     Height: boolean;
   end;
@@ -47,7 +58,6 @@ type
   // where the last look at a row stopped: a cell further in the row is found from there
   TPeekPlace = record
   private
-    fSize: integer;
     fWalk: TRowPeek;
     fLast: TPeekCell;
     fBefore: integer;
@@ -58,19 +68,25 @@ type
     Index: integer;
     Row: cardinal;
     procedure Start(aText: PChar; aLength, aIndex: integer);
+    // the walk has passed the column: Start again
+    function Passed(aColumn: integer): boolean;
     // pkEnd: the row has no cell there
     function Find(aColumn: integer; out aCell: TPeekCell): TPeeked;
   end;
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
 function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
+// the style a row gives its empty cells, aFormatted False: none; False for what is not looked into
+function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
+// the formula of a cell that has one; False for what is not looked into: a data table, a word that is not known
+function FormulaIn(const aCell: TPeekCell; out aFormula: TPeekFormula): boolean;
 // a shared string item's text: one t of plain characters, as the file holds it; False for what is not looked into
 function SharedText(aText: PChar; aLength: integer; out aValue: string): boolean;
 
 implementation
 
 type
-  TLooked = (loOther, loRow, loCell);
+  TLooked = (loOther, loRow, loCell, loFormula);
 
 function Named(const aAttribute: TXmlAttribute; aLetter: char): boolean;
 begin
@@ -93,6 +109,18 @@ end;
 function NameEnds(aCursor, aFinish: PChar): boolean;
 begin
   Result := (aCursor < aFinish) and ((aCursor^ <= ' ') or (aCursor^ = '/') or (aCursor^ = '>'));
+end;
+
+function Spelled(aValue: PChar; aSize: integer; const aWord: string): boolean;
+begin
+  Result := (aSize = Length(aWord)) and Starts(aValue, aValue + aSize, aWord);
+end;
+
+// the name ends so: the attribute itself, or a longer or prefixed one
+function EndsWith(const aAttribute: TXmlAttribute; const aWord: string): boolean;
+begin
+  Result := (aAttribute.NameSize >= Length(aWord)) and
+    Spelled(aAttribute.Name + aAttribute.NameSize - Length(aWord), Length(aWord), aWord);
 end;
 
 // the reader's scan; False with aCursor nil also where no space stands before the attribute
@@ -127,6 +155,13 @@ begin
   end;
 end;
 
+// an index, as s and si hold it; False: not read here
+function IndexIn(const aAttribute: TXmlAttribute; out aIndex: cardinal): boolean;
+begin
+  aIndex := NumberOf(aAttribute.Value, aAttribute.ValueSize, 9);
+  Result := (aIndex > 0) or Spelled(aAttribute.Value, aAttribute.ValueSize, '0');
+end;
+
 // a cell's r as TUtility.ColumnOf takes it, capital letters and a digit after them only; 0 otherwise
 function ColumnIn(aValue: PChar; aSize: integer): integer;
 begin
@@ -143,17 +178,22 @@ end;
 
 // a start tag's attributes, to its >; False: not read here, or a row's or a cell's r missing; aNumber: that r's number
 function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked; out aNumber: integer;
-  var aHeight: boolean): boolean;
+  var aShape: TRowShape): boolean;
 begin
   aNumber := 0;
-  var found: boolean := aLooked = loOther;
+  var numbered: boolean := aLooked in [loRow, loCell];
+  var found: boolean := not numbered;
   var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
   begin
     if (aLooked = loRow) and (attribute.NameSize >= 2) and (attribute.Name[attribute.NameSize - 2] = 'h') and
       (attribute.Name[attribute.NameSize - 1] = 't') then
-      aHeight := True;
-    if (aLooked = loOther) or not (Named(attribute, 'r') or Prefixed(attribute, 'r')) then
+      aShape.Height := True;
+    // a shared formula's other cells tell t="shared" and no ref
+    if (aLooked = loFormula) and (EndsWith(attribute, 'ref') or
+      EndsWith(attribute, 't') and not Spelled(attribute.Value, attribute.ValueSize, 'shared')) then
+      aShape.MayHoldArea := True;
+    if not numbered or not (Named(attribute, 'r') or Prefixed(attribute, 'r')) then
       Continue;
     if Prefixed(attribute, 'r') then
       Exit(False);
@@ -205,11 +245,14 @@ begin
     else if (cursor - name = 1) and (name^ = 'c') then
       looked := loCell
     else if (cursor - name = 1) and (name^ = 'f') then
-      formula := True
+    begin
+      looked := loFormula;
+      formula := True;
+    end
     else if (cursor - name = 6) and Starts(name, finish, 'extLst') then
       Exit; // what is in there may be named as a cell
     var number: integer;
-    if not AttributesNumbered(cursor, finish, looked, number, aShape.Height) then
+    if not AttributesNumbered(cursor, finish, looked, number, aShape) then
       Exit;
     if looked = loRow then
       aShape.Number := number
@@ -308,8 +351,7 @@ begin
       aCell.Column := ColumnIn(attribute.Value, attribute.ValueSize)
     else if Named(attribute, 's') then
     begin
-      aCell.Style := NumberOf(attribute.Value, attribute.ValueSize, 9);
-      if (aCell.Style = 0) and not ((attribute.ValueSize = 1) and (attribute.Value^ = '0')) then
+      if not IndexIn(attribute, aCell.Style) then
         Exit;
     end
     else if Named(attribute, 't') then
@@ -370,16 +412,85 @@ begin
     end
     else if Starts(aCursor, aFinish, '<f') and NameEnds(aCursor + 2, aFinish) then
     begin
-      if aCell.Formula then
+      if aCell.Formula <> nil then
         Exit;
-      aCell.Formula := True;
       Inc(aCursor, 2);
+      aCell.Formula := aCursor;
       if not FormulaPassed(aCursor, aFinish) then
         Exit;
+      aCell.FormulaSize := aCursor - aCell.Formula;
     end
     else
       Exit;
   end;
+end;
+
+function FormulaIn(const aCell: TPeekCell; out aFormula: TPeekFormula): boolean;
+begin
+  Result := False;
+  aFormula.Kind := stcftNormal;
+  aFormula.Index := 0;
+  aFormula.Text := '';
+  var cursor: PChar := aCell.Formula;
+  var finish: PChar := cursor + aCell.FormulaSize;
+  var attribute: TXmlAttribute;
+  while NextAttribute(cursor, finish, attribute) do
+    if Named(attribute, 't') then
+    begin
+      if Spelled(attribute.Value, attribute.ValueSize, 'shared') then
+        aFormula.Kind := stcftShared
+      else if Spelled(attribute.Value, attribute.ValueSize, 'array') then
+        aFormula.Kind := stcftArray
+      else
+        Exit;
+    end
+    else if Spelled(attribute.Name, attribute.NameSize, 'si') then
+    begin
+      if not IndexIn(attribute, aFormula.Index) then
+        Exit;
+    end
+    else if Prefixed(attribute, 't') or EndsWith(attribute, ':si') then
+      Exit;
+  if cursor^ = '/' then
+    Exit(True);
+  Inc(cursor);
+  Dec(finish, Length('</f>'));
+  SetString(aFormula.Text, cursor, finish - cursor);
+  if aFormula.Text.IndexOf('&') >= 0 then
+  begin
+    var escaped: string := aFormula.Text;
+    if not TReaderXmlite.UnescapeText(escaped, aFormula.Text) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
+begin
+  Result := False;
+  aFormatted := False;
+  aStyle := 0;
+  var cursor: PChar := aText;
+  var finish: PChar := aText + aLength;
+  while (cursor < finish) and not NameEnds(cursor, finish) do
+    Inc(cursor);
+  var attribute: TXmlAttribute;
+  while NextAttribute(cursor, finish, attribute) do
+    if Named(attribute, 's') then
+    begin
+      if not IndexIn(attribute, aStyle) then
+        Exit;
+    end
+    else if EndsWith(attribute, 'customFormat') then
+    begin
+      aFormatted := Spelled(attribute.Value, attribute.ValueSize, '1') or Spelled(attribute.Value, attribute.ValueSize, 'true');
+      if (attribute.NameSize > Length('customFormat')) or not aFormatted and
+        not Spelled(attribute.Value, attribute.ValueSize, '0') and not Spelled(attribute.Value, attribute.ValueSize, 'false') then
+        Exit;
+    end
+    else if Prefixed(attribute, 's') then
+      Exit;
+  Result := cursor <> nil;
 end;
 
 { TRowPeek }
@@ -423,7 +534,8 @@ begin
   aCell.Kind := stctN;
   aCell.Value := nil;
   aCell.ValueSize := -1;
-  aCell.Formula := False;
+  aCell.Formula := nil;
+  aCell.FormulaSize := 0;
   var cursor: PChar := fCursor;
   if cursor = nil then
     Exit;
@@ -463,7 +575,6 @@ end;
 procedure TPeekPlace.Start(aText: PChar; aLength, aIndex: integer);
 begin
   Text := aText;
-  fSize := aLength;
   Index := aIndex;
   Row := fWalk.Start(aText, aLength);
   fLast.Column := 0;
@@ -474,14 +585,16 @@ begin
     fState := pkCell;
 end;
 
+function TPeekPlace.Passed(aColumn: integer): boolean;
+begin
+  Result := (aColumn > 0) and (aColumn <= fBefore);
+end;
+
 function TPeekPlace.Find(aColumn: integer; out aCell: TPeekCell): TPeeked;
 begin
   aCell := fLast;
   if aColumn <= 0 then
     Exit(pkEnd);
-  // behind what the walk has passed: from the row's start again
-  if (fState <> pkUnknown) and (aColumn <= fBefore) then
-    Start(Text, fSize, Index);
   while (fState = pkCell) and (fLast.Column < aColumn) do
   begin
     fBefore := fLast.Column;
