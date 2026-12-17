@@ -41,6 +41,7 @@ type
   TUriedName = ProRock.Xmlite.Utility.TUriedName;
   TXmlns = ProRock.Xmlite.Utility.TXmlns;
   TXmlnsScope = ProRock.Xmlite.Utility.TXmlnsScope;
+  TXmlSource = ProRock.Xmlite.Utility.TXmlSource;
   TReaderBase = ProRock.Xmlite.Utility.TReaderBase;
   {$ENDREGION}
 
@@ -139,6 +140,13 @@ type
   TXmliteWriteOption = (woPretty, woBooleanDigits);
   TXmliteWriteOptions = set of TXmliteWriteOption;
 
+  // a start tag's attribute where it stands in the text, its value as written
+  TXmlAttribute = record
+    Name, Value: PChar;
+    NameSize, ValueSize: integer;
+    Spaced: boolean; // a space before it, as XML wants
+  end;
+
   TReaderXmlite = class abstract(TReaderBase)
   public const
     cXmlNameStartChars = ['a' .. 'z', 'A' .. 'Z', '_', ':']; // valid starting characters for XML names
@@ -148,6 +156,8 @@ type
     class procedure DecodeNamedEscapeEntity(var aCursor, aResultCursor: PChar); static; inline;
     class function ReadUnescapeInPlace(var aCursor: PChar; aStringEndsAt: Char = #0): string; static; inline;
     class function ReadQuotedValueInPlace(var aCursor: PChar): string; static; inline;
+    // an element's text as written turned into its characters (references, CDATA; comments dropped); False: not text alone
+    class function UnescapeText(const aXml: string; out aText: string): boolean; static;
     // the text of a document's bytes: the BOM, else UTF-16 by its first characters, else the declaration's encoding, else UTF-8
     class function DecodeXml(const aBytes: TBytes; out aXml: string): boolean; static;
     class function PassDtd(var aCursor: PChar): boolean; static; inline;
@@ -170,6 +180,9 @@ type
       static; inline;
     class function ReadTagName(var aCursor: PChar; var aIsEndTag: boolean; out aFullName: string): boolean; overload; static; inline;
     class function ReadAttributeName(var aCursor: PChar; out aPrefix, aName, aFullName: string): boolean; static; inline;
+
+    // from after a tag's name or an attribute; False at the tag's / or > (aCursor on it), or where it does not read (aCursor nil)
+    class function NextAttribute(var aCursor: PChar; aFinish: PChar; out aAttribute: TXmlAttribute): boolean; static;
 
     class function ReadTextNodeContents(var aCursor: PChar): string; static; inline;
     // a text-only element, from after its name to after its end: aText ('' for <a/>), aTagEnd after its start tag
@@ -257,6 +270,8 @@ type
     procedure AddXmlEscape(const aString: string); inline;
     // text of mixed content: line breaks and tabs as they are, so the text reads back the same
     procedure AddTextEscape(const aString: string);
+    // only what text needs escaped; a carriage return as a reference - a reader would turn it into a line feed
+    class function EscapeText(const aText: string): string; static;
   end;
 
   // a new member takes the Xml prefix: a generated one named like it would get a trailing _ when regenerated
@@ -1355,16 +1370,11 @@ end;
 function WriteUnread(aWriter: TWriterXmlite; aList: TBasiteList; aIndex: integer): boolean;
 begin
   var mark: NativeUInt;
-  if not TUnreadList(aList).IsUnread(aIndex, mark) then
-    Exit(False);
-  var xmlns: TXmlnsScope := UnreadScope(aList.Owner);
-  if (xmlns = nil) or (mark >= NativeUInt(Length(xmlns.Source.Fragments))) or (xmlns.Source.Fragments[mark].Start < 0) then
-    Exit(False);
-  // asked first: it writes nothing, and the text is not held over it
-  var unbound: TArray<TPair<string, string>> := aWriter.Unbound(xmlns);
-  aWriter.AddRaw(PChar(Pointer(xmlns.Source.Text)) + xmlns.Source.Fragments[mark].Start, xmlns.Source.Fragments[mark].Length,
-    unbound);
-  Result := True;
+  var text: PChar;
+  var size: integer;
+  Result := TUnreadList(aList).IsUnread(aIndex, mark) and TXmlite.UnreadFragment(aList, mark, text, size);
+  if Result then
+    aWriter.AddRaw(text, size, aWriter.Unbound(UnreadScope(aList.Owner)));
 end;
 
 function TBasiteHelper.FromXml(var aXmlCursor: PChar; aXmlns: TXmlnsScope): boolean;
@@ -1614,8 +1624,7 @@ begin
   var xml: string;
   SetString(xml, aStart, aTagEnd - aStart);
   if aTagEnd[-2] <> '/' then
-    xml := xml + aText.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace(#13, '&#x0D;') +
-      '</' + aTagFullName + '>';
+    xml := xml + TWriterXmlite.EscapeText(aText) + '</' + aTagFullName + '>';
   var fragment: PChar := PChar(xml);
   var value: TProperty := nil;
   if aProperty.PropertyType = ptData then
@@ -2790,6 +2799,54 @@ begin
   Result := PassNode(aCursor, aNodeName);
 end;
 
+class function TReaderXmlite.NextAttribute(var aCursor: PChar; aFinish: PChar; out aAttribute: TXmlAttribute): boolean;
+begin
+  Result := False;
+  var cursor: PChar := aCursor;
+  aCursor := nil;
+  aAttribute.Spaced := (cursor < aFinish) and (cursor^ <= ' ');
+  while (cursor < aFinish) and (cursor^ <= ' ') do
+    Inc(cursor);
+  if cursor >= aFinish then
+    Exit;
+  if (cursor^ = '/') or (cursor^ = '>') then
+  begin
+    aCursor := cursor;
+    Exit;
+  end;
+  aAttribute.Name := cursor;
+  while (cursor < aFinish) and (cursor^ > ' ') and (cursor^ <> '=') and (cursor^ <> '>') do
+    Inc(cursor);
+  aAttribute.NameSize := cursor - aAttribute.Name;
+  while (cursor < aFinish) and (cursor^ <= ' ') do
+    Inc(cursor);
+  if (cursor >= aFinish) or (cursor^ <> '=') then
+    Exit;
+  Inc(cursor);
+  while (cursor < aFinish) and (cursor^ <= ' ') do
+    Inc(cursor);
+  if (cursor >= aFinish) or ((cursor^ <> '"') and (cursor^ <> '''')) then
+    Exit;
+  var quote: char := cursor^;
+  Inc(cursor);
+  aAttribute.Value := cursor;
+  while (cursor < aFinish) and (cursor^ <> quote) do
+    Inc(cursor);
+  if cursor >= aFinish then
+    Exit;
+  aAttribute.ValueSize := cursor - aAttribute.Value;
+  aCursor := cursor + 1;
+  Result := True;
+end;
+
+class function TReaderXmlite.UnescapeText(const aXml: string; out aText: string): boolean;
+begin
+  var text: string := aXml + '<'; // a copy, changed by the read, and the end it looks for
+  var cursor: PChar := PChar(text);
+  aText := ReadUnescapeInPlace(cursor, '<');
+  Result := cursor = PChar(text) + aXml.Length;
+end;
+
 class function TReaderXmlite.ReadUnescapeInPlace(var aCursor: PChar; aStringEndsAt: Char): string;
 begin
   var resultStart: PChar := aCursor;
@@ -3101,31 +3158,15 @@ begin
       Inc(nameEnd);
     // the start tag's own declarations, each name between spaces
     var own: string := ' ';
-    var i: integer := nameEnd;
-    while (i < aLength) and not CharInSet(aText[i], ['/', '>']) do
-      if aText[i] <= #32 then
-        Inc(i)
-      else if CharInSet(aText[i], ['"', '''']) then
+    var cursor: PChar := aText + nameEnd;
+    var attribute: TXmlAttribute;
+    while TReaderXmlite.NextAttribute(cursor, aText + aLength, attribute) do
+      if (attribute.NameSize >= 5) and (StrLComp(attribute.Name, 'xmlns', 5) = 0) and
+        ((attribute.NameSize = 5) or (attribute.Name[5] = ':')) then
       begin
-        var quote: Char := aText[i];
-        repeat
-          Inc(i);
-        until (i >= aLength) or (aText[i] = quote);
-        Inc(i);
-      end
-      else if aText[i] = '=' then
-        Inc(i)
-      else
-      begin
-        var first: integer := i;
-        while (i < aLength) and not CharInSet(aText[i], cNameEnd) do
-          Inc(i);
-        if (i - first >= 5) and (StrLComp(aText + first, 'xmlns', 5) = 0) and ((i - first = 5) or (aText[first + 5] = ':')) then
-        begin
-          var name: string;
-          SetString(name, aText + first, i - first);
-          own := own + name + ' ';
-        end;
+        var name: string;
+        SetString(name, attribute.Name, attribute.NameSize);
+        own := own + name + ' ';
       end;
 
     WriteChars(aText, nameEnd);
@@ -3216,24 +3257,50 @@ end;
 
 procedure TWriterXmlite.AddTextEscape(const aString: string);
 begin
-  // only what text needs escaped; a carriage return as a reference - a reader would turn it into a line feed
-  var start: integer := 1;
-  for var i := 1 to aString.Length do
-    case aString[i] of
-      '<', '>', '&', #13:
-        begin
-          WriteChars(PChar(aString) + start - 1, i - start);
-          case aString[i] of
-            '<': Write('&lt;');
-            '>': Write('&gt;');
-            '&': Write('&amp;');
-          else
-            Write('&#x0D;');
-          end;
-          start := i + 1;
-        end;
+  Write(EscapeText(aString));
+end;
+
+class function TWriterXmlite.EscapeText(const aText: string): string;
+var
+  target: PChar;
+
+  procedure Put(const aReference: string);
+  begin
+    Move(PChar(aReference)^, target^, aReference.Length * SizeOf(Char));
+    Inc(target, aReference.Length);
+  end;
+
+begin
+  var size: integer := aText.Length;
+  for var symbol: Char in aText do
+    case symbol of
+      '<', '>':
+        Inc(size, 3);
+      '&':
+        Inc(size, 4);
+      #13:
+        Inc(size, 5);
     end;
-  WriteChars(PChar(aString) + start - 1, aString.Length + 1 - start);
+  if size = aText.Length then
+    Exit(aText);
+  var escaped: string; // not in Result: it may be the variable aText came from
+  SetLength(escaped, size);
+  target := PChar(escaped);
+  for var symbol: Char in aText do
+    case symbol of
+      '<':
+        Put('&lt;');
+      '>':
+        Put('&gt;');
+      '&':
+        Put('&amp;');
+      #13:
+        Put('&#x0D;');
+    else
+      target^ := symbol;
+      Inc(target);
+    end;
+  Result := escaped;
 end;
 
 procedure TWriterXmlite.AddXmlEscape(const aString: string);

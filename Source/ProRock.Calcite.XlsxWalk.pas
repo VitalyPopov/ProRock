@@ -1016,27 +1016,58 @@ begin
   end;
 end;
 
-function XmlTextDecoded(const aText: string): string;
+// at '<': to the next start tag and past it; aName: an element with content, '' for an empty one; False: no more
+function NextStartTag(var aCursor: PChar; aFinish: PChar; out aName: string): boolean;
 begin
-  Result := aText.Replace('&lt;', '<').Replace('&gt;', '>').Replace('&quot;', '"').Replace('&apos;', '''').
-    Replace('&amp;', '&');
-end;
-
-function XmlTextEncoded(const aText: string): string;
-begin
-  Result := aText.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;');
+  Result := False;
+  while TReaderXmlite.MoveToChar(aCursor, '<') do
+    if (aCursor[1] = '!') or (aCursor[1] = '?') then
+    begin
+      if not TReaderXmlite.PassMarkup(aCursor) then
+        Exit;
+    end
+    else if aCursor[1] = '/' then
+      Inc(aCursor)
+    else
+    begin
+      Inc(aCursor);
+      var start: PChar := aCursor;
+      while (aCursor^ > ' ') and (aCursor^ <> '/') and (aCursor^ <> '>') do
+        Inc(aCursor);
+      SetString(aName, start, aCursor - start);
+      var attribute: TXmlAttribute;
+      while TReaderXmlite.NextAttribute(aCursor, aFinish, attribute) do
+        ;
+      if aCursor = nil then
+        Exit;
+      if aCursor^ = '/' then
+        aName := '';
+      Inc(aCursor);
+      Exit(True);
+    end;
 end;
 
 function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
 begin
   aResult := '';
   aWhy := '';
-  var done: integer := 0; // the characters copied
-  for var match: TMatch in TRegEx.Matches(aXml, '<((?:[\w.-]+:)?)(f|sqref)(\s[^>]*)?>([^<]*)</\1\2\s*>') do
+  var done: PChar := PChar(aXml); // copied to here
+  var finish: PChar := done + aXml.Length;
+  var cursor: PChar := done;
+  var name: string;
+  while NextStartTag(cursor, finish, name) do
   begin
-    var text: string := XmlTextDecoded(match.Groups[4].Value);
-    var changed, why: string;
-    if not ShiftFormula(text, aMap, changed, why) then
+    if not MatchStr(name.Substring(name.IndexOf(':') + 1), ['f', 'sqref']) then
+      Continue;
+    var start: PChar := cursor;
+    while TReaderXmlite.MoveToChar(cursor, '<') and ((cursor[1] = '!') or (cursor[1] = '?')) and
+      TReaderXmlite.PassMarkup(cursor) do
+      ;
+    if (cursor^ <> '<') or (cursor[1] <> '/') then
+      Continue; // not text alone
+    var written, text, changed, why: string;
+    SetString(written, start, cursor - start);
+    if not TReaderXmlite.UnescapeText(written, text) or not ShiftFormula(text, aMap, changed, why) then
     begin
       if TUtility.MayNameSheet(text, aSheet) then
       begin
@@ -1047,11 +1078,12 @@ begin
     end;
     if changed = text then
       Continue;
-    aResult := aResult + aXml.Substring(done, match.Index - 1 - done) + Format('<%s%s%s>%s</%0:s%1:s>',
-      [match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value, XmlTextEncoded(changed)]);
-    done := match.Index - 1 + match.Length;
+    var before: string;
+    SetString(before, done, start - done);
+    aResult := aResult + before + TWriterXmlite.EscapeText(changed);
+    done := cursor;
   end;
-  aResult := aResult + aXml.Substring(done);
+  aResult := aResult + string(done);
   Result := True;
 end;
 

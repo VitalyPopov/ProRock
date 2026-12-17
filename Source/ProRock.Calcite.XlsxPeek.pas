@@ -4,7 +4,7 @@
 
 interface
 
-uses System.SysUtils, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility;
+uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility;
 
 type
   // a cell as its row's text tells it; Value points into that text
@@ -61,22 +61,16 @@ implementation
 type
   TLooked = (loOther, loRow, loCell);
 
-  TAttribute = record
-    Name, Value: PChar;
-    NameSize, ValueSize: integer;
-    function Named(aLetter: char): boolean;
-    // the reader takes a prefixed attribute for a plain one
-    function Prefixed(aLetter: char): boolean;
-  end;
-
-function TAttribute.Named(aLetter: char): boolean;
+function Named(const aAttribute: TXmlAttribute; aLetter: char): boolean;
 begin
-  Result := (NameSize = 1) and (Name^ = aLetter);
+  Result := (aAttribute.NameSize = 1) and (aAttribute.Name^ = aLetter);
 end;
 
-function TAttribute.Prefixed(aLetter: char): boolean;
+// the reader takes a prefixed attribute for a plain one
+function Prefixed(const aAttribute: TXmlAttribute; aLetter: char): boolean;
 begin
-  Result := (NameSize >= 2) and (Name[NameSize - 1] = aLetter) and (Name[NameSize - 2] = ':');
+  Result := (aAttribute.NameSize >= 2) and (aAttribute.Name[aAttribute.NameSize - 1] = aLetter) and
+    (aAttribute.Name[aAttribute.NameSize - 2] = ':');
 end;
 
 function Starts(aCursor, aFinish: PChar; const aWord: string): boolean;
@@ -90,47 +84,22 @@ begin
   Result := (aCursor < aFinish) and ((aCursor^ <= ' ') or (aCursor^ = '/') or (aCursor^ = '>'));
 end;
 
-// a start tag's next attribute; False at the tag's / or > (aCursor on it), and where the tag does not read (aCursor nil)
-function NextAttribute(var aCursor: PChar; aFinish: PChar; out aAttribute: TAttribute): boolean;
+// the reader's scan; False with aCursor nil also where no space stands before the attribute
+function NextAttribute(var aCursor: PChar; aFinish: PChar; out aAttribute: TXmlAttribute): boolean;
 begin
-  Result := False;
-  var cursor: PChar := aCursor;
-  aCursor := nil;
-  var spaced: boolean := (cursor < aFinish) and (cursor^ <= ' ');
-  while (cursor < aFinish) and (cursor^ <= ' ') do
-    Inc(cursor);
-  if cursor >= aFinish then
-    Exit;
-  if (cursor^ = '/') or (cursor^ = '>') then
+  Result := TReaderXmlite.NextAttribute(aCursor, aFinish, aAttribute);
+  if Result and not aAttribute.Spaced then
   begin
-    aCursor := cursor;
-    Exit;
+    aCursor := nil;
+    Result := False;
   end;
-  if not spaced then
-    Exit;
-  aAttribute.Name := cursor;
-  while (cursor < aFinish) and (cursor^ > ' ') and (cursor^ <> '=') and (cursor^ <> '>') do
-    Inc(cursor);
-  aAttribute.NameSize := cursor - aAttribute.Name;
-  while (cursor < aFinish) and (cursor^ <= ' ') do
-    Inc(cursor);
-  if (cursor >= aFinish) or (cursor^ <> '=') then
-    Exit;
-  Inc(cursor);
-  while (cursor < aFinish) and (cursor^ <= ' ') do
-    Inc(cursor);
-  if (cursor >= aFinish) or ((cursor^ <> '"') and (cursor^ <> '''')) then
-    Exit;
-  var quote: char := cursor^;
-  Inc(cursor);
-  aAttribute.Value := cursor;
-  while (cursor < aFinish) and (cursor^ <> quote) do
-    Inc(cursor);
-  if cursor >= aFinish then
-    Exit;
-  aAttribute.ValueSize := cursor - aAttribute.Value;
-  aCursor := cursor + 1;
-  Result := True;
+end;
+
+// plain characters passed, to a tag, a reference or a line end: these are the reader's to turn into characters
+procedure PassPlain(var aCursor: PChar; aFinish: PChar);
+begin
+  while (aCursor < aFinish) and (aCursor^ >= ' ') and (aCursor^ <> '<') and (aCursor^ <> '&') do
+    Inc(aCursor);
 end;
 
 // digits only, the first one not 0, at most aDigits of them; 0 otherwise
@@ -166,12 +135,12 @@ function AttributesNumbered(var aCursor: PChar; aFinish: PChar; aLooked: TLooked
 begin
   aNumber := 0;
   var found: boolean := aLooked = loOther;
-  var attribute: TAttribute;
+  var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
   begin
-    if (aLooked = loOther) or not (attribute.Named('r') or attribute.Prefixed('r')) then
+    if (aLooked = loOther) or not (Named(attribute, 'r') or Prefixed(attribute, 'r')) then
       Continue;
-    if attribute.Prefixed('r') then
+    if Prefixed(attribute, 'r') then
       Exit(False);
     if aLooked = loRow then
       aNumber := NumberOf(attribute.Value, attribute.ValueSize, 7)
@@ -250,7 +219,7 @@ begin
   if not Starts(cursor, finish, '<t') or not NameEnds(cursor + 2, finish) then
     Exit;
   Inc(cursor, 2);
-  var attribute: TAttribute;
+  var attribute: TXmlAttribute;
   while NextAttribute(cursor, finish, attribute) do
     if (attribute.NameSize <> 9) or not Starts(attribute.Name, finish, 'xml:space') then
       Exit;
@@ -266,9 +235,7 @@ begin
   begin
     Inc(cursor);
     var value: PChar := cursor;
-    // a reference or a line end is the reader's to turn into characters
-    while (cursor < finish) and (cursor^ >= ' ') and (cursor^ <> '<') and (cursor^ <> '&') do
-      Inc(cursor);
+    PassPlain(cursor, finish);
     if not Starts(cursor, finish, '</t>') then
       Exit;
     SetString(aValue, value, cursor - value);
@@ -314,22 +281,22 @@ end;
 function CellAttributes(var aCursor: PChar; aFinish: PChar; var aCell: TPeekCell): boolean;
 begin
   Result := False;
-  var attribute: TAttribute;
+  var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
-    if attribute.Named('r') then
+    if Named(attribute, 'r') then
       aCell.Column := ColumnIn(attribute.Value, attribute.ValueSize)
-    else if attribute.Named('s') then
+    else if Named(attribute, 's') then
     begin
       aCell.Style := NumberOf(attribute.Value, attribute.ValueSize, 9);
       if (aCell.Style = 0) and not ((attribute.ValueSize = 1) and (attribute.Value^ = '0')) then
         Exit;
     end
-    else if attribute.Named('t') then
+    else if Named(attribute, 't') then
     begin
       if not KindOf(attribute.Value, attribute.ValueSize, aCell.Kind) then
         Exit;
     end
-    else if attribute.Prefixed('r') or attribute.Prefixed('s') or attribute.Prefixed('t') then
+    else if Prefixed(attribute, 'r') or Prefixed(attribute, 's') or Prefixed(attribute, 't') then
       Exit;
   Result := aCursor <> nil;
 end;
@@ -338,7 +305,7 @@ end;
 function FormulaPassed(var aCursor: PChar; aFinish: PChar): boolean;
 begin
   Result := False;
-  var attribute: TAttribute;
+  var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
     ;
   if aCursor = nil then
@@ -374,9 +341,7 @@ begin
         Exit;
       Inc(aCursor, 3);
       aCell.Value := aCursor;
-      // a reference or a line end is the reader's to turn into characters
-      while (aCursor < aFinish) and (aCursor^ >= ' ') and (aCursor^ <> '<') and (aCursor^ <> '&') do
-        Inc(aCursor);
+      PassPlain(aCursor, aFinish);
       aCell.ValueSize := aCursor - aCell.Value;
       if (aCell.ValueSize = 0) or not Starts(aCursor, aFinish, '</v>') then
         Exit;
@@ -414,11 +379,11 @@ begin
     Inc(cursor);
   end;
   var number: cardinal := 0;
-  var attribute: TAttribute;
+  var attribute: TXmlAttribute;
   while NextAttribute(cursor, fFinish, attribute) do
-    if attribute.Named('r') then
+    if Named(attribute, 'r') then
       number := NumberOf(attribute.Value, attribute.ValueSize, 7)
-    else if attribute.Prefixed('r') then
+    else if Prefixed(attribute, 'r') then
       Exit;
   if (cursor = nil) or (number = 0) then
     Exit;
