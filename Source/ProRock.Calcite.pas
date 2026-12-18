@@ -476,6 +476,9 @@ type
       function GetCell(aColumn: integer): TRange;
       function GetCellByName(const aName: string): TRange;
     public
+      // Rows.Delete(Number)
+      procedure Delete;
+
       property Number: integer read fIndex;
       // the table's columns of the row
       property Range: TRange read GetRange;
@@ -484,7 +487,7 @@ type
       property Items[const aName: string]: TRange read GetCellByName; default;
     end;
 
-    // Table.Rows: the body's rows, numbered from 1; for var row in Table.Rows
+    // Table.Rows: the body's rows from 1; for var row in Table.Rows. Add, Insert, Delete move whole sheet rows (a warning if more moved)
     TRows = record
     public type
       TEnumerator = record
@@ -504,8 +507,15 @@ type
 
       function GetCount: integer;
       function GetItem(aIndex: integer): TRow;
+      procedure Change(aIndex, aCount: integer; aInsert: boolean);
     public
       function GetEnumerator: TEnumerator;
+      // rows under the last one, formatted as it is; the first of them: row := Table.Rows.Add; row['Amount'].Value := 5
+      function Add(aCount: integer = 1): TRow;
+      // rows before row aIndex, formatted as the row above (before the first row: as that row); the first of them
+      function Insert(aIndex: integer; aCount: integer = 1): TRow;
+      // rows aIndex and on; refused while something beside the table stands in them
+      procedure Delete(aIndex: integer; aCount: integer = 1);
 
       property Count: integer read GetCount;
       // raise when there is none
@@ -2746,6 +2756,7 @@ procedure TTable.TColumn.SetFormula(const aValue: string);
 begin
   var body: TRange := Area(True);
   var table: TXlsxTable := fSheet.TableOf(fTable);
+  var empty: boolean := fSheet.fStore.TableRows(table) = 0; // the rows added take the formula
   var shown: string := Format('%s[%s] of %s', [table.Name, GetName, fSheet.fName]);
   var text, why, unknown, code: string;
   if (aValue <> '') and not fSheet.ReadFormula(body.fTop, body.fLeft, aValue, text, why, unknown) then
@@ -2764,7 +2775,7 @@ begin
     if unknown <> '' then
       fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Function', fSheet.fName + '!' + body.Address,
         unknown + ' is not one of Excel''s functions (English)');
-    for var row := body.fTop to body.fBottom do
+    for var row := body.fTop to body.fBottom - Ord(empty) do
     begin
       var moved: string;
       ShiftFormula(text, TReferenceMap.Fill(row - body.fTop, 0), moved, why);
@@ -2821,7 +2832,7 @@ end;
 function TTable.TRow.SheetRow(out aTable: TXlsxTable): integer;
 begin
   aTable := fSheet.TableOf(fTable);
-  var count: integer := aTable.DataBottom - aTable.DataTop + 1;
+  var count: integer := fSheet.fStore.TableRows(aTable);
   if (fIndex < 1) or (fIndex > count) then
     raise EArgumentOutOfRangeException.CreateFmt('There is no row %d (the table "%s" has %d)', [fIndex, aTable.Name, count]);
   Result := aTable.DataTop + fIndex - 1;
@@ -2854,12 +2865,77 @@ begin
   Result := fSheet.MakeRange(row, table.Area.Left + column - 1, row, table.Area.Left + column - 1);
 end;
 
+procedure TTable.TRow.Delete;
+begin
+  var rows: TRows;
+  rows.fSheet := fSheet;
+  rows.fTable := fTable;
+  rows.Delete(fIndex);
+end;
+
 { TTable.TRows }
 
 function TTable.TRows.GetCount: integer;
 begin
+  Result := fSheet.fStore.TableRows(fSheet.TableOf(fTable));
+end;
+
+// the backend's walk over whole sheet rows; one warning for a run of calls that move the same table's neighbours
+procedure TTable.TRows.Change(aIndex, aCount: integer; aInsert: boolean);
+begin
   var table: TXlsxTable := fSheet.TableOf(fTable);
-  Result := table.DataBottom - table.DataTop + 1;
+  var shown: string := table.Name;
+  var count: integer := fSheet.fStore.TableRows(table);
+  var done: string := 'deleted';
+  if aInsert then
+    done := 'inserted';
+  if aCount < 1 then
+    raise EArgumentOutOfRangeException.CreateFmt('%d rows cannot be %s', [aCount, done]);
+  if (aIndex < 1) or (aIndex > count + Ord(aInsert)) or not aInsert and (aIndex + aCount - 1 > count) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no row %d (the table "%s" has %d)',
+      [Max(aIndex, 1) + IfThen(aInsert or (aIndex < 1) or (aIndex > count), 0, aCount - 1), shown, count]);
+  var row: integer := table.DataTop + aIndex - 1;
+  var why, beside: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    if aInsert then
+      why := TXlsxTables.InsertRows(walk, mine, fTable, aIndex, aCount, beside)
+    else
+      why := TXlsxTables.DeleteRows(walk, mine, fTable, aIndex, aCount, beside);
+    for var note: string in walk.Notes do
+      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+  finally
+    walk.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableRows', Format('Rows of table %s of %s not %s: %s', [shown, fSheet.fName, done, why]));
+  if beside = '' then
+    Exit;
+  var told: string := Format('rows of table %s of %s moved whole sheet rows: ', [shown, fSheet.fName]);
+  var last: integer := fSheet.fWorkbook.fIssues.Count - 1;
+  while (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'Extension') do
+    Dec(last);
+  if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableRows') and fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
+    Exit;
+  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableRows', Format('%s!%d:%d', [fSheet.fName, row, row]),
+    told + Format('%s beside the table moved too (Excel moves only the table''s columns)', [beside]));
+end;
+
+function TTable.TRows.Add(aCount: integer): TRow;
+begin
+  Result := Insert(GetCount + 1, aCount);
+end;
+
+function TTable.TRows.Insert(aIndex, aCount: integer): TRow;
+begin
+  Change(aIndex, aCount, True);
+  Result := GetItem(aIndex);
+end;
+
+procedure TTable.TRows.Delete(aIndex, aCount: integer);
+begin
+  Change(aIndex, aCount, False);
 end;
 
 function TTable.TRows.GetItem(aIndex: integer): TRow;
@@ -2891,8 +2967,7 @@ end;
 function TTable.TRows.TEnumerator.MoveNext: boolean;
 begin
   Inc(fIndex);
-  var table: TXlsxTable := fSheet.TableOf(fTable);
-  Result := fIndex <= table.DataBottom - table.DataTop + 1;
+  Result := fIndex <= fSheet.fStore.TableRows(fSheet.TableOf(fTable));
 end;
 
 { TTable }

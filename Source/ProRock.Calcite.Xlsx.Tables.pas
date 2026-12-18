@@ -29,6 +29,12 @@ type
     // aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
     class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
+    // aCount rows before data row aIndex (one past the last: under it); an empty table's first is its insert row; aBeside as ShowTotals'
+    class function InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+      out aBeside: string): string; static;
+    // aCount data rows from aIndex deleted, whole sheet rows; all of them: the first stays, emptied, the table's insert row
+    class function DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+      out aBeside: string): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -245,14 +251,19 @@ begin
   Result := AreaBlocker(aStore, aArea, 0, False);
 end;
 
-// a table as Excel makes one: the header row, no totals row, a filter over all of it, Excel's default style
-function NewTable(aId: cardinal; const aName: string; const aArea: TArea; const aColumns: TArray<string>): TTableE;
+// a table as Excel makes one: the header row, no totals row, a filter over all of it, Excel's default style; aEmpty: no rows yet
+function NewTable(aId: cardinal; const aName: string; const aArea: TArea; const aColumns: TArray<string>; aEmpty: boolean): TTableE;
 begin
   Result := TTableE.Create;
   Result.Id := aId;
   Result.Name := EncodeText(aName);
   Result.DisplayName := EncodeText(aName);
   Result.Ref := aArea.CellsAddress;
+  if aEmpty then
+  begin
+    Result.InsertRow := True;
+    Result.SetPresent(@Result.InsertRow);
+  end;
   Result.TotalsRowShown := False;
   Result.SetPresent(@Result.TotalsRowShown);
   Result.AutoFilter.Ref := aArea.CellsAddress;
@@ -356,8 +367,8 @@ begin
         id := table.Table.Id;
   Inc(id);
   var relationship: string;
-  if package.AddPart(store.Part, cTable, NewTarget(package, store.Part), cTableType, NewTable(id, tableName, area, columns),
-    relationship) = '' then
+  if package.AddPart(store.Part, cTable, NewTarget(package, store.Part), cTableType, NewTable(id, tableName, area, columns,
+    aArea.Top = aArea.Bottom), relationship) = '' then
   begin
     aWhy := 'the package does not take the table''s part';
     Exit;
@@ -655,6 +666,99 @@ begin
   end;
   book.ValueChanged;
   book.FormulaChanged;
+end;
+
+// the calculated columns' formulas into data row aRow, as the run fills the rows it inserts
+procedure FillRow(aStore: TXlsxSheet; const aTable: TXlsxTable; aRow: integer);
+begin
+  for var index := 0 to aTable.ColumnCount - 1 do
+  begin
+    var column: TTableColumnCT := aTable.Table.TableColumns.TableColumn[index];
+    var filled, why: string;
+    if column.IsPresent('CalculatedColumnFormula') and not column.CalculatedColumnFormula.&Array and
+      ShiftFormula(DecodeText(column.CalculatedColumnFormula.XmlValue), TReferenceMap.Fill(aRow - aTable.DataTop, 0), filled, why) then
+      aStore.PutFormula(aRow, aTable.Area.Left + index, filled);
+  end;
+end;
+
+class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+  out aBeside: string): string;
+begin
+  Result := '';
+  aBeside := '';
+  var store: TXlsxSheet := aSheet.Store;
+  var found: TXlsxTable;
+  if not store.FindTable(aId, False, found) then
+    Exit(cGone);
+  var count: integer := aCount;
+  var at: integer := found.DataTop + aIndex - 1;
+  var taken: boolean := (found.DataTop <= found.DataBottom) and (store.TableRows(found) = 0); // the insert row is the first
+  if taken then
+  begin
+    Dec(count);
+    Inc(at);
+  end;
+  if count > 0 then
+  begin
+    if found.Area.Bottom + count > TUtility.cMaxRow then
+      Exit('the table would pass the sheet''s last row');
+    var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, True, at, count);
+    if (at > found.DataBottom) and (found.DataBottom = found.Area.Bottom) then
+      map.Grown := found.Part
+    else if at = found.DataTop then
+    begin
+      if found.DataTop = found.Area.Top then
+        Exit('the table shows no header row: Calcite does not insert rows above its first row yet');
+      map.LikeBelow := True;
+    end;
+    var moved: string := Beside(aRun.Book, store, found, at);
+    Result := aRun.Run(aSheet, map);
+    if Result <> '' then
+      Exit;
+    aBeside := moved;
+  end;
+  if not taken then
+    Exit;
+  store.FindTable(aId, True, found);
+  found.Table.Clear(@found.Table.InsertRow);
+  FillRow(store, found, found.DataTop);
+  store.Forget;
+  aRun.Book.ValueChanged;
+  aRun.Book.FormulaChanged;
+end;
+
+class function TXlsxTables.DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+  out aBeside: string): string;
+begin
+  aBeside := '';
+  var store: TXlsxSheet := aSheet.Store;
+  var found: TXlsxTable;
+  if not store.FindTable(aId, False, found) then
+    Exit(cGone);
+  var first: integer := found.DataTop + aIndex - 1;
+  var last: integer := first + aCount - 1;
+  var gone: integer := first;
+  if (first = found.DataTop) and (last = found.DataBottom) then
+  begin // the run keeps the first of them, emptied
+    if found.DataTop = found.Area.Top then
+      Exit('the table shows no header row: with every row deleted nothing of it is left - delete the table');
+    Inc(gone);
+    for var other: TXlsxTable in store.Tables do // the run would empty its row as it does this table's
+      if other.Reads and (other.Id <> aId) and (other.DataTop = first) and (other.DataBottom <= last) and
+        (other.DataTop > other.Area.Top) then
+        Exit(Format('beside the rows is the table %s, whose rows would go with the whole sheet rows', [other.Name]));
+  end;
+  if gone > last then
+    Exit(aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, True, first, aCount)));
+  Result := Beside(aRun.Book, store, found, gone, last);
+  if Result <> '' then
+    Exit(Format('beside the rows is %s: it would go with the whole sheet rows, Calcite does not delete the table''s ' +
+      'columns alone yet', [Result]));
+  if last < TUtility.cMaxRow then
+    aBeside := Beside(aRun.Book, store, found, last + 1);
+  Result := aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, True, first, aCount));
+  if Result <> '' then
+    aBeside := '';
 end;
 
 class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
@@ -1013,6 +1117,7 @@ begin
   if Result <> '' then
     Exit;
   store.FindTable(aId, True, found);
+  found.Table.Clear(@found.Table.InsertRow);
   var totals: TArray<cardinal> := nil;
   if moved then
   begin

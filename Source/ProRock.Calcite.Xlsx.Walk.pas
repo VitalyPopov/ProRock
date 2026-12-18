@@ -541,15 +541,18 @@ begin
         if rows.Number(i) + fMap.Delta > TUtility.cMaxRow then // only formats there (Plan)
           rows.Delete(i);
     rows.Shift(index, fMap.Delta);
-    var above: integer;
-    if (fMap.Delta > 0) and (fMap.First > 1) and rows.Find(fMap.First - 1, above) then
+    var source: integer;
+    var found: boolean := (fMap.Delta > 0) and (fMap.First > 1) and rows.Find(fMap.First - 1, source);
+    if fMap.LikeBelow then
+      found := (fMap.Delta > 0) and rows.Find(fMap.First + fMap.Delta, source);
+    if found then
     begin
       var copies: TArray<TRowCT>;
       SetLength(copies, fMap.Delta);
       for var i := 0 to High(copies) do
-        copies[i] := CopiedRow(rows.Row(above), fMap.First + i);
+        copies[i] := CopiedRow(rows.Row(source), fMap.First + i);
       if copies[0] <> nil then // nil: all are
-        rows.Insert(above + 1, copies);
+        rows.Insert(source + Ord(not fMap.LikeBelow), copies);
     end;
     Exit;
   end;

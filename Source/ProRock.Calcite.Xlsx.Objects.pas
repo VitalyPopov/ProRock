@@ -74,6 +74,7 @@ type
     end;
   private
     fCleared: TList<TArea>; // the data rows kept, emptied after the move
+    fEmptied: TList<string>; // their tables' parts: the row is Excel's insert row from then on
     fKept: TList<TKeptFormula>;
     procedure ShiftTables;
     function MoveColumns(aTable: TTableE; const aOld: TArea): TArray<integer>;
@@ -84,7 +85,7 @@ type
     function DataRows(aTable: TTableE; const aArea: TArea): TArea;
     procedure FillRows(aTable: TTableE; const aOld, aArea: TArea);
     procedure ShiftFilter(aTable: TTableE; const aOld, aArea: TArea);
-    procedure ShiftSort(aTable: TTableE);
+    procedure ShiftSort(aTable: TTableE; aGrown: boolean);
     function PlanOthers(aOwn: boolean): string;
     function PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
   public
@@ -542,12 +543,14 @@ constructor TTablesHandler.Create(aWalk: TXlsxWalk);
 begin
   inherited;
   fCleared := TList<TArea>.Create;
+  fEmptied := TList<string>.Create;
   fKept := TList<TKeptFormula>.Create;
 end;
 
 destructor TTablesHandler.Destroy;
 begin
   fKept.Free;
+  fEmptied.Free;
   fCleared.Free;
   inherited;
 end;
@@ -624,6 +627,7 @@ begin
         area.Top := item.DataTop;
         area.Bottom := item.DataTop;
         fCleared.Add(area);
+        fEmptied.Add(item.Part);
       end;
     if fCleared.Count > 0 then
     begin
@@ -639,7 +643,9 @@ begin
     if not item.Reads then
       Continue; // the plan refuses it
     var table: TTableE := item.Table;
-    bodies := bodies + [item.Body];
+    var body: TTableBody := item.Body;
+    body.Grows := SameText(item.Part, aMap.Grown);
+    bodies := bodies + [body];
     if aMap.Delta > 0 then
       Continue;
     var area: TArea := item.Area;
@@ -675,6 +681,11 @@ begin
     var added: TArray<integer> := MoveColumns(table, old);
     if not fMap.ByRows and (table.TableType = stttQueryTable) then
       ShiftQueryFields(table, item.Part);
+    if SameText(item.Part, fMap.Grown) then
+      Inc(area.Bottom, fMap.Delta);
+    var rows: boolean := fMap.ByRows and (fMap.Delta > 0) and (area.Bottom - area.Top > old.Bottom - old.Top);
+    if rows then
+      table.Clear(@table.InsertRow);
     if SameText(item.Part, fMap.Totals) then
     begin
       if fMap.Delta > 0 then
@@ -702,7 +713,7 @@ begin
         fStore.PutText(area.Top, column, table.TableColumns.TableColumn[column - area.Left].Name, True);
     FillRows(table, old, area);
     ShiftFilter(table, old, area);
-    ShiftSort(table);
+    ShiftSort(table, rows);
   end;
 end;
 
@@ -862,10 +873,10 @@ begin
   Result.Bottom := aArea.Bottom - integer(aTable.TotalsRowCount);
 end;
 
-// rows inserted inside the table take the calculated columns' formulas
+// rows inserted inside the table or grown under it take the calculated columns' formulas
 procedure TTablesHandler.FillRows(aTable: TTableE; const aOld, aArea: TArea);
 begin
-  if not fMap.ByRows or (fMap.Delta <= 0) or (fMap.First <= aOld.Top) or (fMap.First > aOld.Bottom) then
+  if not fMap.ByRows or (fMap.Delta <= 0) or (fMap.First <= aOld.Top) or (fMap.First > aArea.Bottom) then
     Exit;
   var data: TArea := DataRows(aTable, aArea);
   var columns: TTableColumnCTList := aTable.TableColumns.TableColumn;
@@ -896,19 +907,19 @@ begin
     ShowRows(data.Top, data.Bottom);
 end;
 
-// the sort state and its conditions; gone with its range or its last condition
-procedure TTablesHandler.ShiftSort(aTable: TTableE);
+// the sort state and its conditions; gone with its range or its last condition; aGrown: rows at their end are theirs
+procedure TTablesHandler.ShiftSort(aTable: TTableE; aGrown: boolean);
 begin
   if not aTable.IsPresent('SortState') then
     Exit;
   var sort: TSortStateCT := aTable.SortState;
-  var ref: string := fMap.MovedSqref(sort.Ref, False, TSheetEnd.seMoves);
+  var ref: string := fMap.MovedSqref(sort.Ref, aGrown, TSheetEnd.seMoves);
   if ref <> '' then
   begin
     sort.Ref := ref;
     for var i := sort.SortCondition.Count - 1 downto 0 do
     begin
-      var condition: string := fMap.MovedSqref(sort.SortCondition[i].Ref, False, TSheetEnd.seMoves);
+      var condition: string := fMap.MovedSqref(sort.SortCondition[i].Ref, aGrown, TSheetEnd.seMoves);
       if condition = '' then
         sort.SortCondition.Delete(i)
       else
@@ -919,7 +930,7 @@ begin
     aTable.Clear('SortState');
 end;
 
-// the tables moved, then the data rows a delete kept emptied
+// the tables moved, then the data rows a delete kept emptied: each Excel's insert row of its table
 procedure TTablesHandler.Apply;
 begin
   for var kept: TKeptFormula in fKept do
@@ -934,6 +945,12 @@ begin
       for var cell: TCellCT in row.C do
         if (TUtility.ColumnOf(cell.R) >= area.Left) and (TUtility.ColumnOf(cell.R) <= area.Right) then
           fStore.RemoveValue(cell);
+  for var part: string in fEmptied do
+  begin
+    var table: TTableE := fBook.Package.EditPart<TTableE>(part);
+    table.InsertRow := True;
+    table.SetPresent(@table.InsertRow);
+  end;
 end;
 
 // pivot tables on the sheet moved (gone when deleted whole) and the caches' sources on it grown or shrunk, as Excel does;

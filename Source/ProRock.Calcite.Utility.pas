@@ -127,6 +127,7 @@ type
   // a table's rows (with its header and totals) and columns, its data rows among them
   TTableBody = record
     Left, Right, Top, DataTop, DataBottom, Bottom: integer;
+    Grows: boolean; // the rows inserted right under it are its new data rows (the map's Grown)
   end;
 
   // a text's pieces copied into a builder made at the first change: Done gives the text itself when nothing changed
@@ -171,6 +172,10 @@ type
     ResizedTo, TotalsTo: integer;
     // a table's part: the row inserted under it shows its totals row, the row deleted hides it (labels and functions kept)
     Totals: string;
+    // a table's part without a totals row: the rows inserted right under its last row are its new data rows
+    Grown: string;
+    // rows inserted are as the row under them, not above (its format, the lists by address that grow): a table's new first rows
+    LikeBelow: boolean;
     class function Fill(aRows, aColumns: integer): TReferenceMap; static;
     class function Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
     class function Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
@@ -771,7 +776,12 @@ begin
     var area: TArea;
     var text: string := item;
     if TArea.TryParse(item, area) then
-      if MovedArea(area, aGrowAfter, aEnd) then
+      if LikeBelow and aGrowAfter and (area.Top = First) then
+      begin // the new rows are as its first one
+        area.Bottom := Min(area.Bottom + Count, TUtility.cMaxRow);
+        text := area.CellsAddress;
+      end
+      else if MovedArea(area, aGrowAfter and not LikeBelow, aEnd) then
         text := area.CellsAddress
       else
         text := '';
@@ -1027,7 +1037,7 @@ begin
   Result := True;
 end;
 
-// a cell range in one of Bodies' columns over all its data rows, rows inserted at its first data row or its totals row
+// a cell range in one of Bodies' columns over all its data rows, rows inserted at its top, its totals row or (Grows) under it
 function TReferenceMap.GrowsWithTable(const aReference: TReference; aLow, aHigh: integer): boolean;
 begin
   Result := False;
@@ -1036,7 +1046,7 @@ begin
   for var body: TTableBody in Bodies do
     if (Min(aReference.Column, aReference.Column2) >= body.Left) and (Max(aReference.Column, aReference.Column2) <= body.Right) and
       (aLow >= body.Top) and (aLow <= body.DataTop) and (aHigh >= body.DataBottom) and (aHigh <= body.Bottom) and
-      ((First = body.DataTop) or (First = body.DataBottom + 1) and (First <= body.Bottom)) then
+      ((First = body.DataTop) or (First = body.DataBottom + 1) and ((First <= body.Bottom) or body.Grows)) then
       Exit(True);
 end;
 

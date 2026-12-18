@@ -116,6 +116,8 @@ type
     function Tables(aEdit: boolean = False): TArray<TXlsxTable>;
     // the one with the id, if it reads; aEdit: its part will be saved from its objects
     function FindTable(aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
+    // the table's data rows: none while its one row is Excel's insert row (the part says so and the row is empty)
+    function TableRows(const aTable: TXlsxTable): integer;
     // after a table part added to the sheet
     procedure ForgetTables;
     // the table's part, its query's and its entry on the sheet gone; the cells stay
@@ -905,6 +907,7 @@ begin
   Result.Bottom := Area.Bottom;
   Result.DataTop := DataTop;
   Result.DataBottom := DataBottom;
+  Result.Grows := False;
 end;
 
 function TXlsxTable.Id: integer;
@@ -973,6 +976,15 @@ begin
   Result := Copy(fTables);
   for var index: integer := 0 to High(Result) do
     ReadPlace(Result[index]);
+end;
+
+function TXlsxSheet.TableRows(const aTable: TXlsxTable): integer;
+begin
+  Result := aTable.DataBottom - aTable.DataTop + 1;
+  var row, column: integer;
+  if (Result = 1) and aTable.Table.InsertRow and
+    (FirstValue(TArea.Make(aTable.DataTop, aTable.Area.Left, aTable.DataTop, aTable.Area.Right), row, column) = nil) then
+    Result := 0;
 end;
 
 function TXlsxSheet.FindTable(aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
