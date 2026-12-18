@@ -92,6 +92,9 @@ type
     Start, Length: integer;
   end;
 
+  // asked for an unread item as it is written: its text, changed to write another (held until the next call)
+  TXmlWriteUnread = procedure(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer) of object;
+
   // what the objects read lazily from one text share, reached through their scopes; owners counted as a scope's
   TXmlSource = class
   private
@@ -112,6 +115,7 @@ type
     LineCursor, LineStart: PChar; // where the late reads counted lines to
     Line: integer;
     Failed: boolean; // an item read late was not well-formed
+    OnWrite: TXmlWriteUnread;
     constructor Create;
     destructor Destroy; override;
     function Add(aStart, aLength: integer): integer;

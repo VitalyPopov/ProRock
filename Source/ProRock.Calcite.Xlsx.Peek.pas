@@ -66,7 +66,6 @@ type
     // the row's text, nil: no row kept
     Text: PChar;
     Index: integer;
-    Row: cardinal;
     procedure Start(aText: PChar; aLength, aIndex: integer);
     // the walk has passed the column: Start again
     function Passed(aColumn: integer): boolean;
@@ -76,6 +75,8 @@ type
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
 function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
+// a numbered row's text as row aNumber, its first aSize characters of aInto; False: it tells so already
+function Renumbered(aText: PChar; aLength, aNumber: integer; var aInto: string; out aSize: integer): boolean;
 // the style a row gives its empty cells, aFormatted False: none; False for what is not looked into
 function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
 // the formula of a cell that has one; False for what is not looked into: a data table, a word that is not known
@@ -493,6 +494,66 @@ begin
   Result := cursor <> nil;
 end;
 
+function Renumbered(aText: PChar; aLength, aNumber: integer; var aInto: string; out aSize: integer): boolean;
+var
+  size: integer;
+
+  procedure Put(aFrom: PChar; aCount: integer);
+  begin
+    if size + aCount > Length(aInto) then
+      SetLength(aInto, (size + aCount) * 2);
+    Move(aFrom^, PChar(Pointer(aInto))[size], aCount * SizeOf(char));
+    Inc(size, aCount);
+  end;
+
+begin
+  Result := False;
+  size := 0;
+  var number: string := IntToStr(aNumber);
+  var copied: PChar := aText;
+  var cursor: PChar := aText;
+  var finish: PChar := aText + aLength;
+  while cursor < finish do
+  begin
+    Inc(cursor);
+    if (cursor[-1] <> '<') or (cursor >= finish) or (cursor^ = '/') then
+      Continue;
+    var name: PChar := cursor;
+    while (cursor < finish) and (cursor^ > ' ') and (cursor^ <> '/') and (cursor^ <> '>') do
+    begin
+      if cursor^ = ':' then
+        name := cursor + 1;
+      Inc(cursor);
+    end;
+    var row: boolean := (cursor - name = 3) and (name[0] = 'r') and (name[1] = 'o') and (name[2] = 'w');
+    if not row and ((cursor - name <> 1) or (name^ <> 'c')) then
+      Continue;
+    var tag: PChar := cursor;
+    var attribute: TXmlAttribute;
+    while NextAttribute(tag, finish, attribute) do
+    begin
+      if not Named(attribute, 'r') then
+        Continue;
+      var value: PChar := attribute.Value;
+      var valueEnd: PChar := value + attribute.ValueSize;
+      if not row then // the column's letters stay
+        while (value < valueEnd) and (value^ >= 'A') and (value^ <= 'Z') do
+          Inc(value);
+      if Spelled(value, valueEnd - value, number) then
+        Continue;
+      Put(copied, value - copied);
+      Put(PChar(number), Length(number));
+      copied := valueEnd;
+      Result := True;
+    end;
+    if tag <> nil then
+      cursor := tag;
+  end;
+  if Result then
+    Put(copied, finish - copied);
+  aSize := size;
+end;
+
 { TRowPeek }
 
 function TRowPeek.Start(aText: PChar; aLength: integer): cardinal;
@@ -576,10 +637,9 @@ procedure TPeekPlace.Start(aText: PChar; aLength, aIndex: integer);
 begin
   Text := aText;
   Index := aIndex;
-  Row := fWalk.Start(aText, aLength);
   fLast.Column := 0;
   fBefore := 0;
-  if Row = 0 then
+  if fWalk.Start(aText, aLength) = 0 then
     fState := pkUnknown
   else
     fState := pkCell;

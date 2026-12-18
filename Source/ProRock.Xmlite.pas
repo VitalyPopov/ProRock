@@ -42,6 +42,7 @@ type
   TXmlns = ProRock.Xmlite.Utility.TXmlns;
   TXmlnsScope = ProRock.Xmlite.Utility.TXmlnsScope;
   TXmlSource = ProRock.Xmlite.Utility.TXmlSource;
+  TXmlWriteUnread = ProRock.Xmlite.Utility.TXmlWriteUnread;
   TReaderBase = ProRock.Xmlite.Utility.TReaderBase;
   {$ENDREGION}
 
@@ -319,6 +320,8 @@ type
     function KeptCopy(const aUnknown: TXmliteUnknown; out aCopy: TXmliteUnknown): boolean;
     function GetXmlLazy: TArray<TXmliteClass>;
     procedure SetXmlLazy(const aValue: TArray<TXmliteClass>);
+    function GetXmlOnWriteUnread: TXmlWriteUnread;
+    procedure SetXmlOnWriteUnread(const aValue: TXmlWriteUnread);
     // the unread item aMark of aList (a list of this unit's), made of aClass and read from its fragment
     class function ReadLate(aList: TObject; aClass: TClass; aMark: NativeUInt): TBasite; static;
     class function UnreadFragment(aList: TObject; aMark: NativeUInt; out aText: PChar; out aLength: integer): boolean; static;
@@ -376,6 +379,8 @@ type
 
     // list items of these classes stay unread at the next read, each read when first asked for: Sheet.XmlLazy := [TRowCT]
     property XmlLazy: TArray<TXmliteClass> read GetXmlLazy write SetXmlLazy;
+    // asked for each unread item as this document is written; nothing to set on a document read whole
+    property XmlOnWriteUnread: TXmlWriteUnread read GetXmlOnWriteUnread write SetXmlOnWriteUnread;
     // every unread item here and below read; False: an item of this document read after the read was not well-formed
     function XmlReadAll: boolean;
     // the issues of the items read after a read that was given a list for its own
@@ -1373,8 +1378,12 @@ begin
   var text: PChar;
   var size: integer;
   Result := TUnreadList(aList).IsUnread(aIndex, mark) and TXmlite.UnreadFragment(aList, mark, text, size);
-  if Result then
-    aWriter.AddRaw(text, size, aWriter.Unbound(UnreadScope(aList.Owner)));
+  if not Result then
+    Exit;
+  var scope: TXmlnsScope := UnreadScope(aList.Owner);
+  if Assigned(scope.Source.OnWrite) then
+    scope.Source.OnWrite(aList, aIndex, text, size);
+  aWriter.AddRaw(text, size, aWriter.Unbound(scope));
 end;
 
 function TBasiteHelper.FromXml(var aXmlCursor: PChar; aXmlns: TXmlnsScope): boolean;
@@ -3788,6 +3797,19 @@ begin
     fXmlns := own;
   end;
   fXmlns.Lazy := Copy(TArray<TClass>(aValue));
+end;
+
+function TXmlite.GetXmlOnWriteUnread: TXmlWriteUnread;
+begin
+  Result := nil;
+  if (fXmlns <> nil) and (fXmlns.Source <> nil) then
+    Result := fXmlns.Source.OnWrite;
+end;
+
+procedure TXmlite.SetXmlOnWriteUnread(const aValue: TXmlWriteUnread);
+begin
+  if (fXmlns <> nil) and (fXmlns.Source <> nil) then
+    fXmlns.Source.OnWrite := aValue;
 end;
 
 function TXmlite.XmlIssues: TIssues;

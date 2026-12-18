@@ -28,6 +28,7 @@ type
   TXmlnsScope = ProRock.Xmlite.Utility.TXmlnsScope;
   TFragment = ProRock.Xmlite.Utility.TFragment;
   TXmlSource = ProRock.Xmlite.Utility.TXmlSource;
+  TXmlWriteUnread = ProRock.Xmlite.Utility.TXmlWriteUnread;
   // generics have no aliases: empty subclasses; a parent's object does not go into a child-typed variable (E2008)
   THashSet<T> = class(ProRock.Xmlite.Utility.THashSet<T>);
   THashedObjectList<T: class> = class(ProRock.Xmlite.Utility.THashedObjectList<T>);

@@ -729,6 +729,7 @@ type
     function Fail(const aCode, aError: string): boolean;
     procedure Exchange(aOther: TWorkbook);
     procedure Settle;
+    procedure Saved;
     function SheetNameError(const aName: string; aExcept: TWorksheet): string;
     function AddSheet(const aName: string): TWorksheet;
 
@@ -3292,17 +3293,27 @@ begin
     Result := Format('Calcite writes %s, not %s', [kind, extension]);
 end;
 
-// the sheets' objects as the file takes them: before every save
+// the sheets' objects as the file takes them: before every save, Saved after it
 procedure TWorkbook.Settle;
 begin
   for var sheet: TWorksheet in fSheets do
     sheet.fStore.Settle;
 end;
 
+procedure TWorkbook.Saved;
+begin
+  for var sheet: TWorksheet in fSheets do
+    sheet.fStore.Saved;
+end;
+
 function TWorkbook.Save: boolean;
 begin
   Settle;
-  Result := fBook.Package.Save;
+  try
+    Result := fBook.Package.Save;
+  finally
+    Saved;
+  end;
   fError := fBook.Package.Error;
 end;
 
@@ -3312,14 +3323,22 @@ begin
   if not error.IsEmpty then
     Exit(Fail('Extension', error));
   Settle;
-  Result := fBook.Package.SaveAs(aFileName);
+  try
+    Result := fBook.Package.SaveAs(aFileName);
+  finally
+    Saved;
+  end;
   fError := fBook.Package.Error;
 end;
 
 function TWorkbook.SaveAs(aStream: TStream): boolean;
 begin
   Settle;
-  Result := fBook.Package.SaveAs(aStream);
+  try
+    Result := fBook.Package.SaveAs(aStream);
+  finally
+    Saved;
+  end;
   fError := fBook.Package.Error;
 end;
 

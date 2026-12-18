@@ -77,6 +77,7 @@ type
     function HandOut: TWorksheetE;
     // the objects as the file takes them: before a save
     procedure Settle;
+    procedure Saved;
 
     // the part's objects, a missing r filled on the first call; the rows only through RowList
     function Objects(aEdit: boolean): TWorksheetE;
@@ -302,6 +303,11 @@ begin
   fRows.Settle;
 end;
 
+procedure TXlsxSheet.Saved;
+begin
+  fRows.Saved;
+end;
+
 function TXlsxSheet.Objects(aEdit: boolean): TWorksheetE;
 begin
   var package: TPackageOoxml := fBook.Package;
@@ -333,8 +339,8 @@ begin
   var text: PChar;
   var size: integer;
   var index: integer := fPlace.Index;
-  var kept: boolean := (fPlace.Text <> nil) and (fPlace.Row = cardinal(aRow)) and not fPlace.Passed(aColumn) and
-    (index < rows.Count) and rows.Text(index, text, size) and (text = fPlace.Text);
+  var kept: boolean := (fPlace.Text <> nil) and not fPlace.Passed(aColumn) and (index < rows.Count) and
+    (rows.Number(index) = aRow) and rows.Text(index, text, size) and (text = fPlace.Text);
   if not kept then
   begin
     if not rows.Find(aRow, index) then
