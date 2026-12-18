@@ -464,6 +464,53 @@ type
       property Items[aIndex: integer]: TColumn read GetItem; default;
       property Items[const aName: string]: TColumn read GetItemByName; default;
     end;
+
+    // a body row by its number from 1: Rows[3]['Amount'], Rows[3][2]; after an insert Rows[3] is the third row then
+    TRow = record
+    private
+      fSheet: TWorksheet;
+      fTable, fIndex: integer;
+
+      function SheetRow(out aTable: TXlsxTable): integer;
+      function GetRange: TRange;
+      function GetCell(aColumn: integer): TRange;
+      function GetCellByName(const aName: string): TRange;
+    public
+      property Number: integer read fIndex;
+      // the table's columns of the row
+      property Range: TRange read GetRange;
+      // a cell, by the column's number in the table or its name (case ignored); raise when there is none
+      property Items[aColumn: integer]: TRange read GetCell; default;
+      property Items[const aName: string]: TRange read GetCellByName; default;
+    end;
+
+    // Table.Rows: the body's rows, numbered from 1; for var row in Table.Rows
+    TRows = record
+    public type
+      TEnumerator = record
+      private
+        fSheet: TWorksheet;
+        fTable, fIndex: integer;
+
+        function GetCurrent: TRow;
+      public
+        function MoveNext: boolean;
+
+        property Current: TRow read GetCurrent;
+      end;
+    private
+      fSheet: TWorksheet;
+      fTable: integer;
+
+      function GetCount: integer;
+      function GetItem(aIndex: integer): TRow;
+    public
+      function GetEnumerator: TEnumerator;
+
+      property Count: integer read GetCount;
+      // raise when there is none
+      property Items[aIndex: integer]: TRow read GetItem; default;
+    end;
   private
     fSheet: TWorksheet;
     fId: integer;
@@ -477,6 +524,9 @@ type
     function GetBody: TRange;
     function GetTotals: TRange;
     function GetColumns: TColumns;
+    function GetRows: TRows;
+    function GetCell(aRow, aColumn: integer): TRange;
+    function GetCellByName(aRow: integer; const aColumn: string): TRange;
   public
     // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
     procedure Delete;
@@ -501,10 +551,16 @@ type
     // the rows between them
     property Body: TRange read GetBody;
     property Columns: TColumns read GetColumns;
+    property Rows: TRows read GetRows;
+    // a cell of the body: Table[3, 'Amount'] is Table.Rows[3]['Amount']; a value read stays a peek (the row is not read)
+    property Cells[aRow, aColumn: integer]: TRange read GetCell; default;
+    property Cells[aRow: integer; const aColumn: string]: TRange read GetCellByName; default;
   end;
 
   TTableColumn = TTable.TColumn;
   TTableColumns = TTable.TColumns;
+  TTableRow = TTable.TRow;
+  TTableRows = TTable.TRows;
 
   // Sheet.Tables: Tables[1], Tables['Sales'] (case ignored), in Excel's order, numbered from 1
   TTables = record
@@ -2735,17 +2791,23 @@ begin
   Result.fId := table.ColumnId(aIndex - 1);
 end;
 
+// from 1; 0 when there is none
+function ColumnNumber(const aTable: TXlsxTable; const aName: string): integer;
+begin
+  for var i := 0 to aTable.ColumnCount - 1 do
+    if AnsiSameText(aTable.ColumnName(i), aName) then
+      Exit(i + 1);
+  Result := 0;
+end;
+
 function TTable.TColumns.Find(const aName: string; out aColumn: TColumn): boolean;
 begin
-  var table: TXlsxTable := fSheet.TableOf(fTable);
-  for var i := 0 to table.ColumnCount - 1 do
-    if AnsiSameText(table.ColumnName(i), aName) then
-    begin
-      aColumn := GetItem(i + 1);
-      Exit(True);
-    end;
-  aColumn := Default(TColumn);
-  Result := False;
+  var number: integer := ColumnNumber(fSheet.TableOf(fTable), aName);
+  Result := number > 0;
+  if Result then
+    aColumn := GetItem(number)
+  else
+    aColumn := Default(TColumn);
 end;
 
 function TTable.TColumns.GetItemByName(const aName: string): TColumn;
@@ -2754,7 +2816,110 @@ begin
     raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aName, fSheet.TableOf(fTable).Name]);
 end;
 
+{ TTable.TRow }
+
+function TTable.TRow.SheetRow(out aTable: TXlsxTable): integer;
+begin
+  aTable := fSheet.TableOf(fTable);
+  var count: integer := aTable.DataBottom - aTable.DataTop + 1;
+  if (fIndex < 1) or (fIndex > count) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no row %d (the table "%s" has %d)', [fIndex, aTable.Name, count]);
+  Result := aTable.DataTop + fIndex - 1;
+end;
+
+function TTable.TRow.GetRange: TRange;
+begin
+  var table: TXlsxTable;
+  var row: integer := SheetRow(table);
+  Result := fSheet.MakeRange(row, table.Area.Left, row, table.Area.Right);
+end;
+
+function TTable.TRow.GetCell(aColumn: integer): TRange;
+begin
+  var table: TXlsxTable;
+  var row: integer := SheetRow(table);
+  if (aColumn < 1) or (aColumn > table.ColumnCount) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no column %d (the table "%s" has %d)',
+      [aColumn, table.Name, table.ColumnCount]);
+  Result := fSheet.MakeRange(row, table.Area.Left + aColumn - 1, row, table.Area.Left + aColumn - 1);
+end;
+
+function TTable.TRow.GetCellByName(const aName: string): TRange;
+begin
+  var table: TXlsxTable;
+  var row: integer := SheetRow(table);
+  var column: integer := ColumnNumber(table, aName);
+  if column = 0 then
+    raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aName, table.Name]);
+  Result := fSheet.MakeRange(row, table.Area.Left + column - 1, row, table.Area.Left + column - 1);
+end;
+
+{ TTable.TRows }
+
+function TTable.TRows.GetCount: integer;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  Result := table.DataBottom - table.DataTop + 1;
+end;
+
+function TTable.TRows.GetItem(aIndex: integer): TRow;
+begin
+  Result.fSheet := fSheet;
+  Result.fTable := fTable;
+  Result.fIndex := aIndex;
+  var table: TXlsxTable;
+  Result.SheetRow(table);
+end;
+
+function TTable.TRows.GetEnumerator: TEnumerator;
+begin
+  Result.fSheet := fSheet;
+  Result.fTable := fTable;
+  Result.fIndex := 0;
+end;
+
+{ TTable.TRows.TEnumerator }
+
+function TTable.TRows.TEnumerator.GetCurrent: TRow;
+begin
+  Result.fSheet := fSheet;
+  Result.fTable := fTable;
+  Result.fIndex := fIndex;
+end;
+
+// the count asked at each step: rows deleted in the loop end it sooner
+function TTable.TRows.TEnumerator.MoveNext: boolean;
+begin
+  Inc(fIndex);
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  Result := fIndex <= table.DataBottom - table.DataTop + 1;
+end;
+
 { TTable }
+
+function TTable.GetRows: TRows;
+begin
+  Result.fSheet := fSheet;
+  Result.fTable := fId;
+end;
+
+function TTable.GetCell(aRow, aColumn: integer): TRange;
+begin
+  var row: TRow;
+  row.fSheet := fSheet;
+  row.fTable := fId;
+  row.fIndex := aRow;
+  Result := row.GetCell(aColumn);
+end;
+
+function TTable.GetCellByName(aRow: integer; const aColumn: string): TRange;
+begin
+  var row: TRow;
+  row.fSheet := fSheet;
+  row.fTable := fId;
+  row.fIndex := aRow;
+  Result := row.GetCellByName(aColumn);
+end;
 
 function TTable.GetName: string;
 begin
