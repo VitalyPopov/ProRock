@@ -152,8 +152,6 @@ type
     property Part: string read fPart;
   end;
 
-// binary search: the cells of a row by column
-function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
 // the <col> entry across aAt split there: ...aAt-1 and aAt...
 procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);
 function HasValue(aCell: TCellCT): boolean;
@@ -197,31 +195,6 @@ function ColumnAxis(aColumn: TColCT): TAxisFormat;
 begin
   Result.Hidden := aColumn.Hidden;
   Result.Size := FileToWidth(aColumn.Width);
-end;
-
-function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
-begin
-  var cells: TCellCTList := aRow.C;
-  var low: integer := 0;
-  var high: integer := cells.Count - 1;
-  if (high >= 0) and (TUtility.ColumnOf(cells[high].R) < aColumn) then // a row is mostly written left to right
-    low := high + 1;
-  while low <= high do
-  begin
-    var middle: integer := (low + high) shr 1;
-    var column: integer := TUtility.ColumnOf(cells[middle].R);
-    if column = aColumn then
-    begin
-      aIndex := middle;
-      Exit(True);
-    end;
-    if column < aColumn then
-      low := middle + 1
-    else
-      high := middle - 1;
-  end;
-  aIndex := low;
-  Result := False;
 end;
 
 procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);

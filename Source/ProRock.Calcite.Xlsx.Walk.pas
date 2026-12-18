@@ -520,6 +520,8 @@ end;
 
 // the rows or columns moved, those deleted gone (their values released), new ones as the row above or the column left
 procedure TCellsHandler.ShiftCells;
+var
+  map: TColumnMap;
 begin
   var rows: TXlsxRows := fStore.RowList(True);
   var last: integer := fMap.Last;
@@ -552,6 +554,11 @@ begin
     Exit;
   end;
   ShiftColumnEntries;
+  map.Clear;
+  if fMap.Delta < 0 then
+    map.Delete(fMap.First, last)
+  else
+    map.Insert(fMap.First, fMap.Delta, fStore.ColumnStyle(fMap.First));
   for var rowIndex: integer := 0 to rows.Count - 1 do
   begin
     var leftmost, rightmost: integer;
@@ -559,41 +566,17 @@ begin
     if rightmost < fMap.First - Ord(fMap.Delta > 0) then // a column inserted takes the format left of it
       Continue;
     var row: TRowCT := rows.Row(rowIndex);
-    var cells: TCellCTList := row.C;
-    var index: integer;
-    FindInRow(row, fMap.First, index);
     if fMap.Delta < 0 then
-      while (index < cells.Count) and (TUtility.ColumnOf(cells[index].R) <= last) do
-      begin
-        fStore.RemoveValue(cells[index]);
-        cells.Delete(index);
-      end
-    else
-      for var i := cells.Count - 1 downto index do
-        if TUtility.ColumnOf(cells[i].R) + fMap.Delta > TUtility.cMaxColumn then
-          cells.Delete(i);
-    for var i := index to cells.Count - 1 do
-      cells[i].R := TUtility.CellName(row.R, TUtility.ColumnOf(cells[i].R) + fMap.Delta);
-    if (fMap.Delta > 0) and (index > 0) and (TUtility.ColumnOf(cells[index - 1].R) = fMap.First - 1) then
     begin
-      var source: TCellCT := cells[index - 1];
-      var shown: cardinal := fStore.ColumnStyle(fMap.First);
-      if row.CustomFormat then
-        shown := row.S;
-      if source.S <> shown then
-        for var column := fMap.First + fMap.Delta - 1 downto fMap.First do
-        begin
-          var added: TCellCT := TCellCT.Create;
-          added.R := TUtility.CellName(row.R, column);
-          added.S := source.S;
-          cells.Insert(index, added);
-        end;
+      var index: integer;
+      FindInRow(row, fMap.First, index);
+      while (index < row.C.Count) and (TUtility.ColumnOf(row.C[index].R) <= last) do
+      begin
+        fStore.RemoveValue(row.C[index]);
+        Inc(index);
+      end;
     end;
-    if row.Present[@row.Spans] then
-      if cells.Count = 0 then
-        row.Clear(@row.Spans)
-      else
-        row.Spans := Format('%d:%d', [TUtility.ColumnOf(cells[0].R), TUtility.ColumnOf(cells[cells.Count - 1].R)]);
+    MoveCells(row, map);
   end;
 end;
 

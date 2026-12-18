@@ -89,6 +89,33 @@ type
     function ToArray: TArray<TArea>;
   end;
 
+  // an added column's cell has the style of the row's cell in Source (its column before any move, 0: none) if that is not Shown
+  TAddedColumn = record
+    Column, Source: integer;
+    Shown: cardinal;
+  end;
+
+  // whole columns inserted and deleted one after another, as one answer for a row that has seen none of it
+  TColumnMap = record
+  private
+    // by the column before any move, from 1: where it stands now, 0: gone; nil: nothing moved
+    fNow: TArray<word>;
+    fAdded: TArray<TAddedColumn>;
+    fFirst: integer;
+    procedure Open;
+    procedure Changed;
+  public
+    procedure Clear;
+    // aShown: the new columns' style without a cell; False, nothing done: the column left of them was added with another
+    function Insert(aFirst, aCount: integer; aShown: cardinal): boolean;
+    procedure Delete(aFirst, aLast: integer);
+    // 0: deleted or pushed off the sheet
+    function Moved(aColumn: integer): integer; inline;
+    // the first column that does not stand where it did, 0: none
+    property First: integer read fFirst;
+    property Added: TArray<TAddedColumn> read fAdded;
+  end;
+
   // a table's rows (with its header and totals) and columns, its data rows among them
   TTableBody = record
     Left, Right, Top, DataTop, DataBottom, Bottom: integer;
@@ -426,6 +453,123 @@ begin
     Result := aName
   else
     Result := '''' + aName.Replace('''', '''''') + '''';
+end;
+
+{ TColumnMap }
+
+procedure TColumnMap.Clear;
+begin
+  fNow := nil;
+  fAdded := nil;
+  fFirst := 0;
+end;
+
+procedure TColumnMap.Open;
+begin
+  if fNow <> nil then
+    Exit;
+  SetLength(fNow, TUtility.cMaxColumn + 1);
+  for var column: integer := 1 to TUtility.cMaxColumn do
+    fNow[column] := column;
+end;
+
+procedure TColumnMap.Changed;
+begin
+  fFirst := 0;
+  for var column: integer := 1 to TUtility.cMaxColumn do
+    if fNow[column] <> column then
+    begin
+      fFirst := column;
+      Break;
+    end;
+end;
+
+function TColumnMap.Moved(aColumn: integer): integer;
+begin
+  if fNow = nil then
+    Result := aColumn
+  else
+    Result := fNow[aColumn];
+end;
+
+function TColumnMap.Insert(aFirst, aCount: integer; aShown: cardinal): boolean;
+begin
+  var source: integer := 0;
+  for var index: integer := 0 to High(fAdded) do
+    if fAdded[index].Column = aFirst - 1 then
+    begin
+      if fAdded[index].Source = 0 then
+        source := -1
+      else if fAdded[index].Shown <> aShown then
+        Exit(False)
+      else
+        source := fAdded[index].Source;
+    end;
+  Open;
+  for var column: integer := 1 to TUtility.cMaxColumn do
+  begin
+    var stands: integer := fNow[column];
+    if (stands > 0) and (stands = aFirst - 1) and (source = 0) then
+      source := column;
+    if stands < aFirst then
+      Continue;
+    if stands + aCount > TUtility.cMaxColumn then
+      fNow[column] := 0
+    else
+      fNow[column] := stands + aCount;
+  end;
+  var kept: integer := 0;
+  var place: integer := 0;
+  for var index: integer := 0 to High(fAdded) do
+  begin
+    var added: TAddedColumn := fAdded[index];
+    if added.Column >= aFirst then
+      Inc(added.Column, aCount)
+    else
+      place := kept + 1;
+    if added.Column > TUtility.cMaxColumn then
+      Continue;
+    fAdded[kept] := added;
+    Inc(kept);
+  end;
+  aCount := Min(aCount, TUtility.cMaxColumn - aFirst + 1);
+  SetLength(fAdded, kept + aCount);
+  for var index: integer := kept - 1 downto place do
+    fAdded[index + aCount] := fAdded[index];
+  for var index: integer := 0 to aCount - 1 do
+  begin
+    fAdded[place + index].Column := aFirst + index;
+    fAdded[place + index].Source := Max(source, 0);
+    fAdded[place + index].Shown := aShown;
+  end;
+  Changed;
+  Result := True;
+end;
+
+procedure TColumnMap.Delete(aFirst, aLast: integer);
+begin
+  Open;
+  for var column: integer := 1 to TUtility.cMaxColumn do
+  begin
+    var stands: integer := fNow[column];
+    if stands > aLast then
+      fNow[column] := stands - (aLast - aFirst + 1)
+    else if stands >= aFirst then
+      fNow[column] := 0;
+  end;
+  var kept: integer := 0;
+  for var index: integer := 0 to High(fAdded) do
+  begin
+    var added: TAddedColumn := fAdded[index];
+    if (added.Column >= aFirst) and (added.Column <= aLast) then
+      Continue;
+    if added.Column > aLast then
+      Dec(added.Column, aLast - aFirst + 1);
+    fAdded[kept] := added;
+    Inc(kept);
+  end;
+  SetLength(fAdded, kept);
+  Changed;
 end;
 
 class function TReferenceMap.Fill(aRows, aColumns: integer): TReferenceMap;

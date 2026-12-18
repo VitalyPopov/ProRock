@@ -82,6 +82,11 @@ type
     property HandedOut: boolean read fHandedOut;
   end;
 
+// binary search: the cells of a row by column
+function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
+// the row's cells where aMap puts them, those of deleted columns gone, an added column's cell made; False: none changed
+function MoveCells(aRow: TRowCT; const aMap: TColumnMap): boolean;
+
 implementation
 
 uses System.SysUtils, System.Math;
@@ -108,6 +113,88 @@ procedure SetAddresses(aRow: TRowCT);
 begin
   for var cell: TCellCT in aRow.C do
     cell.R := TUtility.CellName(aRow.R, TUtility.ColumnOf(cell.R));
+end;
+
+function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
+begin
+  var cells: TCellCTList := aRow.C;
+  var low: integer := 0;
+  var high: integer := cells.Count - 1;
+  if (high >= 0) and (TUtility.ColumnOf(cells[high].R) < aColumn) then // a row is mostly written left to right
+    low := high + 1;
+  while low <= high do
+  begin
+    var middle: integer := (low + high) shr 1;
+    var column: integer := TUtility.ColumnOf(cells[middle].R);
+    if column = aColumn then
+    begin
+      aIndex := middle;
+      Exit(True);
+    end;
+    if column < aColumn then
+      low := middle + 1
+    else
+      high := middle - 1;
+  end;
+  aIndex := low;
+  Result := False;
+end;
+
+function MoveCells(aRow: TRowCT; const aMap: TColumnMap): boolean;
+begin
+  Result := False;
+  var cells: TCellCTList := aRow.C;
+  // before anything moves: the cells left of the added columns are found where the row has them now
+  var fresh: TArray<TCellCT> := nil;
+  var asked: integer := 0;
+  var found: boolean := False;
+  var source: integer := 0;
+  for var added: TAddedColumn in aMap.Added do
+  begin
+    if added.Source <> asked then // the columns of one insert share it
+    begin
+      asked := added.Source;
+      found := (asked > 0) and FindInRow(aRow, asked, source);
+    end;
+    if not found then
+      Continue;
+    var shown: cardinal := added.Shown;
+    if aRow.CustomFormat then
+      shown := aRow.S;
+    if cells[source].S = shown then
+      Continue;
+    var cell: TCellCT := TCellCT.Create;
+    cell.R := TUtility.CellName(aRow.R, added.Column);
+    cell.S := cells[source].S;
+    fresh := fresh + [cell];
+  end;
+  var index: integer := cells.Count;
+  if aMap.First > 0 then
+    FindInRow(aRow, aMap.First, index);
+  for var i := cells.Count - 1 downto index do
+  begin
+    var column: integer := TUtility.ColumnOf(cells[i].R);
+    var moved: integer := aMap.Moved(column);
+    if moved = column then
+      Continue;
+    Result := True;
+    if moved = 0 then
+      cells.Delete(i)
+    else
+      cells[i].R := TUtility.CellName(aRow.R, moved);
+  end;
+  for var cell: TCellCT in fresh do
+  begin
+    FindInRow(aRow, TUtility.ColumnOf(cell.R), index);
+    cells.Insert(index, cell);
+    Result := True;
+  end;
+  if not Result or not aRow.Present[@aRow.Spans] then
+    Exit;
+  if cells.Count = 0 then
+    aRow.Clear(@aRow.Spans)
+  else
+    aRow.Spans := Format('%d:%d', [TUtility.ColumnOf(cells[0].R), TUtility.ColumnOf(cells[cells.Count - 1].R)]);
 end;
 
 { TXlsxRows }
