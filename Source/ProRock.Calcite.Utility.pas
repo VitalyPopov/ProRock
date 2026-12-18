@@ -100,17 +100,25 @@ type
   private
     // by the column before any move, from 1: where it stands now, 0: gone; nil: nothing moved
     fNow: TArray<word>;
+    // by the column now: the one it was before any move, 0: none of them stands there
+    fWas: TArray<word>;
     fAdded: TArray<TAddedColumn>;
     fFirst: integer;
     procedure Open;
     procedure Changed;
   public
     procedure Clear;
+    // False: Insert would do nothing
+    function CanInsert(aFirst: integer; aShown: cardinal): boolean;
     // aShown: the new columns' style without a cell; False, nothing done: the column left of them was added with another
     function Insert(aFirst, aCount: integer; aShown: cardinal): boolean;
     procedure Delete(aFirst, aLast: integer);
     // 0: deleted or pushed off the sheet
     function Moved(aColumn: integer): integer; inline;
+    // the column before any move that stands at aColumn now; 0: none, -1: an added column
+    function Was(aColumn: integer): integer;
+    // False: nothing moved yet
+    function Any: boolean; inline;
     // the first column that does not stand where it did, 0: none
     property First: integer read fFirst;
     property Added: TArray<TAddedColumn> read fAdded;
@@ -460,8 +468,33 @@ end;
 procedure TColumnMap.Clear;
 begin
   fNow := nil;
+  fWas := nil;
   fAdded := nil;
   fFirst := 0;
+end;
+
+function TColumnMap.Any: boolean;
+begin
+  Result := fNow <> nil;
+end;
+
+function TColumnMap.Was(aColumn: integer): integer;
+begin
+  if fNow = nil then
+    Exit(aColumn);
+  Result := fWas[aColumn];
+  if Result = 0 then
+    for var index: integer := 0 to High(fAdded) do
+      if fAdded[index].Column = aColumn then
+        Exit(-1);
+end;
+
+function TColumnMap.CanInsert(aFirst: integer; aShown: cardinal): boolean;
+begin
+  for var index: integer := 0 to High(fAdded) do
+    if (fAdded[index].Column = aFirst - 1) and (fAdded[index].Source <> 0) and (fAdded[index].Shown <> aShown) then
+      Exit(False);
+  Result := True;
 end;
 
 procedure TColumnMap.Open;
@@ -476,12 +509,15 @@ end;
 procedure TColumnMap.Changed;
 begin
   fFirst := 0;
-  for var column: integer := 1 to TUtility.cMaxColumn do
+  fWas := nil;
+  SetLength(fWas, TUtility.cMaxColumn + 1);
+  for var column: integer := TUtility.cMaxColumn downto 1 do
+  begin
     if fNow[column] <> column then
-    begin
       fFirst := column;
-      Break;
-    end;
+    fWas[fNow[column]] := column;
+  end;
+  fWas[0] := 0;
 end;
 
 function TColumnMap.Moved(aColumn: integer): integer;
@@ -494,17 +530,12 @@ end;
 
 function TColumnMap.Insert(aFirst, aCount: integer; aShown: cardinal): boolean;
 begin
+  if not CanInsert(aFirst, aShown) then
+    Exit(False);
   var source: integer := 0;
   for var index: integer := 0 to High(fAdded) do
     if fAdded[index].Column = aFirst - 1 then
-    begin
-      if fAdded[index].Source = 0 then
-        source := -1
-      else if fAdded[index].Shown <> aShown then
-        Exit(False)
-      else
-        source := fAdded[index].Source;
-    end;
+      source := IfThen(fAdded[index].Source = 0, -1, fAdded[index].Source);
   Open;
   for var column: integer := 1 to TUtility.cMaxColumn do
   begin

@@ -554,6 +554,10 @@ begin
     Exit;
   end;
   ShiftColumnEntries;
+  var released: integer;
+  rows.ColumnsMoved(fMap.First, fMap.Delta, fStore.ColumnStyle(fMap.First), released);
+  for var i := 1 to released do
+    fBook.SharedStringReleased;
   map.Clear;
   if fMap.Delta < 0 then
     map.Delete(fMap.First, last)
@@ -561,6 +565,8 @@ begin
     map.Insert(fMap.First, fMap.Delta, fStore.ColumnStyle(fMap.First));
   for var rowIndex: integer := 0 to rows.Count - 1 do
   begin
+    if rows.Waits(rowIndex) then
+      Continue;
     var leftmost, rightmost: integer;
     rows.Ends(rowIndex, leftmost, rightmost);
     if rightmost < fMap.First - Ord(fMap.Delta > 0) then // a column inserted takes the format left of it
@@ -674,8 +680,9 @@ begin
         moved := True;
   if not moved then
     Exit;
+  rows.FitLater;
   for var index: integer := 0 to rows.Count - 1 do
-    if rows.MayHoldHeight(index) then
+    if not rows.Waits(index) and rows.MayHoldHeight(index) then
     begin
       var row: TRowCT := rows.Row(index);
       if not row.Present[@row.Ht] or row.CustomHeight then

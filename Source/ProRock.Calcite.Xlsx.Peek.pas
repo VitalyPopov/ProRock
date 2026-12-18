@@ -39,6 +39,8 @@ type
     MayHoldArea: boolean;
     // an ht or a customHeight
     Height: boolean;
+    // not from the text: column moves changed the row since, its cells are the text's as the moves put them
+    Moved: boolean;
   end;
 
   // pkUnknown: what is not looked into - the row's objects answer
@@ -71,6 +73,26 @@ type
     function Passed(aColumn: integer): boolean;
     // pkEnd: the row has no cell there
     function Find(aColumn: integer; out aCell: TPeekCell): TPeeked;
+  end;
+
+  // a row's cells as a map of column moves puts them, left to right: those of deleted columns left out, the added columns' in
+  TMovedPeek = record
+  private
+    fWalk: TRowPeek;
+    fMap: TColumnMap;
+    fNext: integer;
+    fSource: integer;
+    fSourceStyle, fRowStyle: cardinal;
+    fFormatted: boolean;
+  public
+    // False: the row's start tag is not looked into
+    function Start(aText: PChar; aLength: integer; const aMap: TColumnMap): boolean;
+    // aCell.Column: where it stands now; aAdded: an added column's cell, its style only
+    function Next(out aCell: TPeekCell; out aAdded: boolean): TPeeked;
+    // the style an empty cell of the row shows in a column of aStyle
+    function Shown(aStyle: cardinal): cardinal;
+    // the column in the text of the cell told last, or of the one an added cell has its style from
+    property Source: integer read fSource;
   end;
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
@@ -629,6 +651,56 @@ begin
   fColumn := aCell.Column;
   fCursor := cursor;
   Result := pkCell;
+end;
+
+{ TMovedPeek }
+
+function TMovedPeek.Start(aText: PChar; aLength: integer; const aMap: TColumnMap): boolean;
+begin
+  fMap := aMap;
+  fNext := 0;
+  fSource := 0;
+  fSourceStyle := 0;
+  Result := RowStyle(aText, aLength, fFormatted, fRowStyle) and (fWalk.Start(aText, aLength) > 0);
+end;
+
+function TMovedPeek.Shown(aStyle: cardinal): cardinal;
+begin
+  if fFormatted then
+    Result := fRowStyle
+  else
+    Result := aStyle;
+end;
+
+function TMovedPeek.Next(out aCell: TPeekCell; out aAdded: boolean): TPeeked;
+begin
+  while True do
+  begin
+    // the added columns right of a cell come after it, those of a later cell later
+    while (fNext < Length(fMap.Added)) and (fMap.Added[fNext].Source <= fSource) do
+    begin
+      var column: TAddedColumn := fMap.Added[fNext];
+      Inc(fNext);
+      if (column.Source <> fSource) or (fSource = 0) or (fSourceStyle = Shown(column.Shown)) then
+        Continue;
+      aCell := Default(TPeekCell);
+      aCell.Column := column.Column;
+      aCell.Style := fSourceStyle;
+      aCell.Kind := stctN;
+      aCell.ValueSize := -1;
+      aAdded := True;
+      Exit(pkCell);
+    end;
+    aAdded := False;
+    Result := fWalk.Next(aCell);
+    if Result <> pkCell then
+      Exit;
+    fSource := aCell.Column;
+    fSourceStyle := aCell.Style;
+    aCell.Column := fMap.Moved(fSource);
+    if aCell.Column > 0 then
+      Exit;
+  end;
 end;
 
 { TPeekPlace }

@@ -312,24 +312,29 @@ begin
   var text: PChar;
   var size: integer;
   var index: integer := fPlace.Index;
-  var kept: boolean := (fPlace.Text <> nil) and not fPlace.Passed(aColumn) and (index < rows.Count) and
-    (rows.Number(index) = aRow) and rows.Text(index, text, size) and (text = fPlace.Text);
-  if not kept then
-  begin
-    if not rows.Find(aRow, index) then
-      Exit(pkEnd);
-    // a row read already leaves the place kept: an array's cells ask its first one in between
-    kept := rows.Look(index, text, size);
-    if kept then
-      fPlace.Start(text, size, index);
-  end;
+  var kept: boolean := (fPlace.Text <> nil) and (index < rows.Count) and (rows.Number(index) = aRow) and
+    rows.Text(index, text, size) and (text = fPlace.Text);
+  if not kept and not rows.Find(aRow, index) then
+    Exit(pkEnd);
+  // the text is in the file's columns, whatever moved since
+  var column: integer := rows.TextColumn(index, aColumn);
   Result := pkUnknown;
-  if kept then
+  if column >= 0 then
   begin
-    Result := fPlace.Find(aColumn, aCell);
-    if Result <> pkUnknown then
-      Exit;
-    fPlace.Text := nil;
+    if not kept or fPlace.Passed(column) then
+    begin
+      // a row read already leaves the place kept: an array's cells ask its first one in between
+      kept := rows.Look(index, text, size);
+      if kept then
+        fPlace.Start(text, size, index);
+    end;
+    if kept then
+    begin
+      Result := fPlace.Find(column, aCell);
+      if Result <> pkUnknown then
+        Exit;
+      fPlace.Text := nil;
+    end;
   end;
   var cellIndex: integer;
   if FindInRow(rows.Row(index), aColumn, cellIndex) then
