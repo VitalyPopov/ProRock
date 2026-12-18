@@ -28,9 +28,9 @@ type
     fHint: integer;
     // by index, how often Look let the row's text be walked; not moved with the rows: it decides the speed only
     fLooks: TArray<byte>;
-    // the column moves the unread rows have not seen: one with Moved in its entry gets them as it is read
+    // the column moves the unread rows have not seen: one with Moved in its entry gets them as it is read or written
     fColumns: TColumnMap;
-    // an unread row drops its automatic height as it is read
+    // an unread row drops its automatic height as it is read or written
     fFit: boolean;
     procedure Fill;
     procedure OpenEntries(aIndex, aCount: integer);
@@ -41,7 +41,7 @@ type
     function GetCount: integer;
     // what an unread row's text tells; False: read already, or not looked into
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
-    // a waiting row's text is not what is written: Read makes it so
+    // a waiting row's text is not what is written: WriteRow gives that, Read makes the row so
     function Late(aIndex: integer): boolean;
     // a waiting row's entry after a column move; False: its text does not tell
     function Shifted(aIndex, aFirst, aDelta: integer; aShown: cardinal; var aEntry: TRowShape; out aReleased: integer): boolean;
@@ -77,7 +77,7 @@ type
     procedure Shift(aFrom, aDelta: integer);
     // this cell's address right now; its row is the one at aIndex
     procedure SettleCell(aIndex: integer; aCell: TCellCT);
-    // every cell's address right again, an unread row renumbered as it is written: before a save, Saved after it
+    // every cell's address right again, an unread row's text put right as it is written: before a save, Saved after it
     procedure Settle;
     procedure Saved;
     // a formula was put into a cell of the row
@@ -675,15 +675,17 @@ end;
 procedure TXlsxRows.Settle;
 begin
   SettleRead;
+  // a late row that WriteRow could not give is read before anything is written
   if fColumns.Any or fFit then
-  begin
     for var index: integer := 0 to fCount - 1 do
-      if Late(index) then
+    begin
+      var text: PChar;
+      var size: integer;
+      if Late(index) and not (fList.UnreadText(index, text, size) and
+        Rewritten(text, size, fEntries[index], fColumns, fFit, True, fBuffer, size)) then
         Read(index);
-    fColumns.Clear;
-    fFit := False;
-  end;
-  fAsked := (fSheet <> nil) and (fTextStale <> cNone);
+    end;
+  fAsked := (fSheet <> nil) and ((fTextStale <> cNone) or fColumns.Any or fFit);
   if fAsked then
     fSheet.XmlOnWriteUnread := WriteRow;
 end;
@@ -699,7 +701,14 @@ end;
 procedure TXlsxRows.WriteRow(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer);
 begin
   var size: integer;
-  if (aList <> fList) or (aIndex < fTextStale) or not Renumbered(aText, aLength, fEntries[aIndex].Number, fBuffer, size) then
+  if aList <> fList then
+    Exit;
+  if Late(aIndex) then
+  begin
+    if not Rewritten(aText, aLength, fEntries[aIndex], fColumns, fFit, False, fBuffer, size) then
+      raise EInvalidOpException.CreateFmt('Row %d cannot be written', [fEntries[aIndex].Number]);
+  end
+  else if (aIndex < fTextStale) or not Renumbered(aText, aLength, fEntries[aIndex].Number, fBuffer, size) then
     Exit;
   aText := PChar(Pointer(fBuffer));
   aLength := size;
@@ -730,8 +739,12 @@ begin
     var shape: TRowShape;
     if fList.UnreadText(index, source, size) then
     begin
-      if index >= fTextStale then
-        WriteRow(fList, index, source, size);
+      var count: integer;
+      if (index >= fTextStale) and Renumbered(source, size, entry.Number, fBuffer, count) then
+      begin
+        source := PChar(Pointer(fBuffer));
+        size := count;
+      end;
       if not RowNumbered(source, size, shape) or (shape.Number <> entry.Number) or (shape.Height <> entry.Height) or
         (shape.MayHoldArea <> entry.MayHoldArea) or
         shape.MayHoldFormula and not entry.MayHoldFormula then

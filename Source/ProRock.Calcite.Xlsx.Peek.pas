@@ -50,6 +50,9 @@ type
   TRowPeek = record
   private
     fCursor, fFinish: PChar;
+    // where the cell told last starts, or what ends the row; its r
+    fCell, fName: PChar;
+    fNameSize: integer;
     fColumn: integer;
   public
     // the row's number; 0: its start tag is not looked into
@@ -99,6 +102,9 @@ type
 function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
 // a numbered row's text as row aNumber, its first aSize characters of aInto; False: it tells so already
 function Renumbered(aText: PChar; aLength, aNumber: integer; var aInto: string; out aSize: integer): boolean;
+// a row's text as its entry and aMap tell it now, aFit: an automatic ht left out; aDry: nothing put; False: not looked into
+function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aMap: TColumnMap; aFit, aDry: boolean;
+  var aInto: string; out aSize: integer): boolean;
 // the style a row gives its empty cells, aFormatted False: none; False for what is not looked into
 function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
 // the formula of a cell that has one; False for what is not looked into: a data table, a word that is not known
@@ -365,13 +371,19 @@ begin
 end;
 
 // a cell's r, s and t; False: one that does not read here, or the tag
-function CellAttributes(var aCursor: PChar; aFinish: PChar; var aCell: TPeekCell): boolean;
+function CellAttributes(var aCursor: PChar; aFinish: PChar; var aCell: TPeekCell; out aName: PChar; out aNameSize: integer): boolean;
 begin
   Result := False;
+  aName := nil;
+  aNameSize := 0;
   var attribute: TXmlAttribute;
   while NextAttribute(aCursor, aFinish, attribute) do
     if Named(attribute, 'r') then
-      aCell.Column := ColumnIn(attribute.Value, attribute.ValueSize)
+    begin
+      aCell.Column := ColumnIn(attribute.Value, attribute.ValueSize);
+      aName := attribute.Value;
+      aNameSize := attribute.ValueSize;
+    end
     else if Named(attribute, 's') then
     begin
       if not IndexIn(attribute, aCell.Style) then
@@ -625,6 +637,7 @@ begin
   fCursor := nil; // what is not looked into stays so
   while (cursor < fFinish) and (cursor^ <= ' ') do
     Inc(cursor);
+  fCell := cursor;
   if (cursor >= fFinish) or Starts(cursor, fFinish, '</') then
   begin
     fCursor := fFinish;
@@ -634,7 +647,7 @@ begin
     Exit;
   Inc(cursor, 2);
   // cells in the order of their columns, as the search among a row's objects takes them
-  if not CellAttributes(cursor, fFinish, aCell) or (aCell.Column <= fColumn) then
+  if not CellAttributes(cursor, fFinish, aCell, fName, fNameSize) or (aCell.Column <= fColumn) then
     Exit;
   if cursor^ = '/' then
   begin
@@ -701,6 +714,157 @@ begin
     if aCell.Column > 0 then
       Exit;
   end;
+end;
+
+type
+  // a row's text put together anew; Dry: counted only
+  TRewrite = record
+    Into: PString;
+    Size: integer;
+    Dry: boolean;
+    Number: string;
+    procedure Put(aFrom: PChar; aCount: integer);
+    procedure PutText(const aValue: string);
+    // a cell's r in the row
+    procedure PutName(aColumn: integer);
+  end;
+
+procedure TRewrite.Put(aFrom: PChar; aCount: integer);
+begin
+  if not Dry then
+  begin
+    if Size + aCount > Length(Into^) then
+      SetLength(Into^, (Size + aCount) * 2);
+    Move(aFrom^, PChar(Pointer(Into^))[Size], aCount * SizeOf(char));
+  end;
+  Inc(Size, aCount);
+end;
+
+procedure TRewrite.PutText(const aValue: string);
+begin
+  Put(PChar(aValue), Length(aValue));
+end;
+
+procedure TRewrite.PutName(aColumn: integer);
+var
+  letters: array [0 .. 2] of char;
+begin
+  var first: integer := 3;
+  while (aColumn > 0) and (first > 0) do
+  begin
+    Dec(first);
+    letters[first] := char(Ord('A') + (aColumn - 1) mod 26);
+    aColumn := (aColumn - 1) div 26;
+  end;
+  Put(@letters[first], 3 - first);
+  PutText(Number);
+end;
+
+// a row's start tag to before its end: r, spans and ht as Rewritten tells; aCursor from after the name to that end
+function TagRewritten(aText: PChar; var aCursor: PChar; aFinish: PChar; const aEntry: TRowShape; aFit: boolean;
+  var aOut: TRewrite): boolean;
+begin
+  Result := False;
+  var attribute: TXmlAttribute;
+  var custom: boolean := False;
+  var tag: PChar := aCursor;
+  while NextAttribute(tag, aFinish, attribute) do
+    if Spelled(attribute.Name, attribute.NameSize, 'customHeight') then
+      custom := not Spelled(attribute.Value, attribute.ValueSize, '0') and not Spelled(attribute.Value, attribute.ValueSize, 'false')
+    else if EndsWith(attribute, ':customHeight') or EndsWith(attribute, ':ht') or EndsWith(attribute, ':spans') then
+      Exit;
+  var copied: PChar := aText;
+  var passed: PChar := aCursor;
+  while NextAttribute(aCursor, aFinish, attribute) do
+  begin
+    var value: PChar := attribute.Value;
+    var valueEnd: PChar := value + attribute.ValueSize;
+    var spans: boolean := aEntry.Moved and Spelled(attribute.Name, attribute.NameSize, 'spans');
+    if Named(attribute, 'r') or spans and (aEntry.First > 0) then
+    begin
+      aOut.Put(copied, value - copied);
+      if spans then
+        aOut.PutText(IntToStr(aEntry.First) + ':' + IntToStr(aEntry.Last))
+      else
+        aOut.PutText(aOut.Number);
+      copied := valueEnd;
+    end
+    else if spans or aFit and not custom and Spelled(attribute.Name, attribute.NameSize, 'ht') then
+    begin
+      aOut.Put(copied, passed - copied);
+      copied := valueEnd + 1;
+    end;
+    passed := valueEnd + 1;
+  end;
+  if aCursor = nil then
+    Exit;
+  aOut.Put(copied, aCursor - copied);
+  Result := True;
+end;
+
+function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aMap: TColumnMap; aFit, aDry: boolean;
+  var aInto: string; out aSize: integer): boolean;
+begin
+  Result := False;
+  aSize := 0;
+  var text: TRewrite;
+  text.Into := @aInto;
+  text.Size := 0;
+  text.Dry := aDry;
+  text.Number := IntToStr(aEntry.Number);
+  var finish: PChar := aText + aLength;
+  var walk: TMovedPeek;
+  var map: TColumnMap := aMap;
+  if not aEntry.Moved then
+    map.Clear;
+  if not walk.Start(aText, aLength, map) then
+    Exit;
+  var cursor: PChar := aText;
+  while not NameEnds(cursor, finish) do
+    Inc(cursor);
+  if not TagRewritten(aText, cursor, finish, aEntry, aFit, text) then
+    Exit;
+  if cursor^ = '/' then
+  begin
+    text.Put(cursor, finish - cursor);
+    aSize := text.Size;
+    Exit(True);
+  end;
+  var copied: PChar := cursor + 1;
+  text.Put(cursor, 1);
+  var cell: TPeekCell;
+  var added: boolean;
+  var state: TPeeked := walk.Next(cell, added);
+  while state = pkCell do
+  begin
+    if added then
+    begin
+      text.PutText('<c r="');
+      text.PutName(cell.Column);
+      text.PutText('" s="' + IntToStr(cell.Style) + '"/>');
+    end
+    else
+    begin
+      var start: PChar := walk.fWalk.fCell;
+      // the space before it stays, not what stood before deleted cells
+      while (start > copied) and (start[-1] <= ' ') do
+        Dec(start);
+      text.Put(start, walk.fWalk.fName - start);
+      text.PutName(cell.Column);
+      copied := walk.fWalk.fName + walk.fWalk.fNameSize;
+      text.Put(copied, walk.fWalk.fCursor - copied);
+      copied := walk.fWalk.fCursor;
+    end;
+    state := walk.Next(cell, added);
+  end;
+  if state <> pkEnd then
+    Exit;
+  var tail: PChar := walk.fWalk.fCell;
+  while (tail > copied) and (tail[-1] <= ' ') do
+    Dec(tail);
+  text.Put(tail, finish - tail);
+  aSize := text.Size;
+  Result := True;
 end;
 
 { TPeekPlace }
