@@ -46,8 +46,9 @@ type
     fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TCellCT>;
-    // the table parts in Excel's order as KnowTables found them, valid as fObjects is; found anew at each call once handed out
+    // the table parts in Excel's order as KnowTables found them, valid as fObjects is (handed out: TablesStillListed)
     fTables: TArray<TXlsxTable>;
+    fTablesListed: integer;
     fTablesKnown: boolean;
     fTablesEdited: boolean;
     fTablesPackage: TPackageOoxml;
@@ -61,7 +62,9 @@ type
     procedure FindFormulas;
     procedure FindFixedAreas;
     procedure FindMerges;
-    function FoundTables(aEdit: boolean): TArray<TXlsxTable>;
+    function FoundTables(aEdit: boolean; out aListed: integer): TArray<TXlsxTable>;
+    function TablesStillListed: boolean;
+    function TablesFault: string;
     procedure KnowTables(aEdit: boolean);
     function IsSpilled(aCell: TCellCT): boolean;
     procedure ForgetFormula(aCell: TCellCT);
@@ -942,7 +945,8 @@ end;
 procedure TXlsxSheet.KnowTables(aEdit: boolean);
 begin
   var package: TPackageOoxml := fBook.Package;
-  if fTablesKnown and (fTablesPackage = package) and (fTablesVersion = package.Version) and not fRows.HandedOut then
+  if fTablesKnown and (fTablesPackage = package) and (fTablesVersion = package.Version) and
+    (not fRows.HandedOut or TablesStillListed) then
   begin
     if aEdit and not fTablesEdited then
       for var table: TXlsxTable in fTables do
@@ -951,7 +955,7 @@ begin
     Exit;
   end;
   fTablesKnown := False;
-  fTables := FoundTables(aEdit); // may tell an issue: the user's OnIssue may raise
+  fTables := FoundTables(aEdit, fTablesListed); // may tell an issue: the user's OnIssue may raise
   fTablesPackage := package;
   fTablesVersion := package.Version;
   fTablesEdited := aEdit;
@@ -989,7 +993,26 @@ begin
   Result := False;
 end;
 
-function TXlsxSheet.FoundTables(aEdit: boolean): TArray<TXlsxTable>;
+// the objects handed out may have tableParts edited: the first fTablesListed in order; an id again or without a part skipped
+function TXlsxSheet.TablesStillListed: boolean;
+begin
+  var next: integer := 0;
+  var sheet: TWorksheetE := Objects(False);
+  if sheet.IsPresent('TableParts') then
+    for var listed: TTablePartCT in sheet.TableParts.TablePart do
+    begin
+      var id: string := string(listed.Id);
+      if (next < fTablesListed) and (fTables[next].RelationshipId = id) then
+        Inc(next)
+      else
+        for var index: integer := next to High(fTables) do
+          if fTables[index].RelationshipId = id then
+            Exit(False);
+    end;
+  Result := next = fTablesListed;
+end;
+
+function TXlsxSheet.FoundTables(aEdit: boolean; out aListed: integer): TArray<TXlsxTable>;
 begin
   Result := nil;
   var found: TArray<TXlsxTable> := nil;
@@ -1014,6 +1037,7 @@ begin
           Result := Result + [found[i]];
           found[i].RelationshipId := '';
         end;
+  aListed := Length(Result);
   for var table: TXlsxTable in found do
     if table.RelationshipId <> '' then
       Result := Result + [table];
@@ -1096,8 +1120,8 @@ var
   found: set of TAreaKind;
   kept: array[TAreaKind] of TArray<TArea>;
 begin
-  Result := '';
-  if fRows.HandedOut then
+  Result := TablesFault;
+  if (Result <> '') or fRows.HandedOut then
     Exit;
   found := fFound;
   for var kind: TAreaKind in found do
@@ -1113,16 +1137,24 @@ begin
       Exit(Format('%s: %d areas known, %d there, or not the same', [GetEnumName(TypeInfo(TAreaKind), Ord(kind)),
         Length(kept[kind]), Length(there)]));
   end;
-  if fTablesKnown and (fTablesPackage = fBook.Package) and (fTablesVersion = fBook.Package.Version) then
+end;
+
+// the kept list as KnowTables would keep it, against the tables found anew
+function TXlsxSheet.TablesFault: string;
+begin
+  Result := '';
+  if fTablesKnown and (fTablesPackage = fBook.Package) and (fTablesVersion = fBook.Package.Version) and
+    (not fRows.HandedOut or TablesStillListed) then
   begin
     var known: TArray<TXlsxTable> := fTables;
-    var there: TArray<TXlsxTable> := FoundTables(False);
-    var same: boolean := Length(there) = Length(known);
+    var listed: integer;
+    var there: TArray<TXlsxTable> := FoundTables(False, listed);
+    var same: boolean := (Length(there) = Length(known)) and (listed = fTablesListed);
     for var index: integer := 0 to High(there) do
       same := same and (there[index].Part = known[index].Part) and (there[index].Table = known[index].Table) and
         (there[index].RelationshipId = known[index].RelationshipId);
     if not same then
-      Exit(Format('tables: %d known, %d there, or not the same', [Length(known), Length(there)]));
+      Result := Format('tables: %d known, %d there, or not the same', [Length(known), Length(there)]);
   end;
 end;
 
