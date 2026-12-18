@@ -656,7 +656,7 @@ end;
 
 // the sheet's tables as Excel moves them: grown by rows or columns inserted inside (new columns named Column1...; new rows
 // take the calculated columns' formulas), shrunk, gone with all their rows or columns; the totals row deleted, the table
-// keeps none; the autofilter, its columns and sort follow
+// keeps none (the map's Totals: shown or hidden); the autofilter, its columns and sort follow
 procedure TTablesHandler.ShiftTables;
 begin
   fStore.Objects(True);
@@ -675,7 +675,20 @@ begin
     var added: TArray<integer> := MoveColumns(table, old);
     if not fMap.ByRows and (table.TableType = stttQueryTable) then
       ShiftQueryFields(table, item.Part);
-    DropTotals(table, old);
+    if SameText(item.Part, fMap.Totals) then
+    begin
+      if fMap.Delta > 0 then
+      begin
+        Inc(area.Bottom);
+        table.TotalsRowCount := 1;
+        table.SetPresent(@table.TotalsRowCount);
+      end
+      else
+        table.Clear(@table.TotalsRowCount);
+      table.Clear(@table.TotalsRowShown);
+    end
+    else
+      DropTotals(table, old);
     for var column: TTableColumnCT in table.TableColumns.TableColumn do
     begin
       if column.IsPresent('CalculatedColumnFormula') then

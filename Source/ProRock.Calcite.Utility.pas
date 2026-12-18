@@ -169,6 +169,8 @@ type
     // a table resized, nothing moved: its place before, its last data row and its totals row after (ResizedRows)
     Resized: TTableBody;
     ResizedTo, TotalsTo: integer;
+    // a table's part: the row inserted under it shows its totals row, the row deleted hides it (labels and functions kept)
+    Totals: string;
     class function Fill(aRows, aColumns: integer): TReferenceMap; static;
     class function Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
     class function Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;

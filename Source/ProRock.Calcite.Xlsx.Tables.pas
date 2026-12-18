@@ -25,8 +25,10 @@ type
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string; static;
     // Excel's ListObject.Resize: aArea the header and data rows, the totals row where it is now not counted. Why when refused
     class function Resize(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aArea: TArea): string; static;
-    // Excel's totals row shown or taken away, the columns' totals kept. Why when refused (something under the table)
-    class function ShowTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; aShow: boolean): string; static;
+    // Excel's totals row shown (the columns' totals, none: empty) or hidden (kept); what is under moves by whole sheet rows,
+    // aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
+    class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
+      out aBeside: string): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -463,39 +465,65 @@ begin
   store.Forget;
 end;
 
-// the first thing in aStrip a totals row would move, told by aNotYet (what, where), or ''; aOwn: the table's own rows
-function StripBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; const aNotYet: string; aOwn: boolean): string;
+// the first thing in aStrip a moved row would carry: what and where; aOwn: the table's own area not counted
+function ThingIn(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; aOwn: boolean; out aWhat, aWhere: string): boolean;
 const
   cKinds: array[TAreaKind] of string = ('an array formula', 'an array formula', 'a data table', 'a table', '', 'a pivot table',
     'a merged area');
 begin
+  Result := True;
   var row, column: integer;
   if aStore.FirstValue(aStrip, row, column) <> nil then
-    Exit(Format(aNotYet, ['a cell', TUtility.CellName(row, column)]));
+  begin
+    aWhat := 'a cell';
+    aWhere := TUtility.CellName(row, column);
+    Exit;
+  end;
   for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
     if (cKinds[kind] <> '') and not (aOwn and (kind = akTable)) then
       for var area: TArea in aStore.AreasOver(kind, aStrip) do
-        Exit(Format(aNotYet, [cKinds[kind], area.CellsAddress]));
-  var what, where: string;
-  if Attached(aBook, aStore, aStrip, True, what, where) then
-    Exit(Format(aNotYet, [what, where]));
+      begin
+        aWhat := cKinds[kind];
+        aWhere := area.CellsAddress;
+        Exit;
+      end;
+  if Attached(aBook, aStore, aStrip, True, aWhat, aWhere) then
+    Exit;
   var sheet: TWorksheetE := aStore.Objects(False);
   var valid: TArea;
   if sheet.IsPresent('DataValidations') then
     for var validation: TDataValidationCT in sheet.DataValidations.DataValidation do
       for var address: string in string(validation.Sqref).Split([' ']) do
         if TArea.TryParse(address, valid) and valid.Overlaps(aStrip) then
-          Exit(Format(aNotYet, ['a validation', address]));
-  Result := '';
+        begin
+          aWhat := 'a validation';
+          aWhere := address;
+          Exit;
+        end;
+  Result := False;
 end;
 
-// what is under the table in its columns, to the sheet's end: Excel moves it down or up with the totals row. '' when nothing
-function UnderBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable): string;
+// the first thing in aStrip a totals row would move, told by aNotYet (what, where), or ''; aOwn: the table's own rows
+function StripBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; const aNotYet: string; aOwn: boolean): string;
 begin
-  if aTable.Area.Bottom >= TUtility.cMaxRow then
-    Exit('');
-  Result := StripBlocker(aBook, aStore, TArea.Make(aTable.Area.Bottom + 1, aTable.Area.Left, TUtility.cMaxRow, aTable.Area.Right),
-    'under the table is %s (%s): Excel moves what is under a table with its totals row, Calcite does not yet', False);
+  var what, where: string;
+  if ThingIn(aBook, aStore, aStrip, aOwn, what, where) then
+    Result := Format(aNotYet, [what, where])
+  else
+    Result := '';
+end;
+
+// the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
+function Beside(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aRow: integer;
+  aBottom: integer = TUtility.cMaxRow): string;
+begin
+  var what, where: string;
+  if (aTable.Area.Left > 1) and ThingIn(aBook, aStore, TArea.Make(aRow, 1, aBottom, aTable.Area.Left - 1), False, what, where) or
+    (aTable.Area.Right < TUtility.cMaxColumn) and ThingIn(aBook, aStore, TArea.Make(aRow, aTable.Area.Right + 1, aBottom,
+    TUtility.cMaxColumn), False, what, where) then
+    Result := Format('%s (%s)', [what, where])
+  else
+    Result := '';
 end;
 
 // a column's name inside a structured reference's brackets, as the file holds it
@@ -507,44 +535,6 @@ begin
       Result := Result + '''' + c
     else
       Result := Result + c;
-end;
-
-// Excel's pick for the last column: a sum of numbers (a formula with no result in the file is taken for one), else a count
-function SumsUp(aStore: TXlsxSheet; const aTable: TXlsxTable): boolean;
-begin
-  Result := False;
-  for var row := aTable.DataTop to aTable.DataBottom do
-  begin
-    var value: Variant;
-    var formula: string;
-    case aStore.ValueAt(row, aTable.Area.Right, value) of
-      cvNumber:
-        Result := True;
-      cvEmpty:
-        Result := Result or aStore.FormulaText(row, aTable.Area.Right, formula);
-    else
-      Exit(False);
-    end;
-  end;
-end;
-
-// the totals a table gets when its row is shown the first time; a column given one before keeps the table as it is
-procedure FirstTotals(aStore: TXlsxSheet; const aTable: TXlsxTable);
-begin
-  var columns: TTableColumnCTList := aTable.Table.TableColumns.TableColumn;
-  for var column: TTableColumnCT in columns do
-    if (column.TotalsRowFunction <> sttrfNone) or (column.TotalsRowLabel <> '') then
-      Exit;
-  if columns.Count = 0 then
-    Exit;
-  if columns.Count > 1 then
-    columns[0].TotalsRowLabel := 'Total';
-  var last: TTableColumnCT := columns[columns.Count - 1];
-  if SumsUp(aStore, aTable) then
-    last.TotalsRowFunction := sttrfSum
-  else
-    last.TotalsRowFunction := sttrfCount;
-  last.SetPresent(@last.TotalsRowFunction);
 end;
 
 // column aIndex's total cell: its label, or its function's formula in the body's number format (a count: General)
@@ -589,43 +579,82 @@ begin
     end, False);
 end;
 
-class function TXlsxTables.ShowTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; aShow: boolean): string;
+class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
+  out aBeside: string): string;
 begin
+  aBeside := '';
+  var book: TXlsxBook := aRun.Book;
+  var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
-  if not aStore.FindTable(aId, False, found) then
+  if not store.FindTable(aId, False, found) then
     Exit(cGone);
   if (found.DataBottom < found.Area.Bottom) = aShow then
     Exit('');
   if aShow and (found.Area.Bottom >= TUtility.cMaxRow) then
     Exit('the table reaches the sheet''s last row');
-  Result := UnderBlocker(aBook, aStore, found);
-  if (Result = '') and not aShow then
-    Result := ClearBlocker(aBook, aStore, TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right));
-  if Result <> '' then
-    Exit;
-  aStore.FindTable(aId, True, found);
-  var table: TTableE := found.Table;
-  if aShow then
-  begin
-    if not table.TotalsRowShown then
-      FirstTotals(aStore, found);
-    Inc(found.Area.Bottom);
-    table.TotalsRowCount := 1;
-    table.SetPresent(@table.TotalsRowCount);
-    for var index := 0 to found.ColumnCount - 1 do
-      WriteTotal(aBook, aStore, found, index);
+  var totals: TArea := TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right);
+  var what, where: string;
+  var moves: boolean := (found.Area.Bottom < TUtility.cMaxRow) and ThingIn(book, store, TArea.Make(found.Area.Bottom + 1,
+    found.Area.Left, TUtility.cMaxRow, found.Area.Right), False, what, where);
+  if moves then
+  begin // Excel moves what is under the table in its columns; Calcite the whole sheet rows
+    if not aShow then
+    begin
+      Result := Beside(book, store, found, totals.Top, totals.Top);
+      if Result <> '' then
+        Exit(Format('beside its totals row is %s: what is under the table moves up with the whole sheet row, Calcite does ' +
+          'not move the table''s columns alone yet', [Result]));
+    end;
+    aBeside := Beside(book, store, found, found.Area.Bottom + 1);
+    var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, True, found.Area.Bottom + 1, 1);
+    if not aShow then
+      map := TReferenceMap.Deleted(aSheet.Name, True, found.Area.Bottom, 1);
+    map.Totals := found.Part;
+    Result := aRun.Run(aSheet, map);
+    if Result <> '' then
+    begin
+      aBeside := '';
+      Exit;
+    end;
+    if not aShow then
+      Exit;
+    store.FindTable(aId, True, found);
   end
   else
   begin
-    ClearCells(aStore, TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right));
-    Dec(found.Area.Bottom);
-    table.Clear(@table.TotalsRowCount);
+    if not aShow then
+    begin
+      Result := ClearBlocker(book, store, totals);
+      if Result <> '' then
+        Exit;
+    end;
+    store.FindTable(aId, True, found);
+    var table: TTableE := found.Table;
+    if aShow then
+    begin
+      Inc(found.Area.Bottom);
+      table.TotalsRowCount := 1;
+      table.SetPresent(@table.TotalsRowCount);
+    end
+    else
+    begin
+      ClearCells(store, totals);
+      Dec(found.Area.Bottom);
+      table.Clear(@table.TotalsRowCount);
+    end;
+    table.Clear(@table.TotalsRowShown);
+    table.Ref := found.Area.CellsAddress;
+    store.Forget;
   end;
-  table.Clear(@table.TotalsRowShown);
-  table.Ref := found.Area.CellsAddress;
-  aStore.Forget;
-  aBook.ValueChanged;
-  aBook.FormulaChanged;
+  if aShow then
+  begin
+    store.FindTable(aId, True, found);
+    for var index := 0 to found.ColumnCount - 1 do
+      WriteTotal(book, store, found, index);
+    store.Forget;
+  end;
+  book.ValueChanged;
+  book.FormulaChanged;
 end;
 
 class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;

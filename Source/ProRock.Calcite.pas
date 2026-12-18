@@ -439,7 +439,7 @@ type
       // the column's cells in the table, its header and total with them; Body: the rows between
       property Range: TRange read GetRange;
       property Body: TRange read GetBody;
-      // the totals row's cell: Total := ttSum or a label, TotalText := 'Total' (one replaces the other); ttCustom is only read
+      // the totals row's cell: Total := ttSum or TotalText := 'Total' (one replaces the other, either shows the row); ttCustom only read
       property Total: TTableTotal read GetTotal write SetTotal;
       property TotalText: string read GetTotalText write SetTotalText;
       // Excel's calculated column: Formula := '=[@Qty]*[@Price]' fills the body, rows inserted later take it; '' empties it
@@ -493,7 +493,7 @@ type
     // the whole table: the header row, the rows and the totals row
     property Range: TRange read GetRange;
     property ShowHeaders: boolean read GetShowHeaders;
-    // Excel's Total Row, at first Total and the last column's sum or count. EInvalidOpException when cells are under the table
+    // Excel's Total Row: the columns' totals, empty when none is set; what is under it moves by whole sheet rows (a warning)
     property ShowTotals: boolean read GetShowTotals write SetShowTotals;
     // the header row and the totals row; EInvalidOpException when the table shows none
     property Header: TRange read GetHeader;
@@ -2655,6 +2655,13 @@ procedure TTable.TColumn.WriteTotal(aValue: TTableTotal; const aText: string);
 begin
   if aValue = ttCustom then
     raise EArgumentException.Create('ttCustom is only read: a total''s own formula is not written yet');
+  if (aValue <> ttNone) or (aText <> '') then
+  begin
+    var table: TTable;
+    table.fSheet := fSheet;
+    table.fId := fTable;
+    table.SetShowTotals(True);
+  end;
   var why: string := TXlsxTables.SetTotal(fSheet.fWorkbook.fBook, fSheet.fStore, fTable, fId, aValue, aText);
   if why <> '' then
     fSheet.RefuseChange('TableTotal', Format('Total not set on %s: %s', [fSheet.fName, why]));
@@ -2771,12 +2778,28 @@ begin
   Result := table.DataBottom < table.Area.Bottom;
 end;
 
+// Excel moves what is under the table in its columns; Calcite moves whole sheet rows and warns when that moved more
 procedure TTable.SetShowTotals(aValue: boolean);
 begin
-  var shown: string := fSheet.TableOf(fId).Name;
-  var why: string := TXlsxTables.ShowTotals(fSheet.fWorkbook.fBook, fSheet.fStore, fId, aValue);
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  var shown: string := table.Name;
+  var row: integer := table.Area.Bottom + 1;
+  var why, beside: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.ShowTotals(walk, mine, fId, aValue, beside);
+    for var note: string in walk.Notes do
+      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+  finally
+    walk.Free;
+  end;
   if why <> '' then
     fSheet.RefuseChange('TableTotals', Format('Totals row of table %s of %s not changed: %s', [shown, fSheet.fName, why]));
+  if beside <> '' then
+    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableTotals', Format('%s!%d:%d', [fSheet.fName, row, row]),
+      Format('the totals row of table %s moved whole sheet rows: %s beside the table moved too (Excel moves only the ' +
+      'table''s columns)', [shown, beside]));
 end;
 
 function TTable.GetHeader: TRange;
