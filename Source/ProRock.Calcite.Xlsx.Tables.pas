@@ -195,18 +195,6 @@ begin
   UniqueNames(aNames, nil);
 end;
 
-function FindTable(aStore: TXlsxSheet; aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
-begin
-  for var table: TXlsxTable in aStore.Tables(aEdit) do
-    if table.Reads and (table.Id = aId) then
-    begin
-      aTable := table;
-      Exit(True);
-    end;
-  aTable := Default(TXlsxTable);
-  Result := False;
-end;
-
 // what stands in the way of a table over aArea, or ''; aOwn: its id, 0 - a new one, which takes merged areas inside apart
 function AreaBlocker(aStore: TXlsxSheet; const aArea: TArea; aOwn: integer; aMerged: boolean): string;
 begin
@@ -380,6 +368,7 @@ begin
   sheet.TableParts.TablePart.Add(listed);
   sheet.TableParts.Count := sheet.TableParts.TablePart.Count;
   sheet.TableParts.SetPresent(@sheet.TableParts.Count);
+  store.ForgetTables;
   store.Forget;
   Result := integer(id);
 end;
@@ -457,7 +446,7 @@ class function TXlsxTables.Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: i
 begin
   var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
-  if not FindTable(store, aId, False, found) then
+  if not store.FindTable(aId, False, found) then
     Exit(cGone);
   Result := ClearBlocker(aRun.Book, store, found.Area);
   if Result <> '' then
@@ -603,7 +592,7 @@ end;
 class function TXlsxTables.ShowTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; aShow: boolean): string;
 begin
   var found: TXlsxTable;
-  if not FindTable(aStore, aId, False, found) then
+  if not aStore.FindTable(aId, False, found) then
     Exit(cGone);
   if (found.DataBottom < found.Area.Bottom) = aShow then
     Exit('');
@@ -614,7 +603,7 @@ begin
     Result := ClearBlocker(aBook, aStore, TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right));
   if Result <> '' then
     Exit;
-  FindTable(aStore, aId, True, found);
+  aStore.FindTable(aId, True, found);
   var table: TTableE := found.Table;
   if aShow then
   begin
@@ -643,7 +632,7 @@ class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, a
   const aText: string): string;
 begin
   var found: TXlsxTable;
-  if not FindTable(aStore, aId, True, found) then
+  if not aStore.FindTable(aId, True, found) then
     Exit(cGone);
   Result := 'the column is no longer in the table';
   for var index := 0 to found.ColumnCount - 1 do
@@ -694,7 +683,7 @@ end;
 class function TXlsxTables.SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string;
 begin
   var found: TXlsxTable;
-  if not FindTable(aStore, aId, True, found) then
+  if not aStore.FindTable(aId, True, found) then
     Exit(cGone);
   for var index := 0 to found.ColumnCount - 1 do
     if found.ColumnId(index) = aColumn then
@@ -976,7 +965,7 @@ class function TXlsxTables.Resize(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: i
 begin
   var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
-  if not FindTable(store, aId, False, found) then
+  if not store.FindTable(aId, False, found) then
     Exit(cGone);
   var plan: TResizePlan;
   var names: TArray<string>;
@@ -994,7 +983,7 @@ begin
   Result := aRun.DropTables(aSheet, map);
   if Result <> '' then
     Exit;
-  FindTable(store, aId, True, found);
+  store.FindTable(aId, True, found);
   var totals: TArray<cardinal> := nil;
   if moved then
   begin
@@ -1268,7 +1257,7 @@ class function TXlsxTables.Sort(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integ
 begin
   aStale := False;
   var found: TXlsxTable;
-  if not FindTable(aStore, aId, True, found) then
+  if not aStore.FindTable(aId, True, found) then
     Exit(cGone);
   var body: TArea := TArea.Make(found.DataTop, found.Area.Left, found.DataBottom, found.Area.Right);
   Result := SortBlocker(aBook, aStore, body);

@@ -2043,18 +2043,22 @@ end;
 // the tables that read
 function TWorksheet.ReadTables: TArray<TXlsxTable>;
 begin
-  Result := nil;
-  for var table: TXlsxTable in fStore.Tables do
-    if table.Reads then
-      Result := Result + [table];
+  Result := fStore.Tables;
+  var count: integer := 0;
+  for var index: integer := 0 to High(Result) do
+    if Result[index].Reads then
+    begin
+      if count < index then
+        Result[count] := Result[index];
+      Inc(count);
+    end;
+  SetLength(Result, count);
 end;
 
 function TWorksheet.TableOf(aId: integer): TXlsxTable;
 begin
-  for var table: TXlsxTable in ReadTables do
-    if table.Id = aId then
-      Exit(table);
-  raise EInvalidOpException.CreateFmt('The table is no longer on the sheet "%s"', [Name]);
+  if not fStore.FindTable(aId, False, Result) then
+    raise EInvalidOpException.CreateFmt('The table is no longer on the sheet "%s"', [Name]);
 end;
 
 function TWorksheet.GetRows: TRangeRows;

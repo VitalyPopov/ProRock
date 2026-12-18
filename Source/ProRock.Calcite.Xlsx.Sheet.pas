@@ -46,6 +46,12 @@ type
     fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TCellCT>;
+    // the table parts in Excel's order as KnowTables found them, valid as fObjects is; found anew at each call once handed out
+    fTables: TArray<TXlsxTable>;
+    fTablesKnown: boolean;
+    fTablesEdited: boolean;
+    fTablesPackage: TPackageOoxml;
+    fTablesVersion: cardinal;
     // dropped with fObjects: another text may stand at the same address
     fPlace: TPeekPlace;
     // where ColumnEntry found the last one
@@ -55,6 +61,8 @@ type
     procedure FindFormulas;
     procedure FindFixedAreas;
     procedure FindMerges;
+    function FoundTables(aEdit: boolean): TArray<TXlsxTable>;
+    procedure KnowTables(aEdit: boolean);
     function IsSpilled(aCell: TCellCT): boolean;
     procedure ForgetFormula(aCell: TCellCT);
     procedure ForgetFormulas;
@@ -101,8 +109,12 @@ type
     // from the first cell to the last one; A1 when there are none
     function UsedRange: TArea;
 
-    // in Excel's order (the sheet's tableParts), read anew at each call; aEdit: every table's part will be saved from its objects
+    // in Excel's order (the sheet's tableParts), each place read from its part at the call; aEdit: the parts saved from their objects
     function Tables(aEdit: boolean = False): TArray<TXlsxTable>;
+    // the one with the id, if it reads; aEdit: its part will be saved from its objects
+    function FindTable(aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
+    // after a table part added to the sheet
+    procedure ForgetTables;
     // the table's part, its query's and its entry on the sheet gone; the cells stay
     procedure RemoveTable(const aTable: TXlsxTable);
     function Areas(aKind: TAreaKind): TArray<TArea>;
@@ -917,7 +929,67 @@ begin
   Result := DecodeText(string(Table.TableColumns.TableColumn[aIndex].Name));
 end;
 
+procedure ReadPlace(var aTable: TXlsxTable);
+begin
+  aTable.Reads := (aTable.Table <> nil) and TArea.TryParse(aTable.Table.Ref, aTable.Area);
+  if aTable.Reads then
+  begin
+    aTable.DataTop := aTable.Area.Top + integer(aTable.Table.HeaderRowCount);
+    aTable.DataBottom := aTable.Area.Bottom - integer(aTable.Table.TotalsRowCount);
+  end;
+end;
+
+procedure TXlsxSheet.KnowTables(aEdit: boolean);
+begin
+  var package: TPackageOoxml := fBook.Package;
+  if fTablesKnown and (fTablesPackage = package) and (fTablesVersion = package.Version) and not fRows.HandedOut then
+  begin
+    if aEdit and not fTablesEdited then
+      for var table: TXlsxTable in fTables do
+        package.EditPart<TTableE>(table.Part);
+    fTablesEdited := fTablesEdited or aEdit;
+    Exit;
+  end;
+  fTablesKnown := False;
+  fTables := FoundTables(aEdit); // may tell an issue: the user's OnIssue may raise
+  fTablesPackage := package;
+  fTablesVersion := package.Version;
+  fTablesEdited := aEdit;
+  fTablesKnown := True;
+end;
+
+procedure TXlsxSheet.ForgetTables;
+begin
+  fTablesKnown := False;
+end;
+
 function TXlsxSheet.Tables(aEdit: boolean): TArray<TXlsxTable>;
+begin
+  KnowTables(aEdit);
+  Result := Copy(fTables);
+  for var index: integer := 0 to High(Result) do
+    ReadPlace(Result[index]);
+end;
+
+function TXlsxSheet.FindTable(aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
+begin
+  KnowTables(False);
+  for var index: integer := 0 to High(fTables) do
+    if (fTables[index].Table <> nil) and (integer(fTables[index].Table.Id) = aId) then
+    begin
+      aTable := fTables[index];
+      ReadPlace(aTable);
+      if not aTable.Reads then
+        Continue;
+      if aEdit and not fTablesEdited then
+        fBook.Package.EditPart<TTableE>(aTable.Part);
+      Exit(True);
+    end;
+  aTable := Default(TXlsxTable);
+  Result := False;
+end;
+
+function TXlsxSheet.FoundTables(aEdit: boolean): TArray<TXlsxTable>;
 begin
   Result := nil;
   var found: TArray<TXlsxTable> := nil;
@@ -931,12 +1003,6 @@ begin
       table.Table := package.EditPart<TTableE>(relationship.Part)
     else
       table.Table := package.Part<TTableE>(relationship.Part);
-    table.Reads := (table.Table <> nil) and TArea.TryParse(table.Table.Ref, table.Area);
-    if table.Reads then
-    begin
-      table.DataTop := table.Area.Top + integer(table.Table.HeaderRowCount);
-      table.DataBottom := table.Area.Bottom - integer(table.Table.TotalsRowCount);
-    end;
     found := found + [table];
   end;
   var sheet: TWorksheetE := Objects(False);
@@ -1046,6 +1112,17 @@ begin
     if not same then
       Exit(Format('%s: %d areas known, %d there, or not the same', [GetEnumName(TypeInfo(TAreaKind), Ord(kind)),
         Length(kept[kind]), Length(there)]));
+  end;
+  if fTablesKnown and (fTablesPackage = fBook.Package) and (fTablesVersion = fBook.Package.Version) then
+  begin
+    var known: TArray<TXlsxTable> := fTables;
+    var there: TArray<TXlsxTable> := FoundTables(False);
+    var same: boolean := Length(there) = Length(known);
+    for var index: integer := 0 to High(there) do
+      same := same and (there[index].Part = known[index].Part) and (there[index].Table = known[index].Table) and
+        (there[index].RelationshipId = known[index].RelationshipId);
+    if not same then
+      Exit(Format('tables: %d known, %d there, or not the same', [Length(known), Length(there)]));
   end;
 end;
 
