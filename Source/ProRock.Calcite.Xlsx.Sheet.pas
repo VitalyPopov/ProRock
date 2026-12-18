@@ -72,7 +72,7 @@ type
     // a change made here may go into the known areas; False: found again on the next need (the user may hold the objects)
     function StillFound(aKind: TAreaKind): boolean;
     function CellForValue(aRow, aColumn: integer): TCellCT;
-    function CellForFormula(aRow, aColumn: integer): TCellCT;
+    function CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
     // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
     function Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
     // the cell's own formula, Text as FormulaText gives it
@@ -1552,13 +1552,13 @@ begin
   fBook.ValueChanged;
 end;
 
-function TXlsxSheet.CellForFormula(aRow, aColumn: integer): TCellCT;
+function TXlsxSheet.CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
 begin
   Result := CellForValue(aRow, aColumn);
   var rows: TXlsxRows := RowList(True);
   var rowIndex: integer;
   if rows.Find(aRow, rowIndex) then
-    rows.FormulaAdded(rowIndex);
+    rows.FormulaAdded(rowIndex, aArea);
   fBook.FormulaChanged;
 end;
 
@@ -1607,7 +1607,7 @@ end;
 
 procedure TXlsxSheet.PutArray(const aArea: TArea; const aText: string);
 begin
-  var formula: TCellFormulaCT := CellForFormula(aArea.Top, aArea.Left).F;
+  var formula: TCellFormulaCT := CellForFormula(aArea.Top, aArea.Left, True).F;
   formula.T := stcftArray;
   formula.Ref := aArea.CellsAddress;
   formula.XmlValue := EncodeText(aText);

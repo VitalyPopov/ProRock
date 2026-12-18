@@ -37,6 +37,8 @@ type
     MayHoldFormula: boolean;
     // False: no array formula, no data table, no shared formula's first cell
     MayHoldArea: boolean;
+    // True: the row is read and its formulas are plain ones that name no cell
+    NoCell: boolean;
     // an ht or a customHeight
     Height: boolean;
     // not from the text: column moves changed the row since, its cells are the text's as the moves put them

@@ -12,7 +12,7 @@ type
   private
     fSheet: TWorksheetE;
     fList: TRowCTList;
-    // an entry a row; First, Last, MayHoldArea and Height hold for an unread row only
+    // an entry a row; First, Last and Height hold for an unread row only
     fEntries: TArray<TRowShape>;
     fCount: integer;
     // False: the rows themselves answer - the objects are handed out, or Fill did not end (the user's OnIssue may raise)
@@ -62,6 +62,10 @@ type
     function MayHoldFormula(aIndex: integer): boolean;
     // an array formula, a data table, a shared formula's first cell
     function MayHoldArea(aIndex: integer): boolean;
+    // True: no insert or delete of rows or columns changes its formulas, unless a table goes with them
+    function NoCell(aIndex: integer): boolean;
+    // every formula of the row was looked at: plain ones, none names a cell
+    procedure FoundNoCell(aIndex: integer);
     function MayHoldHeight(aIndex: integer): boolean;
     // an unread row's text; False: the row is read already
     function Text(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
@@ -80,8 +84,8 @@ type
     // every cell's address right again, an unread row's text put right as it is written: before a save, Saved after it
     procedure Settle;
     procedure Saved;
-    // a formula was put into a cell of the row
-    procedure FormulaAdded(aIndex: integer);
+    // a formula was put into a cell of the row; aArea: an array formula, a data table, a shared formula's first cell
+    procedure FormulaAdded(aIndex: integer; aArea: boolean = False);
 
     // an unread row its entry answers for: ColumnsMoved and FitLater reach it as it is read
     function Waits(aIndex: integer): boolean;
@@ -107,7 +111,7 @@ function MoveCells(aRow: TRowCT; const aMap: TColumnMap; aTouched: boolean = Fal
 
 implementation
 
-uses System.SysUtils, System.Math;
+uses System.SysUtils, System.Math, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx;
 
 const
   cNone = MaxInt;
@@ -124,6 +128,30 @@ begin
   for var cell: TCellCT in aRow.C do
     if cell.IsPresent('F') then
       Exit(True);
+  Result := False;
+end;
+
+function HasArea(aRow: TRowCT): boolean;
+begin
+  for var cell: TCellCT in aRow.C do
+    if cell.IsPresent('F') and (cell.F.T <> stcftNormal) and ((cell.F.T <> stcftShared) or (cell.F.Ref <> '')) then
+      Exit(True);
+  Result := False;
+end;
+
+// for Fault: a formula that is no plain one, or names a cell
+function NamesCell(aRow: TRowCT): boolean;
+begin
+  Result := True;
+  for var cell: TCellCT in aRow.C do
+    if cell.IsPresent('F') then
+    begin
+      var same, why: string;
+      var cells: boolean;
+      ShiftFormula(DecodeText(cell.F.XmlValue), TReferenceMap.Fill(0, 0), same, why, cells);
+      if cells or (cell.F.T <> stcftNormal) then
+        Exit;
+    end;
   Result := False;
 end;
 
@@ -270,6 +298,7 @@ begin
     end;
     entries[index].Number := NumberOf(row);
     entries[index].MayHoldFormula := HasFormula(row);
+    entries[index].MayHoldArea := HasArea(row);
   end;
   if fHandedOut then
     Exit;
@@ -392,10 +421,21 @@ end;
 
 function TXlsxRows.MayHoldArea(aIndex: integer): boolean;
 begin
-  if fKept and not fEntries[aIndex].MayHoldFormula then
-    Exit(False);
+  if fKept then
+    Exit(fEntries[aIndex].MayHoldFormula and fEntries[aIndex].MayHoldArea);
   var shape: TRowShape;
   Result := not Unread(aIndex, shape) or shape.MayHoldArea;
+end;
+
+function TXlsxRows.NoCell(aIndex: integer): boolean;
+begin
+  Result := fKept and fEntries[aIndex].NoCell;
+end;
+
+procedure TXlsxRows.FoundNoCell(aIndex: integer);
+begin
+  if fKept then
+    fEntries[aIndex].NoCell := True;
 end;
 
 function TXlsxRows.MayHoldHeight(aIndex: integer): boolean;
@@ -612,6 +652,7 @@ begin
   begin
     fEntries[aIndex + index].Number := NumberOf(aRows[index]);
     fEntries[aIndex + index].MayHoldFormula := HasFormula(aRows[index]);
+    fEntries[aIndex + index].MayHoldArea := HasArea(aRows[index]);
   end;
 end;
 
@@ -714,10 +755,13 @@ begin
   aLength := size;
 end;
 
-procedure TXlsxRows.FormulaAdded(aIndex: integer);
+procedure TXlsxRows.FormulaAdded(aIndex: integer; aArea: boolean = False);
 begin
-  if fKept then
-    fEntries[aIndex].MayHoldFormula := True;
+  if not fKept then
+    Exit;
+  fEntries[aIndex].MayHoldFormula := True;
+  fEntries[aIndex].MayHoldArea := fEntries[aIndex].MayHoldArea or aArea;
+  fEntries[aIndex].NoCell := False;
 end;
 
 function TXlsxRows.Fault(aSettled: boolean): string;
@@ -747,7 +791,7 @@ begin
       end;
       if not RowNumbered(source, size, shape) or (shape.Number <> entry.Number) or (shape.Height <> entry.Height) or
         (shape.MayHoldArea <> entry.MayHoldArea) or
-        shape.MayHoldFormula and not entry.MayHoldFormula then
+        shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
       var walk: TMovedPeek;
       var cell: TPeekCell;
@@ -783,6 +827,10 @@ begin
       Exit(Format('the row at %d is %d, its entry''s number %d', [index, NumberOf(there), entry.Number]));
     if HasFormula(there) and not entry.MayHoldFormula then
       Exit(Format('row %d holds a formula, its entry none', [entry.Number]));
+    if HasArea(there) and not entry.MayHoldArea then
+      Exit(Format('row %d holds an array or shared formula, its entry none', [entry.Number]));
+    if entry.NoCell and NamesCell(there) then
+      Exit(Format('row %d holds a formula that names a cell, its entry none', [entry.Number]));
     for var cell: TCellCT in there.C do
       if (index < fStaleFrom) and not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
         Exit(Format('the cell %s is in row %d', [cell.R, entry.Number]));

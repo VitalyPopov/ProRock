@@ -17,7 +17,10 @@ function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: stri
 // a formula's references changed by aMap (moved as Excel fills, or for rows or columns inserted or deleted, or a sheet
 // deleted), one off the sheet or deleted becomes #REF!; the text between them as it was, aResult aFormula itself when nothing
 // changes. Not checked (StoredFormula): False with aWhy (aResult aFormula) only when it does not read as a formula's pieces
-function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
+function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean; overload;
+// aCells: it names a cell, or does not read; False - only an insert or delete with no table gone leaves it as it is for sure
+function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string;
+  out aCells: boolean): boolean; overload;
 
 // a stored formula as Excel's Formula shows it (prefixes dropped); as it is when it does not read
 function ShownFormula(const aStored: string): string;
@@ -1461,16 +1464,24 @@ begin
 end;
 
 function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
+begin
+  var cells: boolean;
+  Result := ShiftFormula(aFormula, aMap, aResult, aWhy, cells);
+end;
+
+function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string; out aCells: boolean): boolean;
 var
   scanner: TFormulaScanner;
   token: TFormulaToken;
   output: TTextCopy;
 begin
+  aCells := False;
   scanner := TFormulaScanner.Create(aFormula);
   output.Start(aFormula);
   try
     while scanner.Next(token) do
     begin
+      aCells := aCells or (token.Kind = fkReference);
       var change: TPrefixChange := TPrefixChange.pcSame;
       var prefix: string := '';
       var moved: string;
@@ -1506,6 +1517,7 @@ begin
     end;
     aWhy := scanner.Error;
     Result := aWhy = '';
+    aCells := aCells or not Result;
     if Result then
       aResult := output.Done
     else

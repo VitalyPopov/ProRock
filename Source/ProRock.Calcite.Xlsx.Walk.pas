@@ -124,7 +124,9 @@ type
     fRefs: TObjectList<TDictionary<cardinal, string>>;
     fRules: TList<TTextMove>;
     function Changed(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aText, aWhere: string;
-      out aResult, aWhy: string): boolean;
+      out aResult, aWhy: string; out aCells: boolean): boolean;
+    function PlanCell(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; aCell: TCellCT; aRow: integer; aMoves: TList<TFormulaMove>;
+      aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
     function PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
     function PlanRules(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
     procedure ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
@@ -1115,14 +1117,14 @@ begin
 end;
 
 // a formula of aSheet through aMap (the sheet's copy of the walk's), in aResult: False with aWhy when one that may name the
-// changed sheet does not read
+// changed sheet does not read; aCells as ShiftFormula tells
 function TFormulasHandler.Changed(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aText, aWhere: string;
-  out aResult, aWhy: string): boolean;
+  out aResult, aWhy: string; out aCells: boolean): boolean;
 begin
   Result := True;
   aWhy := '';
   var why: string;
-  if ShiftFormula(aText, aMap, aResult, why) then
+  if ShiftFormula(aText, aMap, aResult, why, aCells) then
     Exit;
   aResult := aText;
   if (aSheet = fSheet) or TUtility.MayNameSheet(aText, fMap.Sheet) then
@@ -1130,6 +1132,37 @@ begin
     aWhy := Format('the formula of %s!%s does not read: %s', [aSheet.fName, aWhere, why]);
     Result := False;
   end;
+end;
+
+// the formula of aCell in row aRow, as PlanSheet tells. aCells: it names a cell, or is no plain formula, or was not looked at
+function TFormulasHandler.PlanCell(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; aCell: TCellCT; aRow: integer;
+  aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
+begin
+  Result := '';
+  aCells := True;
+  if aCell.F.T = stcftDataTable then
+    Exit;
+  if (aCell.F.T = stcftShared) and (aCell.F.Ref <> '') then
+    aRefs.AddOrSetValue(aCell.F.Si, aCell.F.Ref);
+  var move: TFormulaMove;
+  move.Cell := aCell;
+  move.Row := aRow;
+  move.Column := TUtility.ColumnOf(aCell.R);
+  if not aSheet.fStore.FormulaText(move.Row, move.Column, move.Before) then
+    Exit;
+  var where: string := TUtility.CellName(move.Row, move.Column);
+  if aSheet = fSheet then
+    if fMap.ByRows then
+      move.Row := fMap.MovedIndex(move.Row)
+    else
+      move.Column := fMap.MovedIndex(move.Column);
+  if (move.Row = 0) or (move.Column = 0) then
+    Exit;
+  var cells: boolean;
+  if not Changed(aSheet, aMap, move.Before, where, move.After, Result, cells) then
+    Exit;
+  aMoves.Add(move);
+  aCells := cells or (aCell.F.T <> stcftNormal);
 end;
 
 // aSheet's formulas through the walk's map: each cell's that stays, its place and text then; shared formulas' areas by si;
@@ -1140,35 +1173,25 @@ begin
   var map: TReferenceMap := fMap;
   map.OnSheet := (map.Change <> TReferenceChange.rcSheetDelete) and AnsiSameText(aSheet.fName, map.Sheet);
   map.InName := False;
+  // a row found to name no cell is passed by from then on: nothing in it changes
+  var pass: boolean := (map.Change in [TReferenceChange.rcInsert, TReferenceChange.rcDelete]) and (map.GoneTables = nil);
   var rows: TXlsxRows := aSheet.fStore.RowList(False);
   for var index: integer := 0 to rows.Count - 1 do
   begin
-    if not rows.MayHoldFormula(index) then
+    if not rows.MayHoldFormula(index) or pass and rows.NoCell(index) then
       Continue;
+    var plain: boolean := True;
     for var cell: TCellCT in rows.Row(index).C do
-    begin
-      if not cell.IsPresent('F') or (cell.F.T = stcftDataTable) then
-        Continue;
-      if (cell.F.T = stcftShared) and (cell.F.Ref <> '') then
-        aRefs.AddOrSetValue(cell.F.Si, cell.F.Ref);
-      var move: TFormulaMove;
-      move.Cell := cell;
-      move.Row := rows.Number(index);
-      move.Column := TUtility.ColumnOf(cell.R);
-      if not aSheet.fStore.FormulaText(move.Row, move.Column, move.Before) then
-        Continue;
-      var where: string := TUtility.CellName(move.Row, move.Column);
-      if aSheet = fSheet then
-        if fMap.ByRows then
-          move.Row := fMap.MovedIndex(move.Row)
-        else
-          move.Column := fMap.MovedIndex(move.Column);
-      if (move.Row = 0) or (move.Column = 0) then
-        Continue;
-      if not Changed(aSheet, map, move.Before, where, move.After, Result) then
-        Exit;
-      aMoves.Add(move);
-    end;
+      if cell.IsPresent('F') then
+      begin
+        var cells: boolean;
+        Result := PlanCell(aSheet, map, cell, rows.Number(index), aMoves, aRefs, cells);
+        if Result <> '' then
+          Exit;
+        plain := plain and not cells;
+      end;
+    if plain then
+      rows.FoundNoCell(index);
   end;
   Result := PlanRules(aSheet, map);
 end;
@@ -1179,7 +1202,8 @@ function TFormulasHandler.PlanRules(aSheet: TXlsxWalkSheet; const aMap: TReferen
   function Add(aRule: TCfRuleCT; aValidation: TDataValidationCT; aIndex: integer; const aText, aWhere: string): string;
   begin
     var move: TTextMove := Default(TTextMove);
-    if Changed(aSheet, aMap, DecodeText(aText), aWhere, move.Text, Result) and (move.Text <> DecodeText(aText)) then
+    var cells: boolean;
+    if Changed(aSheet, aMap, DecodeText(aText), aWhere, move.Text, Result, cells) and (move.Text <> DecodeText(aText)) then
     begin
       move.Sheet := aSheet;
       move.Rule := aRule;
@@ -1300,6 +1324,10 @@ begin
     end
     else if index = aMembers[0] then
     begin
+      var rows: TXlsxRows := aSheet.fStore.RowList(False);
+      var at: integer;
+      if rows.Find(first.Row, at) then
+        rows.FormulaAdded(at, True); // the group's first cell may be another row's now
       formula.Ref := area.CellsAddress;
       formula.XmlValue := EncodeText(first.After);
     end
