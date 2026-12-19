@@ -164,8 +164,7 @@ type
     class function PassDtd(var aCursor: PChar): boolean; static; inline;
     // a comment, CDATA, a processing instruction or a DOCTYPE, passed to its own end (it may hold < and >)
     class function PassMarkup(var aCursor: PChar): boolean; static;
-    // an element as its exact text, the buffer not changed; False unless well-formed (nesting, closing, declared prefixes).
-    // aNamespaces gets the prefixes ('' - default) it takes from outside, with their URIs
+    // an element as its exact text; False unless well-formed. aNamespaces gets the prefixes ('' - default) it takes from outside
     class function ReadFragment(var aCursor: PChar; aXmlns: TXmlns; out aXml: string;
       aNamespaces: TDictionary<string, string>): boolean; static;
 
@@ -283,8 +282,7 @@ type
 
   private
     fXmlPrefix, fXmlName: string;
-    // these three created on first access through their properties (most elements have none): Xmlite's own reads
-    // use the fields, nil meaning empty - a read through the property would create one for every element
+    // created on first access through their properties: Xmlite's own reads use the fields, nil meaning empty
     fXmlAttributes: TDictionary<string, string>;
     fXmlAttributeNamespaces: TDictionary<string, string>;
     fXmlAny: TBasiteList<TBasite>;
@@ -333,8 +331,7 @@ type
     procedure Deinitialize; override;
     // xs:any by its place in XmlAny, a kept element by its place in XmlUnknown (both copied before)
     function CopyOrderItem(aSource: TBasite; var aItem: TBasiteOrderItem): boolean; override;
-    // with the properties: the name, attributes, declarations, text, xs:any, kept elements and values, the order; not
-    // XmlPosition (a copy was not read). From another class only what names its properties too
+    // with the properties: the name, attributes, declarations, text, xs:any, kept elements and values, the order; not XmlPosition
     procedure CopyFrom(aSource: TBasite; aCommon: TMetaBasite); override;
 
     procedure DoBeforeSerialization; virtual;
@@ -342,8 +339,7 @@ type
     procedure DoBeforeParsing; virtual;
     procedure DoAfterParsing; virtual;
   public
-    // the namespaces in scope here (prefix -> URI), for prefixed values (QNames); shared with the elements inside that
-    // declare none, so read it, don't change it
+    // the namespaces in scope here (prefix -> URI), for prefixed values (QNames); shared with elements inside: read it, don't change it
     property Xmlns: TXmlns read GetXmlnsInScope;
 
     property XmlPrefix: string read fXmlPrefix write fXmlPrefix;
@@ -354,20 +350,17 @@ type
     property XmlAttributes: TDictionary<string, string> read GetXmlAttributes; // attributes without a property, kept for the round trip
     // elements without a property, kept for the round trip as their text (Clear removes them)
     property XmlUnknown: TList<TXmliteUnknown> read GetXmlUnknown;
-    // [TOrdered]/[TMixed]: the children (and text) in document order, written so; children not in it come after. A child
-    // removed (Remove, or through its list: Delete, Extract, Clear) leaves it too. Read-only: Add<T>, AddText, Remove change it
+    // [TOrdered]/[TMixed]: the children (and text) in document order, written so; read-only: Add<T>, AddText, Remove change it
     property XmlContent: TXmliteContent read GetXmlContent;
     // the text before the first child element; in mixed content the leading text item of XmlContent
     property XmlText: string read GetXmlText write SetXmlText;
     // prefix -> URI declared again on write: the document's declarations (prefixes appear in values: mc:Ignorable)
     property XmlAttributeNamespaces: TDictionary<string, string> read GetXmlAttributeNamespaces;
 
-    // writes xsi:type: the element holds aType, a complex type derived from its own - Created.SetXsiType(TW3cdtfCT).
-    // Raises EArgumentException for any other class
+    // writes xsi:type: the element holds aType, a complex type derived from its own; EArgumentException for any other class
     procedure SetXsiType(aType: TClass);
 
-    // a new child of class T in the property of that class, in XmlContent of an ordered element: Div.Add<TPE>.AddText('...');
-    // a single object's property gives its object. EArgumentException when no property, or more than one, has the class T
+    // a new child of class T in the property of that class: Div.Add<TPE>.AddText('...'); EArgumentException unless one property has class T
     function Add<T: TBasite>: T; overload;
     function Add<T: TBasite>(const aProperty: string): T; overload;
     // a text run at the end of mixed content; elsewhere added to XmlText
@@ -466,8 +459,7 @@ type
   public
     constructor CreateFromXml(const aXml: string);
 
-    // the namespace declarations a root writes; aDeclared, when given, gets them (prefix, '' - default -> URI)
-    // (overloads: a default parameter of a generic type here crashes Delphi 10.3 on a direct TBasite descendant, URW1237)
+    // the declarations a root writes, aDeclared gets them (prefix -> URI); overloads: a generic default parameter crashes Delphi 10.3
     function GetXmlns: string; overload;
     function GetXmlns(aDeclared: TDictionary<string, string>): string; overload;
     // aInto, when given, gets all that was decided (its Declared is filled)
@@ -483,12 +475,10 @@ type
     function FromXml(const aXml: string): boolean; overload;
     // reads without a copy - aXml is changed by the read (large documents read once)
     function FromXmlInPlace(var aXml: string): boolean; overload;
-    // a file or bytes in their encoding: the BOM (UTF-8, UTF-16), else the declaration's encoding="", else UTF-8. False also
-    // when the encoding is unknown or the bytes do not fit it
+    // a file or bytes in their encoding: the BOM, else the declaration's, else UTF-8; False also when the bytes do not fit it
     function FromXmlFile(const aFileName: string): boolean; overload;
     function FromXmlBytes(const aXml: TBytes): boolean; overload;
-    // the same, and aIssues gets why a read answered False, values kept that do not fit their type, content not in the
-    // schema (once a name); added to what aIssues holds. These answer instead of raising: a file not read is False too
+    // the same, and aIssues gets why a read answered False, values that do not fit, content not in the schema; these never raise
     function FromXml(const aXml: string; var aIssues: TIssues): boolean; overload;
     function FromXmlInPlace(var aXml: string; var aIssues: TIssues): boolean; overload;
     function FromXmlFile(const aFileName: string; var aIssues: TIssues): boolean; overload;
@@ -1080,8 +1070,7 @@ begin
   Result := False;
 end;
 
-// the scope a tag reads in: its parent's, shared, when it declares nothing; else a new one with its declarations (False:
-// the start tag is not well-formed)
+// the scope a tag reads in: its parent's when it declares nothing, else a new one; False: the start tag is not well-formed
 function TagScope(aTagStart: PChar; aParent: TXmlnsScope; out aScope: TXmlnsScope): boolean;
 begin
   if (aParent <> nil) and not TagDeclaresXmlns(aTagStart) then
@@ -1216,8 +1205,7 @@ begin
   Result := True;
 end;
 
-// a child's property by its URI and name; an unqualified local element (SOAP 1.1 faultcode) belongs to its parent's type,
-// as an unprefixed attribute does
+// a child's property by its URI and name; an unqualified local element belongs to its parent's type
 function TBasiteHelper.NamedElement(const aUri, aTagName: string): TProperty;
 begin
   Result := Meta.Xmlite.Element(aUri, aTagName);
@@ -1256,8 +1244,7 @@ begin
   end;
 end;
 
-// a child object into its property (ptBasite, created when missing) or list (ptBasiteList), aLastCount its place;
-// False - not read whole (it is kept as far as it was read)
+// a child object into its property or list, aLastCount its place; False - not read whole (kept as far as it was read)
 function TBasiteHelper.ReadObjectChild(var aCursor: PChar; aCursorStart: PChar; aXmlns: TXmlnsScope; aProperty: TProperty;
   aOrdered: boolean; var aLastCount: integer): boolean;
 begin
@@ -1728,8 +1715,7 @@ var
         WriteKept(unknowns, i);
   end;
 
-  // an ordered element's children in XmlContent's order, then the ones not in it in schema order; an item's object is
-  // written only while its property (or XmlAny) holds it (ChildHeld: compared, never followed) and once
+  // the children in XmlContent's order, then the others in schema order; an item's object is written once, and only while held
   procedure WriteOrdered(aScope: TNamespace);
   var
     written: TDictionary<TBasite, boolean>; // held children only, so the default comparer may follow them
@@ -1935,8 +1921,7 @@ begin
                 // the namespace in scope (wsse:UsernameToken in wsse:Security): unprefixed, declared by an ancestor
                 anyElement.ToXml(aWriter, anyElement.Meta.Xmlite.Name, scope, False)
               else
-                // another namespace: declares it as its default one - its unprefixed members then belong to it
-                // (e.g. <Add xmlns="http://tempuri.org/"><intA>... inside soap:Body)
+                // another namespace: declared as its default one, its unprefixed members then belong to it
                 anyElement.ToXml(aWriter, anyElement.Meta.Xmlite.Name, nil, True);
 
         end;
@@ -2064,8 +2049,7 @@ var
 
     for var element: TProperty in meta.Elements.Values do
     begin
-      // the element's own namespace, not its type's (xs of xs:string names nothing): an object's or a list's always, a value's
-      // when written
+      // the element's own namespace, not its type's: an object's or a list's always, a value's when written
       var namespace: TNamespace := element.Xmlite.Namespace;
       if (namespace <> own) and (namespace <> nil) and ((element.PropertyType in [ptBasite, ptBasiteList, ptDataList]) or
         (element.PropertyType = ptData) and (aObject.WritesRequired(element) or aObject.IsPresent(element))) then
@@ -3251,9 +3235,7 @@ begin
   var typeKind: TTypeKind := aFieldInfo.RttiProperty.PropertyType.TypeKind;
   if aFieldInfo.PropertyType = ptDataList then
     typeKind := TPropertyDataList(aFieldInfo).Meta.RttiType.TypeKind;
-  // for Office only: Excel trims text without this (tested: spaces, tabs, line ends), also where its schema does not declare the
-  // attribute (SpreadsheetML's t). A simple type elsewhere has no attributes, a validating reader refuses it, and readers keep the
-  // spaces anyway
+  // for Office only: Excel trims text without this, also where its schema does not declare the attribute
   if (typeKind in [tkString, tkLString, tkWString, tkUString]) and not aValue.IsEmpty and
     ((aValue.Chars[0] <= ' ') or (aValue.Chars[aValue.Length - 1] <= ' ')) and (aFieldInfo.Xmlite.Namespace <> nil) and
     (StartsText(TUtility.cOoxmlUriPrefix, aFieldInfo.Xmlite.Namespace.Uri) or
@@ -3706,8 +3688,7 @@ end;
 
 procedure TXmlite.ReadEmptyText;
 begin
-  // a string may be empty, and so may an enumeration with an empty item; <amount/> and <code/> otherwise would be written as 0 and
-  // the first item
+  // a string may be empty, and so may an enumeration with an empty item; others would be written back as a value
   var textProperty: TPropertyData := Meta.Xmlite.TextProperty;
   if Assigned(textProperty) and (textProperty.RttiProperty.PropertyType.TypeKind <> tkUString) and
     not textProperty.TrySetValue(Self, '') then
@@ -4651,8 +4632,7 @@ begin
   end;
 end;
 
-// [TOrdered] and [TMixed] on the class or one of its ancestors (an XHTML <b> is a mixed Inline) - RTTI, not the ancestors'
-// extensions: those may not exist yet while classes register
+// [TOrdered] and [TMixed] on the class or an ancestor, by RTTI: the ancestors' extensions may not exist yet while classes register
 procedure ReadOrderAttributes(aClass: TClass; out aOrdered, aMixed: boolean);
 begin
   aOrdered := False;
@@ -5054,9 +5034,7 @@ begin
     else if (attribute.ClassType = TNameAttribute) or attribute.ClassType.InheritsFrom(TNamingAttribute) then
       hasOwnName := True;
 
-  // a reference to a global element or attribute belongs to its namespace (an attribute qualified).
-  // A class of this unit not registered yet (namespaces that import each other share a unit: VML's o:lock in v:shape) is not
-  // known as either: the owner is bound again when it registers
+  // a reference to a global element or attribute belongs to its namespace; a class not registered yet is bound again when it registers
   if fNamespace = nil then
   begin
     var typeMeta: TMeta := PropertyInfo.Meta;
@@ -5088,8 +5066,7 @@ begin
     else
       fNamespace := aNamespace;
 
-  // a member follows its namespace's members' naming, unless the property defines its own [TName] or [TNaming];
-  // an inherited one follows the namespace of the class that declares it (UBL's cbc:Amount has udt's currencyID)
+  // a member follows its namespace's naming unless it has its own [TName] or [TNaming]; an inherited one its declaring class's
   if not hasOwnName then
   begin
     var naming: TNamespace := fNamespace;

@@ -71,8 +71,7 @@ type
     property Detail: string read fError.Detail;
   end;
 
-  // Calls are independent (own envelope and HTTP client per call), so one client may be called from several threads at once.
-  // Configure it (Endpoint, SoapVersion, Transport, events) before that - settings must not be changed while calls are running.
+  // One client may be called from several threads at once; configure it before that, never while calls are running
   TSoapiteClient = class
   private
     fEndpoint: string;
@@ -87,8 +86,7 @@ type
     procedure SetSoapVersion(aValue: TSoapVersion);
     procedure SetTransport(aValue: THttpTransport);
   protected
-    // never raises for a service or network failure: False and the reason in aError (aResponse is nil then);
-    // aRequest stays owned by the caller, aResponse is owned by the caller
+    // never raises for a service or network failure: False with the reason in aError; the caller owns aRequest and aResponse
     function TryCall(const aSoapAction: string; aRequest: TBasite; aResponseClass: TBasiteClass; out aResponse: TBasite;
       out aError: TSoapiteError): boolean;
     // the same, but raises ESoapiteFault/ESoapiteTransport instead of returning False; the returned response is owned by the caller
@@ -109,8 +107,7 @@ type
     property OnRequest: TSoapiteXmlEvent read fOnRequest write fOnRequest;
     property OnResponse: TSoapiteXmlEvent read fOnResponse write fOnResponse;
 
-    // SOAP header blocks (WS-Security, ebMS, a service's own), per call. Request: add objects to aHeader.XmlAny (freed after
-    // writing). Response: every parsed one, faults included, before the body - Extract the objects to keep
+    // SOAP header blocks, per call. Request: add objects to aHeader.XmlAny (freed after writing). Response: Extract the objects to keep
     property OnRequestHeader: TSoapiteHeaderEvent read fOnRequestHeader write fOnRequestHeader;
     property OnResponseHeader: TSoapiteHeaderEvent read fOnResponseHeader write fOnResponseHeader;
   end;
@@ -253,8 +250,7 @@ begin
   // the raw body stays intact for the error: FromXml reads a copy
   var responseBody: string := response.Body;
 
-  // the body before the status (faults come with HTTP 500); the requested version first, then the other one (a 1.1
-  // VersionMismatch fault) - a version fits when its Body gets content
+  // the body before the status (faults come with HTTP 500); the requested version first, then the other one
   envelope := nil;
   header := nil;
   body := nil;

@@ -256,8 +256,7 @@ type
     class function TryFloatFromText(const aText: string; out aValue: Extended): boolean; overload; static;
     // assigned to a Comp otherwise it silently becomes another number
     class function FloatFitsComp(aValue: Extended): boolean; static;
-    // the shortest text that reads back to the same value: 0.1 stays 0.1, 0.79998168889431442 becomes 0.7999816888943144
-    // (FloatToStr stops at 15 - a different Double); aPlain: no exponent, 1E-5 -> 0.00001
+    // the shortest text that reads back to the same value; aPlain: no exponent, 1E-5 -> 0.00001
     class function FloatText(aValue: Extended; aFloatType: TFloatType; aPlain: boolean = False): string; static;
 
     class function GetEnumerationName(aEnumTypeInfo: PTypeInfo; aValue: cardinal): string; overload; static;

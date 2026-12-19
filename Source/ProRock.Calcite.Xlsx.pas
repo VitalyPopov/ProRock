@@ -110,8 +110,7 @@ type
     function SheetStates: TArray<TSheetVisibility>;
     procedure SetSheetState(const aName: string; aValue: TSheetVisibility);
     procedure RenameSheet(const aName, aNewName: string);
-    // the views showing sheet aFrom (the first one without a view: one added) show aTo, their first tab not after it; False
-    // when none showed aFrom
+    // the views showing sheet aFrom (none: one added) show aTo, their first tab not after it; False when none showed aFrom
     function MoveActiveSheet(aFrom, aTo: integer): boolean;
     // the views of the chart sheet at aIndex (workbook order) with their tab selected or not; nothing for a worksheet
     procedure SetChartTabSelected(aIndex: integer; aValue: boolean);
@@ -125,8 +124,7 @@ type
     function SharedStringIndex(const aText: string): integer;
     procedure SharedStringReleased;
     function IsDateStyle(aStyle: cardinal): boolean;
-    // aStyle with aFormat's aspects (a border's on aSides) that differ from its own written, found in cellXfs by content or
-    // added; aStyle itself when none differs; -1 when there are no styles
+    // aStyle with aFormat's aspects that differ, found in cellXfs or added; aStyle itself when none differs; -1 when there are no styles
     function ChangedStyle(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): integer;
     // differential format aDxf (a table's) as a write for ChangedStyle, laid over the one given: what it names replaces it
     procedure DxfOver(aDxf: cardinal; var aFormat: TCellFormat; var aSides: TCellSides; var aAspects: TAspects);
@@ -140,8 +138,7 @@ type
     function EditSharedStrings: TSstE;
     function EditStyles: TStyleSheetE;
 
-    // every defined name's text through aMap (by the names' index; nil when there are none). False with aWhy when one naming
-    // aMap's sheet does not read
+    // every defined name's text through aMap (by the names' index; nil: none); False with aWhy when one naming aMap's sheet does not read
     function MappedNames(const aMap: TReferenceMap; out aChanged: TArray<string>; out aWhy: string): boolean;
     // the names' texts MappedNames gave written, those that changed
     procedure WriteNames(const aChanged: TArray<string>);
@@ -280,8 +277,7 @@ begin
   Result := stbsThin;
 end;
 
-// what a side's write changes: aLine its line (style and weight), aColor its color - ColorDiffers' rule, any color on a
-// side with no line
+// what a side's write changes: aLine its line, aColor its color (ColorDiffers' rule, any color on a side with no line)
 procedure SideChanges(aBorder: TBorderCT; aSide: TCellSide; aAspects: TAspects; const aOld, aNew: TBorderLine;
   out aLine, aColor: boolean);
 begin
@@ -361,8 +357,7 @@ begin
 end;
 
 const
-  // Excel's built-in number formats as its NumberFormat names them in English; 14-17 and 22 follow the regional settings
-  // in Excel (these are en-US's), 5-8 the currency's; '' - none
+  // Excel's built-in number formats by their English names (the regional ones as en-US's); '' - none
   cBuiltInFormats: array[0 .. 49] of string = ('General', '0', '0.00', '#,##0', '#,##0.00', '$#,##0_);($#,##0)',
     '$#,##0_);[Red]($#,##0)', '$#,##0.00_);($#,##0.00)', '$#,##0.00_);[Red]($#,##0.00)', '0%', '0.00%', '0.00E+00', '# ?/?',
     '# ??/??', 'm/d/yyyy', 'd-mmm-yy', 'd-mmm', 'mmm-yy', 'h:mm AM/PM', 'h:mm:ss AM/PM', 'h:mm', 'h:mm:ss', 'm/d/yyyy h:mm',
@@ -432,8 +427,7 @@ begin
   inherited;
 end;
 
-// Excel's new workbook, read as a file would be: Transitional, no theme; styles with fonts, fills and borders (without them
-// Excel refuses the file)
+// Excel's new workbook, read as a file would be; its styles have fonts, fills and borders: Excel refuses a file without them
 procedure TXlsxBook.New;
 const
   cDeclaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#13#10;
@@ -738,8 +732,7 @@ begin
   fPackage.EditPart<TWorkbookE>(fWorkbookPart).CalcPr.FullCalcOnLoad := True;
 end;
 
-// the calculation chain is Excel's cache: a stale entry is its repair prompt, a missing one is not calculated, so it goes with
-// any change of a formula and Excel builds a new one
+// the calculation chain goes with any change of a formula: Excel builds a new one, a stale entry is its repair prompt
 procedure TXlsxBook.FormulaChanged;
 begin
   fFormulasWritten := True;
@@ -1159,8 +1152,7 @@ begin
   Result := BuiltInFormat(id);
 end;
 
-// the id of a number format, built-in or in numFmts, added when there is none; -1 when there are no styles. Asked for each
-// date written: kept
+// the id of a number format, built-in or in numFmts, added when there is none; -1 when there are no styles
 function TXlsxBook.FormatId(const aCode: string): integer;
 begin
   if fFormatIds = nil then
@@ -1297,8 +1289,7 @@ begin
     styles.Fills.Count := styles.Fills.Fill.Count;
 end;
 
-// border aBorder (one beyond the borders as the first) with aFormat's sides of aSides that changed; -1 when there are no
-// borders
+// border aBorder (one beyond the borders as the first) with aFormat's changed sides of aSides; -1 when there are no borders
 function TXlsxBook.ChangedBorder(aBorder: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat,
   aOld: TCellFormat): integer;
 begin
@@ -1395,8 +1386,7 @@ begin
     Result := styles.Borders.Border[aBorder];
 end;
 
-// a theme color by its number in styles: 0 lt1 (window), 1 dk1 (text), 2 lt2, 3 dk2, then the accents and the links;
-// without a theme, Excel's current Office one
+// a theme color by its number in styles: 0 is lt1, 1 is dk1; without a theme, Excel's current Office one
 function TXlsxBook.ThemeColor(aIndex: cardinal): integer;
 const
   cOffice: array[0 .. 11] of integer = ($FFFFFF, $000000, $E8E8E8, $41280E, $826015, $3271E9, $246B19, $D59E0F, $932BA0,
@@ -1426,8 +1416,7 @@ begin
     Result := 0;
 end;
 
-// a stored color as Excel's Color: rgb, theme or indexed (the file's own palette first), with its tint; aDefault for
-// automatic and none
+// a stored color as Excel's Color: rgb, theme or indexed, with its tint; aDefault for automatic and none
 function TXlsxBook.ColorOf(aColor: TColorCT; aDefault: TColor): TColor;
 begin
   if (aColor = nil) or aColor.Auto then

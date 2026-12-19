@@ -22,8 +22,7 @@ type
     Id, &Type, Target, Part: string;
   end;
 
-  // the properties Office shows in File > Info, as plain values: '' and 0 - none, and setting them so removes the element,
-  // as Office does; dates in UTC. The rest of the part (language, version...) through Xml
+  // the properties Office shows in File > Info: '' and 0 - none, and setting them so removes the element; dates in UTC
   TCoreProperties = class
   private
     fPackage: TPackageOoxml;
@@ -137,8 +136,7 @@ type
     property Properties: TCoreProperties read fProperties;
     // the package has a digital signature: it usually covers the core properties, so saving changes breaks it
     property Signed: boolean read GetSigned;
-    // changes when the objects of a part read before may be freed or no longer found (Open, RemovePart): an object kept for
-    // speed is valid only while Version is the same
+    // changes when a part's objects read before may be freed (Open, RemovePart): an object kept for speed is valid only while it is same
     property Version: cardinal read fVersion;
     // parts read as aClass from now on leave list items of these classes unread; an item's issues come when it is read
     property PartLazy[aClass: TXmliteClass]: TArray<TXmliteClass> read GetPartLazy write SetPartLazy;

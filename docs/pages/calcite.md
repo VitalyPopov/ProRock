@@ -423,6 +423,8 @@ conditional formats, validation, tables, charts and notes move as Excel moves th
     In `ProRock.Calcite.Data`: the visible fields with their `DisplayLabel`, each value as its type, a number format from the
     field (`DisplayFormat`, currency, a date's kind). `ExportDataSet(Query, sheet, 'B3')` starts elsewhere.
 
+    A null is left empty, blobs and other binary fields are left out, and the data set is back at its record after.
+
     ```pascal
     // a bold header, a row a record, the columns fitted, the header frozen
     var exported := ExportDataSet(fOrders, sheet);

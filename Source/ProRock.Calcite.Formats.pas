@@ -11,27 +11,22 @@ type
     Error: string;
   end;
 
-// a number format's section (from 0): digit placeholders, date and time codes, @, General; Error - why Excel would not open
-// it, or the code's own (a quote not closed) when the section reads; all False past the last section
+// a number format's section (from 0); Error: why Excel would not open it; all False past the last section
 function FormatSection(const aCode: string; aIndex: integer): TFormatSection;
 
 // why Excel would not open a file with this number format, '' - it would (each rule found by opening files in Excel)
 function NumberFormatError(const aCode: string): string;
 
-// whether a cell with this number format holds a date or a time: its first section has a date or time code (an era's g and
-// the Buddhist year's b, e too: Excel shows them as dates)
+// whether a cell with this number format holds a date or a time: its first section has a date or time code
 function IsDateCode(const aCode: string): boolean;
 
-// '' or why a code looks typed in another language's Excel (TT.MM.JJJJ, aaaa-mm-dd, #.##0,00): a file keeps English codes,
-// and Excel takes most of these as written - aaaa a weekday, J a letter shown as it is, 0,00 thousands
+// '' or why a code looks typed in another language's Excel (TT.MM.JJJJ, #.##0,00): a file keeps English codes
 function LocalNotation(const aCode: string): string;
 
-// a code as Excel's NumberFormat shows it: no \ before what is shown as itself anyway ($ - + / ( ) : ! ^ & ' ~ { } < > = and
-// a space, a . in a date's section) - Excel writes dd\.mm\.yyyy for dd.mm.yyyy; the code itself when nothing goes
+// a code as Excel's NumberFormat shows it: no \ before what is shown as itself anyway; the code itself when nothing goes
 function ShownFormat(const aCode: string): string;
 
-// a number as a number format would show it, close enough for its width: Delphi's FormatFloat and FormatDateTime take
-// most of Excel's codes
+// a number as a number format would show it, close enough for its width
 function ShownNumber(aNumber: Double; const aCode: string): string;
 
 implementation
@@ -42,8 +37,7 @@ type
   TFormatTokenKind = (tkLiteral, tkQuoted, tkEscaped, tkPadding, tkFill, tkBracket, tkSection, tkDigit, tkPoint, tkComma,
     tkPercent, tkExponent, tkText, tkGeneral, tkDate, tkCalendar);
 
-  // a code's piece at Start .. Finish - 1 in its section (Section, from 0; a ; ends the one before it): "..." with its quotes,
-  // \x, _x, *x, [...], E with its + or -, B with its 1 or 2, AM/PM and A/P whole; one character otherwise
+  // a code's piece at Start .. Finish - 1 in its section (Section, from 0): a quoted text, an escape, a bracket whole; else one character
   TFormatToken = record
     Kind: TFormatTokenKind;
     Start, Finish, Section: integer;
@@ -51,8 +45,7 @@ type
 
   TFormatFailure = (ffNone, ffQuote, ffBracket, ffEnd);
 
-  // a code's pieces in turn, each told by its characters, never by the section's meaning. Nothing managed (a record with a
-  // string is set up and cleared on every call): the caller keeps the code alive while it reads
+  // a code's pieces in turn, each told by its characters; nothing managed: the caller keeps the code alive while it reads
   TFormatScanner = record
   private
     fText: PChar; // the code's first character
@@ -523,8 +516,7 @@ begin
   end;
 end;
 
-// the m's from aStart (their end aEnd) as months, or as minutes (Delphi's n) when seconds are the next code; after hours
-// Delphi takes m as minutes itself. aScanner: past the first m
+// the m's from aStart (their end aEnd) as months, or as minutes (Delphi's n) when seconds are the next code; aScanner: past the first m
 function MonthsCode(const aCode: string; aScanner: TFormatScanner; aStart: integer; out aEnd: integer): string;
 var
   next: TFormatToken;
@@ -543,8 +535,7 @@ begin
   Result := StringOfChar(letter, aEnd - aStart);
 end;
 
-// a section's code (aIndex) as Delphi's FormatFloat or FormatDateTime takes it: literals quoted, padding and fills as a space
-// or nothing, brackets as what they show; aScale - 100 for each %
+// a section's code (aIndex) as Delphi's FormatFloat or FormatDateTime takes it; aScale - 100 for each %
 function DelphiCode(const aCode: string; aIndex: integer; aNumber: Double; out aScale: Double): string;
 var
   scanner: TFormatScanner;

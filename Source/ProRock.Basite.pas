@@ -113,8 +113,7 @@ type
   TProperty = class;
   TBasite = class;
 
-  // a child's place in the order of an object's children across its properties, kept where a format needs it (XML: a
-  // repeating choice, mixed content); a format adds items of its own kinds
+  // a child's place in the order of an object's children across its properties, kept where a format needs it
   TBasiteOrderItem = record
     Child: TProperty; // nil: an object outside the metadata (xs:any) or a format's own item
     Element: TBasite; // the child object; nil for a value (Index: its place among Child's values)
@@ -150,8 +149,7 @@ type
     class function ClassParent: TBasiteClass; inline;
     class function Meta: TMetaBasite;
 
-    // How often one type may repeat on a path when nested objects are created with their parent: 1 (default) - recursion is
-    // never pre-created; reading creates what the data has. Clamped to 1..5, one global value - set it once at startup
+    // How often one type may repeat on a path when nested objects are created with their parent: 1 to 5, default 1; set once at startup
     class property AutoInitMaxDepth: cardinal read fAutoInitMaxDepth write SetAutoInitMaxDepth;
 
   private
@@ -160,17 +158,14 @@ type
   protected
     procedure Initialize; virtual;
     procedure Deinitialize; virtual;
-    // one of its lists lets go of a child (deleted, extracted, replaced) or of all of them (cleared, aList's items still
-    // there): the child's item leaves the order
+    // one of its lists lets go of a child, or of all of them (aList's items still there): the child's item leaves the order
     procedure ChildRemoved(aChild: TBasite); virtual;
     procedure ChildrenRemoved(aList: TObject); virtual;
-    // the children's order across the properties, nil while none is kept; a format creates it (aCreate) and fills it.
-    // Cleared with the object, a property's items with the property; a list's child leaves with it
+    // the children's order across the properties, nil while none is kept; a format creates it (aCreate) and fills it
     function ChildOrder(aCreate: boolean = False): TList<TBasiteOrderItem>;
     // the item's object is still its property's (a single object replaced in code is not): compared, never followed
     function ChildHeld(const aItem: TBasiteOrderItem): boolean;
-    // aSource's item for this copy of it: an object outside the metadata or a format's own item (Child nil). False - left
-    // out; by default such an object is (only the format knows where its copy is)
+    // aSource's item for this copy of it; False - left out, the default for an object outside the metadata
     function CopyOrderItem(aSource: TBasite; var aItem: TBasiteOrderItem): boolean; virtual;
     // a lazy property's getter: creates the object on first access - Result := TPatientE(Lazy(fPatient, TPatientE))
     function Lazy(var aField; aClass: TBasiteClass): TBasite;
@@ -182,15 +177,13 @@ type
 
     function ClassType: TBasiteClass;
     procedure Clear; overload; virtual;
-    // a copy of aSource's content, presence too, replacing this object's: aSource of this class, an ancestor (its
-    // properties) or a descendant (this class's); another class raises EConvertError
+    // a copy of aSource's content, presence too; aSource of this class, an ancestor or a descendant, another class raises EConvertError
     procedure Assign(aSource: TPersistent); override;
     // a new object of this class with this one's content: copy := Column.Clone<TColCT>
     function Clone: TBasite; overload;
     function Clone<T: TBasite>: T; overload;
 
-    // the same content as the writer writes it: the same class, the same properties present, their values equal (NaN to
-    // NaN). Objects are not equal by Equals: TList.IndexOf and Remove stay by address
+    // the same content as the writer writes it (NaN equals NaN); Equals stays by address, so TList.IndexOf and Remove do too
     function SameAs(aOther: TBasite): boolean; virtual;
     // the present properties' values: equal for objects SameAs gives True for
     function ContentHash: integer;
@@ -199,8 +192,7 @@ type
     function IsEmptyOrDefault: boolean; virtual;
     function AssignProperty(const aName, aValue: string): boolean; inline;
 
-    // Presence - absent vs default: read, marked by SetPresent, not the default, or (an object) with content - what the writer
-    // writes. A property by its address (@Patient.Gender) or name; a wrong one returns False
+    // absent vs default: what the writer writes. A property by its address (@Patient.Gender) or name; a wrong one returns False
     property Present[aField: Pointer]: boolean read GetPresent;
     function IsPresent(const aName: string): boolean; overload;
     function IsPresent(aProperty: TProperty): boolean; overload;
@@ -215,8 +207,7 @@ type
     // anything present in the object: what makes an optional object written
     function HasContent: boolean; virtual;
 
-    // the present member of a choice group ([TChoice]), lazy members not created: its property, or its object (nil for a
-    // value); '' - the class's only choice
+    // the present member of a choice group ([TChoice]): its property, or its object (nil for a value); '' - the class's only choice
     function ChosenProperty(const aGroup: string = ''): TProperty;
     function Chosen(const aGroup: string = ''): TBasite;
   end;
@@ -644,8 +635,7 @@ type
     property ClassItself: TBasiteClass read GetClassItself;
     property Properties: TPropertyList read fProperties;
 
-    // aProperty of a class on this one's line as this class has it (an ancestor's come first, same indexes); False - this
-    // class lacks it; nil gives nil
+    // aProperty of a class on this one's line as this class has it; False - this class lacks it; nil gives nil
     function Counterpart(aProperty: TProperty; out aOwn: TProperty): boolean;
   end;
 
@@ -900,8 +890,7 @@ begin
   fAlias := aAlias;
 end;
 
-// objects by their addresses alone: the order may name a child that is no longer held, so the default comparer (the
-// object's own GetHashCode and Equals) would follow a freed pointer
+// by address alone: the order may name a child no longer held, the default comparer would follow a freed pointer
 function AddressComparer: IEqualityComparer<TBasite>;
 begin
   Result := TEqualityComparer<TBasite>.Construct(
@@ -2064,8 +2053,7 @@ begin
 
   if (fPropertyType in [ptBasite, ptBasiteList, ptDataList]) and not fGetterIsField then
   begin
-    // a lazy object: the runtime reads and writes its field (f + the property name), never the getter that would create it;
-    // a trailing _ where f + name would be another member: Score's fScore_, next to the property FScore
+    // a lazy object: the runtime uses its field (f + the name; a trailing _ where that is another member), never the getter
     fLazy := True;
     var field: TRttiField := aProperty.Parent.GetField('f' + aProperty.Name);
     if field = nil then
@@ -2931,8 +2919,7 @@ begin
   SaveMetaClass(aClass, Self);
 end;
 
-// the meta is cached in the class's VMT slot (vmtAutoTable): one pointer read; if the VMT cannot be made writable, Meta
-// finds it through TMetaBank (under a lock) - only slower
+// the meta is cached in the class's VMT slot (vmtAutoTable); a VMT that cannot be made writable: TMetaBank finds it, only slower
 procedure TMetaClass.SaveMetaClass(aClass: TClass; aMeta: TMetaClass);
 begin
   var slot: PNativeUInt := PNativeUInt(NativeInt(aClass) + vmtAutoTable);

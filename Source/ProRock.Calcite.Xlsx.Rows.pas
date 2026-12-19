@@ -105,8 +105,7 @@ type
 
 // binary search: the cells of a row by column
 function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
-// the row's cells where aMap puts them, those of deleted columns gone, an added column's cell made; False: none changed
-// aTouched: spans is written anew also then
+// the row's cells where aMap puts them; False: none changed; aTouched: spans is rewritten even so
 function MoveCells(aRow: TRowCT; const aMap: TColumnMap; aTouched: boolean = False): boolean;
 
 implementation

@@ -9,8 +9,7 @@ uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Offic
   ProRock.Calcite.Xlsx.Rows;
 
 type
-  // the areas Excel writes only by their own rules: array formulas (spills: the dynamic ones), data tables, tables (table
-  // rows: their header and totals rows), pivot tables (with their page fields above), merged areas
+  // the areas Excel writes only by their own rules; akSpill: a dynamic array's, akTableRow: a table's header and totals rows
   TAreaKind = (akArray, akSpill, akDataTable, akTable, akTableRow, akPivot, akMerge);
 
   // a table of the sheet; Table nil: its part does not read, Reads False: its ref does not either
@@ -35,14 +34,12 @@ type
     fBook: TXlsxBook;
     fPart: string;
     fRows: TXlsxRows;
-    // the part's objects as Objects last gave them, valid while the package and its Version are the same (Exchange swaps
-    // packages between workbooks)
+    // the part's objects as Objects last gave them, valid while the package and its Version are the same
     fObjects: TWorksheetE;
     fObjectsPackage: TPackageOoxml;
     fObjectsVersion: cardinal;
     fObjectsEdited: boolean;
-    // found on the first need (fFound), until Forget: the areas by kind (the writes here keep them), shared formulas' first
-    // cells by si
+    // found on the first need (fFound), until Forget: the areas by kind (the writes here keep them), shared formulas' first cells by si
     fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TCellCT>;
@@ -101,8 +98,7 @@ type
     function AxisOf(aByRows: boolean; aIndex: integer): TAxisFormat;
     function AxisEntries(aByRows: boolean): TArray<TPair<integer, TAxisFormat>>;
     procedure ApplyAxis(aByRows: boolean; aFirst, aLast: integer; const aChange: TAxisChange);
-    // each cell of the area given aNewStyle of its style; a whole column's or row's own style too (Excel's: the cells it
-    // will have take it). aExisting: only the cells there already
+    // each cell of the area given aNewStyle of its style, a whole column's or row's own style too; aExisting: only the cells there already
     procedure SetStyles(const aArea: TArea; const aNewStyle: TFunc<cardinal, cardinal>; aExisting: boolean);
     function ColumnEntry(aColumn: integer): TColCT;
     function ColumnStyle(aColumn: integer): cardinal;
@@ -130,8 +126,7 @@ type
     function ValueOf(aCell: TCellCT; out aValue: Variant): TCellValueType;
     // the number as the file holds it, a date's too
     function StoredNumber(aRow, aColumn: integer; out aNumber: Double): boolean;
-    // the formula without its =: a shared one's cells the first one's text moved to them, an array formula's and a data
-    // table's cells their first one's
+    // the formula without its =; a shared one's, an array formula's and a data table's cells answer from their first cell
     function FormulaText(aRow, aColumn: integer; out aText: string): boolean;
     // a shared formula's cells as plain ones, each its own text (the values Excel calculated stay); False: its text unreadable
     function Unshare(aIndex: cardinal): boolean;
@@ -443,8 +438,7 @@ end;
 
 {$REGION 'the axis table: rows and columns as Excel reads and writes them'}
 
-// rows or columns without an entry of their own: Excel's 15 points or 8.43 characters unless the sheet says; the rows
-// hidden when the sheet hides those it does not list
+// rows or columns without an entry of their own: Excel's defaults unless the sheet says
 function TXlsxSheet.AxisDefault(aByRows: boolean): TAxisFormat;
 begin
   Result := Default(TAxisFormat);
@@ -528,9 +522,7 @@ begin
   end;
 end;
 
-// aChange written to the rows or columns aFirst..aLast, their entries made where missing (a row's own height dropped and a
-// row shown again only where it has an entry: Sheet.Rows makes none) - but rows shown on a sheet hiding the ones without an
-// entry (zeroHeight) get entries; AutoFit there shows only rows with one
+// aChange written to the rows or columns aFirst..aLast, their entries made where missing
 procedure TXlsxSheet.ApplyAxis(aByRows: boolean; aFirst, aLast: integer; const aChange: TAxisChange);
 begin
   var aspects: TAxisAspects := aChange.Aspects;
@@ -716,8 +708,7 @@ begin
     end));
 end;
 
-// the <col> entries covering aLeft..aRight exactly, in order: those there split at the ends, the gaps filled with the
-// default width (a <col> without one reads 0)
+// the <col> entries covering aLeft..aRight exactly, in order: those there split at the ends, the gaps filled
 function TXlsxSheet.ColumnEntries(aLeft, aRight: integer): TArray<TColCT>;
 begin
   var columns: TColCTList := SortedColumns;

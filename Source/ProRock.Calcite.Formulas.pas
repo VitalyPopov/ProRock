@@ -6,17 +6,10 @@ interface
 
 uses ProRock.Calcite.Utility;
 
-// Excel's A1 formula text (without the =) as a file stores it. False with aWhy when Excel would not read it: a broken
-// formula makes Excel refuse the whole file, even repaired. Checked: the grammar (values and operators in turn, brackets,
-// arguments, array constants), the number of arguments Excel's own functions take (ROUND(1), SUM()) and a reference where one
-// must stand (ROW(1)); an unknown function or name is Excel's #NAME?, the first unknown function aUnknown (a VBA or add-in one
-// is unknown too). Without its prefix a file Excel refuses (FILTER) or shows #NAME? (XLOOKUP, LET's x): the stored form adds
-// the prefixes, Excel's own functions in upper case
+// Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file
 function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string): boolean;
 
-// a formula's references changed by aMap (moved as Excel fills, or for rows or columns inserted or deleted, or a sheet
-// deleted), one off the sheet or deleted becomes #REF!; the text between them as it was, aResult aFormula itself when nothing
-// changes. Not checked (StoredFormula): False with aWhy (aResult aFormula) only when it does not read as a formula's pieces
+// a formula's references changed by aMap, the rest as it was; not checked: False with aWhy only when it does not read as pieces
 function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean; overload;
 // aCells: it names a cell, or does not read; False - only an insert or delete with no table gone leaves it as it is for sure
 function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string;
@@ -31,8 +24,7 @@ type
 // table references as a file holds them: [@Qty] is Sales[[#This Row],[Qty]], a nameless one takes aTable ('' - False, aWhy)
 function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
 
-// how a formula on aFormulaSheet ('' for a defined name's) changes with rows or columns of aSheet inserted (aCount > 0) or
-// deleted from aFirst
+// how a formula on aFormulaSheet ('' for a defined name's) changes with rows or columns of aSheet inserted (aCount > 0) or deleted
 function ShiftMap(const aFormulaSheet, aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
 
 implementation
@@ -40,9 +32,7 @@ implementation
 uses System.SysUtils, System.Math, System.Character, System.Generics.Collections;
 
 type
-  // one of Excel's functions: the argument counts it takes (those over Paired come in pairs: SUMIFS 3, 5, 7...; none when
-  // Min is over Max: CALL), the prefix a file stores it with (cFunctionPrefixes), the arguments that must be references
-  // (r; v - a value too; past its end the last one repeats, or the last two when paired), whether it may give one
+  // one of Excel's functions: its argument counts, its stored prefix, the arguments that must be references, whether it may give one
   TExcelFunction = record
     Name: string;
     Min, Max, Paired, Prefix: byte;
@@ -650,9 +640,7 @@ type
   TFormulaTokenKind = (fkSpace, fkNumber, fkText, fkLogical, fkError, fkReference, fkName, fkFunction, fkTable, fkOperator,
     fkOpen, fkClose, fkArrayOpen, fkArrayClose, fkComma, fkSemicolon, fkPercent);
 
-  // a formula's piece at Start .. Finish - 1: a function's name without its (, a table's name with its [...]. A reference, a
-  // name or an error after a prefix (Sheet1!, 'My Sheet'!, [1]Sheet1!, Sheet1:Sheet3!, [1]!) has it at Prefix .. Bang - 1,
-  // its ! at Bang, spaces may stand between the ! and Start; Prefix 0 when it has none
+  // a formula's piece at Start .. Finish - 1; a prefix at Prefix .. Bang - 1 (Prefix 0: none), spaces may stand between the ! and Start
   TFormulaToken = record
     Kind: TFormulaTokenKind;
     Start, Finish, Prefix, Bang: integer;
@@ -660,8 +648,7 @@ type
     NameFinish: integer; // a table's: where its [ begins (Start for one without its name: [@Sales])
   end;
 
-  // a formula's pieces in turn, each told by the characters around it, never by the grammar: whether the pieces stand right
-  // and what a name means in its place (LET's parameter) is a walk's. Nothing allocated
+  // a formula's pieces in turn, each told by the characters around it, never by the grammar; nothing allocated
   TFormulaScanner = record
   private
     fText: string;
@@ -747,8 +734,7 @@ begin
   Result := 0;
 end;
 
-// the ! after a sheet's name that is a word from aFrom (Sheet1!, or Sheet1:Sheet3! - not from a cell: A3:Sheet1!A5 is a
-// range, Excel quotes a sheet named like a cell); 0 when the word names no sheet
+// the ! after a sheet's name that is a word from aFrom; 0 when the word names no sheet (A3:Sheet1!A5 is a range)
 function TFormulaScanner.SheetBang(aFrom: integer): integer;
 var
   row, column: integer;
@@ -811,8 +797,7 @@ begin
   Result := Fail('an error value Excel does not have');
 end;
 
-// a word: a function's name (its ( next), a table's (its [...] next), a reference alone or a range of two, a number, TRUE or
-// FALSE, a name
+// a word: a function's or table's name, a reference alone or a range of two, a number, TRUE or FALSE, a name
 function TFormulaScanner.Word(var aToken: TFormulaToken): boolean;
 begin
   var after: integer := WordEnd(fIndex);
@@ -982,8 +967,7 @@ type
     Called: integer; // a function's: cFunctions' index, cUnknown, cResult
     Commas: integer;
     Scope: integer; // the parameters declared before it: those after it end at its )
-    // its argument so far may be a reference (A1, a name, (A1), A1:INDEX(...)): a constant, another operator or a call of a
-    // function giving a value spoils it, and Excel refuses a file with it where one must stand
+    // its argument so far may be a reference: Excel refuses a file with a value where one must stand
     ReferenceLike: boolean;
   end;
 
@@ -1084,8 +1068,7 @@ begin
     end;
 end;
 
-// a value where one may stand: next to another only through spaces, both references (an intersection); aPrefixed - after
-// Sheet1! or [1]!, a reference's place
+// a value where one may stand: next to another only through spaces, both references; aPrefixed: after Sheet1! or [1]!
 function TFormulaGrammar.Value(aConstant, aPrefixed: boolean): boolean;
 begin
   if not ExpectValue and not (Spaced and not Constant and not aConstant and (Inside <> '{')) then
@@ -1192,8 +1175,7 @@ begin
   Result := -1;
 end;
 
-// LET's or LAMBDA's parameter, its name from aStart (past _xlpm.), declared or used, written _xlpm. and as declared
-// (LAMBDA(Total,TOTAL*2) as LAMBDA(Total,Total*2)); called when a function's token
+// LET's or LAMBDA's parameter, its name from aStart (past _xlpm.), written as declared; called when a function's token
 function TFormulaGrammar.Parameter(const aToken: TFormulaToken; aStart: integer): boolean;
 begin
   var declaring: boolean := (aToken.Kind = fkName) and Declares(aToken.Finish);

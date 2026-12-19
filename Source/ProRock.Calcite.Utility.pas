@@ -141,17 +141,10 @@ type
     function Done: string;
   end;
 
-  // a span reaching the sheet's last row or column through a delete, as Excel ends it: a list by address (conditional
-  // formats, validation, hyperlinks, protected ranges) keeps reaching it; a table moves in with its cells; a merged area
-  // moves in when wholly after the delete, keeps reaching it when the delete cuts it
+  // how a span reaching the sheet's last row or column ends through a delete
   TSheetEnd = (sePinned, seMoves, seMerged);
 
-  // how a formula's references change, as Excel changes them. A fill moves the relative parts of every reference. An insert
-  // or delete of rows or columns on one sheet moves each reference into it at or past the cut, the absolute parts too (in a
-  // defined name the relative parts stay, as Excel keeps them); a range grows or shrinks, one wholly deleted or pushed off
-  // the sheet is #REF!, one reaching the last row or column keeps reaching it. 3-D references (Sheet1:Sheet3!A1) and other
-  // workbooks' stay, as in Excel. A sheet deleted: what names it is #REF!, a name through it the workbook's ([0]!Total), a
-  // 3-D range's end on it moves inward to the next worksheet
+  // one change as every reference, span and area takes it
   TReferenceMap = record
     Change: TReferenceChange;
     Rows, Columns: integer; // a fill's offset
@@ -164,8 +157,7 @@ type
     Unnamed: boolean; // a fill as a sort moves a row: only the references without a sheet's name change
     // tables deleted with the rows or columns (Sales) and table columns (Sales[Q1]): Excel writes #REF! for what names them
     GoneTables: TArray<string>;
-    // the sheet's tables: a range in one's columns over all its data rows grows with rows inserted at its first data row or
-    // its totals row, as the table does
+    // the sheet's tables: a range over all of one's data rows grows as the table does
     Bodies: TArray<TTableBody>;
     // a table resized, nothing moved: its place before, its last data row and its totals row after (ResizedRows)
     Resized: TTableBody;
@@ -188,8 +180,7 @@ type
       const aGone: TArray<string>): TReferenceMap; static;
     // rows of columns aLeft..aRight after the resize: a range from the header or first data row to the end follows it
     function ResizedRows(aLeft, aRight: integer; aRange: boolean; var aLow, aHigh: integer): boolean;
-    // whether the references after a prefix change: aPrefix as written before its ! (Data, 'My Sheet', [1]Data,
-    // Data:Three), '' for none
+    // whether the references after a prefix change: aPrefix as written before its !, '' for none
     function Changes(const aPrefix: string): boolean;
     // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
     function PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
@@ -203,9 +194,7 @@ type
     function Limit: integer;
     // a delete: the last row or column deleted
     function Last: integer;
-    // a span of rows or columns as Excel moves it: one inserted inside grows (aGrowAfter: right after it too, as a format
-    // carries on), a delete shrinks it, the whole sheet's stays, one reaching the last row or column ends by aEnd; False
-    // when nothing is left
+    // a span of rows or columns moved; aGrowAfter: an insert right after it grows it too; False when nothing is left
     function MovedSpan(var aLow, aHigh: integer; aGrowAfter: boolean; aEnd: TSheetEnd = TSheetEnd.seMerged): boolean;
     // a row or column number the same way: 0 when deleted or pushed off the sheet
     function MovedIndex(aIndex: integer): integer;
@@ -248,21 +237,17 @@ type
 
     // a sheet's name as a formula writes it before its !: quoted ('My Sheet', 'A1', 'It''s') when Excel quotes it
     class function QuotedSheet(const aName: string): string; static;
-    // whether a formula's text may name the sheet: its name as a prefix (before !, : or the closing quote), plain or quoted
-    // ('Bob''s'), in any case; a formula that does not read naming it is refused, not kept
+    // whether a formula's text may name the sheet: its name as a prefix, plain or quoted, in any case
     class function MayNameSheet(const aText, aSheet: string): boolean; static;
-    // the columns a structured reference's brackets name ([Sales], [[#This Row],[Sales]], [[Q1]:[Q3]], [@Sales]), their '
-    // escapes undone; # specifiers left out
+    // the columns a structured reference's brackets name, their ' escapes undone; # specifiers left out
     class function TableColumns(const aBrackets: string): TArray<string>; static;
 
-    // Excel's serial numbers: days from 1899-12-30 as TDateTime, but in the 1900 system the serials before 1900-03-01 count a
-    // 1900-02-29 that never was (60 reads as 1900-02-28); a serial below 1 is a time of day
+    // in the 1900 system the serials before 1900-03-01 count a 1900-02-29 that never was; a serial below 1 is a time of day
     class function SerialToDate(aSerial: Double; a1904: boolean): TDateTime; static;
     // False before the system's first day (1900-01-01, 1904-01-01); a TDateTime below 1 is a time of day
     class function DateToSerial(aDate: TDateTime; a1904: boolean; out aSerial: Double): boolean; static;
 
-    // a text's width in pixels at size 11, the widest line: ASCII as Excel's AutoFit measures Aptos Narrow (aFont) or Calibri
-    // (any other font), the rest estimated
+    // a text's width in pixels at size 11, the widest line; any font but Aptos Narrow counts as Calibri
     class function TextPixels(const aText, aFont: string; aBold: boolean): Double; static;
     // Excel's ColumnWidth (characters) in pixels on the screen: whole pixels, 5 of them padding
     class function WidthPixels(aCharacters: Double): integer; static;

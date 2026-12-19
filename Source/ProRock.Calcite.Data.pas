@@ -6,10 +6,7 @@ interface
 
 uses Data.DB, ProRock.Calcite;
 
-// The visible fields, every record from the first: a bold header of DisplayLabel, a row a record, each value as its type
-// (text, a number, a date, a Boolean; null left empty; blobs and other binary fields left out), a number format from the
-// field (its DisplayFormat, a currency, a BCD's decimals, a date's kind), the columns fitted to what they show and the header
-// frozen. The data set is back at its record after. Returns the range written, the header included
+// The visible fields of every record under a bold header (blobs left out); returns the range written, the header included
 function ExportDataSet(aDataSet: TDataSet; aSheet: TWorksheet; const aTopLeft: string = 'A1'): TRange;
 
 implementation
@@ -66,8 +63,7 @@ begin
   end;
 end;
 
-// FormatDateTime's code as Excel's: ddddd is Excel's built-in short date (the reader's order, as Delphi's), n minutes as m,
-// z thousandths as 0, t and tt the times
+// FormatDateTime's code as Excel's; ddddd is Excel's built-in short date
 function DateCode(const aCode: string): string;
 begin
   Result := '';

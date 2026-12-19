@@ -16,17 +16,14 @@ type
 
   TXlsxTables = class abstract
   public
-    // Excel's ListObjects.Add over aArea of aSheet, its first row the header (one row alone takes the empty row under it);
-    // aName '' - Excel's TableN. The table's id; 0 with aWhy when refused, nothing changed then
+    // a table over aArea of aSheet; aName '' - Excel's TableN. The table's id; 0 with aWhy when refused, nothing changed then
     class function Add(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aArea: TArea; const aName: string;
       out aWhy: string): integer; static;
-    // Excel's ListObject.Delete: the table gone, its cells cleared with their formats, what names it #REF!. Why when
-    // refused, nothing changed then
+    // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string; static;
     // Excel's ListObject.Resize: aArea the header and data rows, the totals row where it is now not counted. Why when refused
     class function Resize(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aArea: TArea): string; static;
-    // Excel's totals row shown (the columns' totals, none: empty) or hidden (kept); what is under moves by whole sheet rows,
-    // aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
+    // the totals row shown or hidden; aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
     class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
     // aCount rows before data row aIndex (one past the last: under it); an empty table's first is its insert row; aBeside as ShowTotals'
@@ -310,8 +307,7 @@ begin
     Result := Format('the name "%s" is not one Excel takes: %s', [aName, Result]);
 end;
 
-// a free part beside the sheets' folder, as Excel places them (xl/tables/table1.xml from xl/worksheets/sheet1.xml): its
-// target from the sheet's part
+// a free part beside the sheets' folder: its target from the sheet's part
 function NewTarget(aPackage: TPackageOoxml; const aSheetPart: string): string;
 begin
   var levels: TArray<string> := aSheetPart.Split(['/']);
@@ -432,8 +428,7 @@ begin
     Result := '';
 end;
 
-// the area's cells as Excel's Clear leaves them: no value, the default format - under a formatted row or column an empty
-// cell of its own says so
+// the area's cells as Excel's Clear leaves them: no value, the default format
 procedure ClearCells(aStore: TXlsxSheet; const aArea: TArea);
 begin
   aStore.Objects(True);

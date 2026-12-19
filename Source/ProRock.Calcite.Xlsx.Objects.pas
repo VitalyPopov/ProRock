@@ -7,8 +7,7 @@ interface
 uses ProRock.Calcite.Utility, ProRock.Calcite.Xlsx.Walk;
 
 type
-  // a worksheet's element (its property's name) or a relationship's type (its last segment) as the walk knows it: Handler
-  // moves the references in it through an insert or delete; nil - none there, or refused with Why
+  // a worksheet's element or a relationship's type as the walk knows it; Handler nil: none there, or refused with Why
   TKnownKind = record
     Name: string;
     Handler: TXlsxHandlerClass;
@@ -22,13 +21,11 @@ type
     function Shift: string;
     function DeleteSheet: string;
   public
-    // Excel's Insert and Delete of aMap's rows or columns on aSheet, or its Delete of aSheet (TReferenceMap.SheetDeleted;
-    // a very hidden or the last visible sheet is the caller's to refuse): why when refused, nothing changed then
+    // an insert or delete of aMap's rows or columns on aSheet, or aSheet deleted: why when refused, nothing changed then
     function Run(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
     // tables of aSheet deleted, nothing moved (TReferenceMap.TablesDeleted): a formula naming them gets #REF!; why when refused
     function DropTables(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
-    // what the walk knows, for the coverage test: an insert's or delete's handlers in plan order, every element of
-    // CT_Worksheet, the relationship types
+    // for the coverage test: the handlers in plan order, every element of CT_Worksheet, the relationship types
     class function ShiftOrder: TArray<TXlsxHandlerClass>;
     class function Elements: TArray<TKnownKind>;
     class function Parts: TArray<TKnownKind>;
@@ -49,8 +46,7 @@ type
   TExtensionCT = ProRock.Xmlite.Schema.Ooxml.DmlChart.TExtensionCT;
   {$ENDREGION}
 
-  // the sheet's rows or columns as drawings place objects on them, in EMUs (12700 a point, 9525 a pixel): where one
-  // starts (from 0, as markers count), which one a distance falls in
+  // the sheet's rows or columns as drawings place objects on them, in EMUs, from 0
   TAxis = class
   private
     fDefault: Int64;
@@ -62,8 +58,7 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
-  // the sheet's tables: they fill the walk's map first (the data row a delete keeps, the tables and columns gone, their
-  // bodies); a sheet deleted, the other sheets' tables' formulas naming it
+  // the sheet's tables; they fill the walk's map first
   TTablesHandler = class(TXlsxHandler)
   private type
     // a formula of a table on another sheet, changed
@@ -144,8 +139,7 @@ type
   // every chart's references to cells, on every sheet's and chart sheet's drawings (but a deleted sheet's)
   TChartsHandler = class(TXlsxHandler)
   private type
-    // a chart's reference to cells through the change: its c:f (Index -1), or an extension's element kept as read (Index
-    // in XmlUnknown); the text before and after
+    // a chart's reference through the change: its c:f (Index -1) or an extension's element kept as read (Index in XmlUnknown)
     TChartMove = record
       Part: string;
       Reference: TXmlite;
@@ -170,8 +164,7 @@ type
     function Plan: string; override;
   end;
 
-  // the parts the workbook reaches, by their relationships' types (cParts): one the walk does not know or refuses
-  // refuses the run - an unknown part may name the cells that move
+  // the parts the workbook reaches, by their relationships' types (cParts): an unknown or refused one refuses the run
   TPartsHandler = class(TXlsxHandler)
   public
     function Plan: string; override;
@@ -223,8 +216,7 @@ const
     (Name: 'TableParts'; Handler: TTablesHandler; Why: ''),
     (Name: 'ExtLst'; Handler: TExtensionsHandler; Why: ''));
 
-  // the relationship types from the workbook down; a type not here refuses. A handler refuses what it cannot move yet
-  // (threaded comments, chartEx); the elements refuse embedded objects and controls before their parts matter
+  // the relationship types from the workbook down; a type not here refuses
   cParts: array[0 .. 63] of TKnownKind = (
     (Name: 'worksheet'; Handler: TCellsHandler; Why: ''),
     (Name: 'chartsheet'; Handler: TChartsHandler; Why: ''),
@@ -603,9 +595,7 @@ begin
     aTo.Append(kept.Text).Append(#10);
 end;
 
-// the walk's map without the data row a delete keeps (all the data rows of a table whose header stays deleted: Excel keeps
-// the first of them, emptied, and deletes the rest), with the tables and table columns the change deletes and the tables'
-// bodies, for the formulas naming them; a sheet deleted, all its tables
+// the walk's map with the tables' part: the data row a delete keeps taken out, the tables and columns gone, the bodies
 procedure TTablesHandler.Complete(var aMap: TReferenceMap);
 begin
   var tables: TArray<TXlsxTable> := fStore.Tables;
@@ -660,9 +650,7 @@ begin
   aMap.Bodies := bodies;
 end;
 
-// the sheet's tables as Excel moves them: grown by rows or columns inserted inside (new columns named Column1...; new rows
-// take the calculated columns' formulas), shrunk, gone with all their rows or columns; the totals row deleted, the table
-// keeps none (the map's Totals: shown or hidden); the autofilter, its columns and sort follow
+// the sheet's tables moved, grown, shrunk or gone; the autofilter, its columns and sort follow
 procedure TTablesHandler.ShiftTables;
 begin
   fStore.Objects(True);
@@ -776,8 +764,7 @@ begin
   Result := True;
 end;
 
-// the query's fields after the table's columns moved, as Excel: a deleted column's field among the deleted fields
-// (by its name), an inserted column a field of its own, not bound to the query, in the columns' order
+// the query's fields after the table's columns moved
 procedure TTablesHandler.ShiftQueryFields(aTable: TTableE; const aPart: string);
 begin
   var query: TQueryTableE;
@@ -953,8 +940,7 @@ begin
   end;
 end;
 
-// pivot tables on the sheet moved (gone when deleted whole) and the caches' sources on it grown or shrunk, as Excel does;
-// a source deleted whole keeps its ref, as in Excel
+// pivot tables on the sheet moved and the caches' sources on it grown or shrunk; a source deleted whole keeps its ref
 procedure TPivotsHandler.Apply;
 begin
   if fMap.Change = TReferenceChange.rcSheetDelete then
@@ -1010,8 +996,7 @@ begin
   inherited;
 end;
 
-// the drawings' objects and where they start and end along the shifted axis before the change (fMoves); why for a
-// drawing that does not read
+// the objects' starts and ends along the shifted axis before the change (fMoves); why for a drawing that does not read
 function TDrawingsHandler.Plan: string;
 begin
   Result := '';
@@ -1066,9 +1051,7 @@ begin
   end;
 end;
 
-// the drawings' objects as Excel moves them: move and size with cells (twoCell) - each end with its cell, gone when its
-// rows or columns are deleted whole; move only (oneCell) - its start with its cell, its size kept; free (absolute) -
-// where it was; xdr:oneCellAnchor's start with its cell
+// the drawings' objects moved, each by its anchor's kind
 procedure TDrawingsHandler.Apply;
 begin
   if fMoves.Count = 0 then
@@ -1156,8 +1139,7 @@ type
     Row, Column: integer;
   end;
 
-// the cells of a chart's reference, a range or a bracketed list of them, in order: False for what is not single rows or
-// columns of cells (a name, a 2-D area, #REF!, too many cells)
+// the cells of a chart's reference in order; False for what is not single rows or columns of cells
 function ChartCells(const aText: string; out aCells: TArray<TChartCell>): boolean;
 const
   cMostCells = 65536;
@@ -1208,9 +1190,7 @@ begin
   end;
 end;
 
-// where each cached point of a chart's reference goes when its text changes from aBefore to aAfter through rows or columns
-// of aSheet inserted or deleted: its index then (-1: its cell deleted), aTotal the new reference's cells - as Excel reads
-// them again; False when either text does not list single rows or columns
+// each cached point's index after the reference changed (-1: its cell deleted), aTotal the new count; False: not single rows or columns
 function ChartPoints(const aBefore, aAfter, aSheet: string; const aMap: TReferenceMap;
   out aIndexes: TArray<integer>; out aTotal: integer): boolean;
 
@@ -1274,8 +1254,7 @@ begin
   aData.PtCount.Val := aTotal;
 end;
 
-// a chart's objects that name cells: numRef, strRef and multiLvlStrRef (their c:f), and extensions, whose elements kept as
-// read may name cells too (c15's data labels range, filtered series)
+// a chart's objects that name cells: the references' c:f and extensions' elements kept as read
 procedure ChartReferences(aObject: TBasite; aFound: TList<TXmlite>; aSeen: TDictionary<TBasite, boolean>);
 begin
   if aSeen.ContainsKey(aObject) then
@@ -1344,8 +1323,7 @@ begin
   end;
 end;
 
-// one chart's references through the map, those that change in fMoves: why it, or a reference naming the sheet, does not
-// read; '' else
+// one chart's references through the map, the changed ones in fMoves: why it, or one naming the sheet, does not read
 function TChartsHandler.PlanChart(const aPart: string; aFound: TList<TXmlite>; aSeen: TDictionary<TBasite, boolean>): string;
 begin
   var chart: TChartSpaceE := fBook.Package.Part<TChartSpaceE>(aPart);
@@ -1479,8 +1457,7 @@ begin
   Result := True;
 end;
 
-// why the sheet's notes do not move: threaded comments, a VML drawing with more than notes (Forms controls) or one that does
-// not read, a note pushed off the sheet; '' when nothing stands in the way
+// why the sheet's notes do not move, '' when nothing stands in the way
 function TNotesHandler.Plan: string;
 const
   cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
@@ -1563,9 +1540,7 @@ begin
     end;
 end;
 
-// the notes as Excel moves them: each box by as many rows or columns as its cell moved (never above the first; its offsets
-// kept, its place and size on the axis computed again), gone with its cell; the last one gone, its parts go too. A part is
-// edited only when it changes: one that did not read back exactly still saves
+// the notes' boxes moved with their cells; a part is edited only when it changes: one that did not read back exactly still saves
 procedure TNotesHandler.Apply;
 begin
   var commentsPart, drawingPart: string;
@@ -1797,10 +1772,7 @@ begin
   end;
 end;
 
-// the tables fill the map, every handler plans in the order of Excel's refusals, then they apply in an order of their own:
-// the names (written by the plan's index: before the autofilter drops its hidden name), the rules' formulas (before the
-// conditional formats drop rules), the cells (the rows and axis the rest read), the lists, the cells' formulas, the objects.
-// The sheet's caches are forgotten after the lists and after the formulas: no handler counts on another's Forget
+// the tables fill the map, every handler plans, then they apply: the order matters at every step
 function TXlsxRun.Shift: string;
 begin
   Result := '';
@@ -1848,9 +1820,7 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the sheet's tables fill the map, every handler plans in the order of Excel's refusals (the local names last: they read
-// what the others write), then they apply: the names, the formulas, the charts, the tables' and extensions' formulas, the
-// caches, the sheet
+// the same for a sheet deleted; the local names plan last
 function TXlsxRun.DeleteSheet: string;
 begin
   for var kind: TXlsxHandlerClass in cDeleteSheet do

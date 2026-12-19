@@ -222,9 +222,8 @@ type
       function GetItemByLetters(const aColumns: string): TRange;
     public
       // Excel's AutoFit, estimated: each column as wide as its longest shown value in the range's rows, numbers and dates a
-      // digit wider (too narrow, Excel shows ####). Calcite measures no fonts: Latin letters, digits and signs exact in
-      // Calibri and Aptos Narrow, other fonts as Calibri, other scripts close. A column fitted is shown again, as Excel does;
-      // one with nothing in those rows keeps its width
+      // digit wider. Exact for Latin text in Calibri and Aptos Narrow, close for other fonts and scripts. A column fitted is
+      // shown again, as Excel does; one with nothing in those rows keeps its width
       procedure AutoFit;
 
       property Count: integer read GetCount;
@@ -244,9 +243,8 @@ type
       function GetItem(aIndex: integer): TRange;
       function GetItemByNumbers(const aRows: string): TRange;
     public
-      // Excel's AutoFit: the rows' own heights dropped, Excel fits them to what they show when it opens the file (RowHeight
-      // reads the default until then); hidden rows shown again, as Excel does (on a sheet hiding the rows without
-      // an entry, zeroHeight, those stay hidden)
+      // Excel's AutoFit: the rows' own heights dropped, Excel fits them when it opens the file (RowHeight reads the default
+      // until then); hidden rows are shown again, as Excel does
       procedure AutoFit;
 
       property Count: integer read GetCount;
@@ -312,12 +310,10 @@ type
   public
     // the values gone, as Excel's ClearContents: a cell with a format stays. A merged area touched is cleared whole
     procedure ClearContents;
-    // Excel's Insert and Delete of whole rows or columns (Sheet.Rows['5:7'].Insert, Range['B5'].EntireColumn.Delete): cells,
-    // merged areas, conditional formats, validation, hyperlinks, the autofilter, frozen panes, tables, pivot tables, charts,
-    // drawings and notes move, formulas and names on every sheet change as in Excel; new rows and columns take the format of
-    // the one above or left. EInvalidOpException with nothing changed where Excel refuses (part of an array formula, cells
-    // pushed off the sheet) or for what Calcite does not move yet (the issue names it); cells shifted within rows or
-    // columns: later
+    // Excel's Insert and Delete of whole rows or columns (Sheet.Rows['5:7'].Insert, Range['B5'].EntireColumn.Delete): what is
+    // on the sheet moves, formulas and names on every sheet change as in Excel; new rows and columns take the format of the
+    // one above or left. EInvalidOpException with nothing changed where Excel refuses, or for what Calcite does not move yet
+    // (the issue names it)
     procedure Insert;
     procedure Delete;
 
@@ -885,8 +881,7 @@ begin
   Result.Value.Hidden := aHidden;
 end;
 
-// the side Excel reads for a range's edge: the first cell's, the last column's right, the last row's bottom, the inside
-// ones the first cell's right and bottom
+// the side Excel reads for a range's edge
 function ShownSide(aSheet: TWorksheet; aTop, aLeft, aBottom, aRight: integer; aEdges: TBorderEdges): TBorderLine;
 begin
   var edge: TBorderEdge := beLeft;
@@ -1911,9 +1906,7 @@ begin
   end;
 end;
 
-// why a cell cannot be written as part of aTarget: an array formula not wholly in it (Excel changes one only as a whole), a
-// data table (Excel's what-if analysis fills it), a table's header or totals row (the table's own definition, a header its
-// column's name in formulas), a pivot table (Excel builds it from its cache)
+// why a cell cannot be written as part of aTarget: an array formula not wholly in it, a data table, a table's own row, a pivot table
 function TWorksheet.Blocker(aRow, aColumn: integer; const aTarget: TRange; out aCode, aWhy: string): boolean;
 begin
   Result := True;
@@ -1961,8 +1954,7 @@ begin
   Result := True;
 end;
 
-// aChange written to each cell of the range (one new style for each old one); a whole column's or row's own style too, as
-// Excel formats them: the cells it will have take it. aExisting: only the cells there already
+// aChange written to each cell of the range, a whole column's or row's own style too; aExisting: only the cells there already
 procedure TWorksheet.ApplyStyle(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean);
 begin
   var changed: TDictionary<cardinal, integer> := TDictionary<cardinal, integer>.Create;
@@ -1994,8 +1986,7 @@ begin
   end;
 end;
 
-// aChange for each side the edges give each cell (the inside ones both cells' sides, as Excel writes them), in at most
-// nine areas; the neighbours' sides on the outer edges cleared, as Excel keeps an edge on one cell
+// aChange for each side the edges give each cell; the neighbours' sides on the outer edges cleared, as Excel keeps an edge on one cell
 procedure TWorksheet.ApplyBorders(const aRange: TRange; aEdges: TBorderEdges; const aChange: TFormatChange);
 type
   TBand = record
@@ -2136,8 +2127,7 @@ begin
   Result.fRight := TUtility.cMaxColumn;
 end;
 
-// Excel's AutoFit estimated: the widest shown value of each column in the range's rows, with Excel's 2 pixels of margin
-// (numbers and dates a digit more)
+// Excel's AutoFit estimated: the widest shown value of each column in the range's rows
 procedure TWorksheet.AutoFit(const aRange: TRange);
 begin
   var widths: TArray<Double>;
@@ -2497,8 +2487,7 @@ begin
     fStore.PutFormula(aRow, aColumn, aText);
 end;
 
-// the range as one array formula, written whole or not at all: its first cell holds it, Excel fills the others when it
-// calculates
+// the range as one array formula, written whole or not at all: its first cell holds it
 procedure TWorksheet.WriteArray(const aRange: TRange; const aFormula: string);
 begin
   var text: string;
@@ -3407,9 +3396,6 @@ begin
   for var sheet: TWorksheet in aOther.fSheets do
     sheet.fWorkbook := aOther;
 end;
-
-// a sheet's cells that belong to its tables' and pivot tables' definitions: header and totals rows, pivot tables with their
-// page fields above them
 
 function TWorkbook.Load: boolean;
 var

@@ -23,8 +23,7 @@ type
     property Store: TXlsxSheet read fStore;
   end;
 
-  // one kind of what an insert, a delete or a sheet delete moves: Plan finds what stands in the way ('' when nothing does)
-  // and keeps its moves, Apply makes them and never refuses
+  // one kind of what a change moves: Plan gives why it refuses ('' when nothing does) and keeps its moves, Apply never refuses
   TXlsxHandler = class
   protected
     fWalk: TXlsxWalk;
@@ -73,8 +72,7 @@ type
     property Notes: TList<string> read fNotes;
   end;
 
-  // arrays, spills and data tables in the way, cells pushed off the sheet; then the cells, the rows' and columns' entries,
-  // the spills placed again
+  // the cells, the rows' and columns' entries, the spills
   TCellsHandler = class(TXlsxHandler)
   private type
     // a dynamic array's spilled value, lifted while rows or columns move: its place from the formula's cell
@@ -101,8 +99,7 @@ type
     procedure Apply; override;
   end;
 
-  // every sheet's formulas (a deleted sheet's not): the cells', shared formulas' areas, conditional formats' and
-  // validation's (the rules')
+  // every sheet's formulas (a deleted sheet's not), the rules' too
   TFormulasHandler = class(TXlsxHandler)
   private type
     // a formula's cell through the change: where it is then, its text before and after (stored)
@@ -213,9 +210,7 @@ type
     procedure Apply; override;
   end;
 
-  // the extensions (extLst): rows or columns moved, the sheet's - those naming cells refuse, those it does not know are kept
-  // or dropped (UnknownExtensions); the other sheets' kept as read (x14 conditional formats, validation, sparklines), their
-  // formulas naming the sheet
+  // the extensions (extLst), the changed sheet's and the other sheets'
   TExtensionsHandler = class(TXlsxHandler)
   private type
     // an extension's element kept as read (Index in XmlUnknown), changed
@@ -238,9 +233,7 @@ type
     procedure Written(aTo: TStringBuilder); override;
   end;
 
-  // a sheet deleted, the names local to it: gone, but those another formula names (Data!Total, now [0]!Total), which
-  // Excel keeps as the workbook's; those of the sheets after it count one less. It plans last: it reads every handler's
-  // Written
+  // a sheet deleted: the names local to it; it plans last, as it reads every handler's Written
   TLocalNamesHandler = class(TXlsxHandler)
   private
     fIndex: integer; // the sheet's in the workbook
@@ -252,8 +245,7 @@ type
     procedure Apply; override;
   end;
 
-  // a sheet deleted, the sheet itself: slicers and timelines refused; the active tab and the views, its shared strings,
-  // its parts (and the walk's dropped ones), its entry
+  // a sheet deleted: the sheet itself, its parts and its entry
   TSheetHandler = class(TXlsxHandler)
   private
     fIndex: integer; // the sheet's in the workbook
@@ -264,14 +256,11 @@ type
     procedure Apply; override;
   end;
 
-// an autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft): True when the last
-// filter went with them - Excel then shows the rows it hid
+// an autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft); True: the last filter went
 function ShiftFilterColumns(aFilter: TAutoFilterCT; aOldLeft, aLeft: integer; const aMap: TReferenceMap): boolean;
-// why an autofilter over aArea does not move through aMap ('' when it does): rows through it while it filters, some of its
-// filtered columns deleted while others stay; aKind and aName name it in the message (table, Sales; list, A1:D9)
+// why an autofilter over aArea does not move through aMap ('' when it does); aKind and aName name it in the message
 function FilterRefusal(aFilter: TAutoFilterCT; const aArea: TArea; const aKind, aName: string; const aMap: TReferenceMap): string;
-// an element kept as read with its f and sqref texts (formulas, any prefix) through aMap; False with aWhy when one naming
-// aSheet does not read
+// an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming aSheet does not read
 function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
 
 implementation
@@ -421,8 +410,7 @@ begin
   Result := '';
 end;
 
-// a row inserted as Excel does: the format and height of the row above (not hidden), its cells' styles where they differ
-// from what the new row shows anyway; nil when there is nothing to copy. A totals row: only the cells beside its table
+// a row inserted as the row above; nil when there is nothing to copy
 function TCellsHandler.CopiedRow(aSource: TRowCT; aNumber: integer): TRowCT;
 begin
   var totals: boolean := fMap.Totals <> '';
@@ -460,7 +448,7 @@ begin
     FreeAndNil(Result);
 end;
 
-// the <col> entries moved; a column inserted takes the width and style of the one left of it (not hidden, not a width of 0)
+// the <col> entries moved
 procedure TCellsHandler.ShiftColumnEntries;
 begin
   var sheet: TWorksheetE := fStore.Objects(True);
@@ -594,8 +582,7 @@ begin
   end;
 end;
 
-// the dynamic arrays' spilled values taken out before rows or columns move (Plan let them): Excel spills each again
-// from its formula's cell, the formats stay with the cells
+// the dynamic arrays' spilled values taken out before rows or columns move (Plan let them)
 function TCellsHandler.LiftSpills: TArray<TSpill>;
 begin
   Result := nil;
@@ -668,8 +655,7 @@ begin
   end;
 end;
 
-// Excel fits the rows' automatic heights (ht without customHeight) again when columns move cells or grow a merged area;
-// Calcite drops them, Excel fits them when it opens the file
+// the rows' automatic heights dropped when columns move cells or grow a merged area: Excel fits them on open
 procedure TCellsHandler.FitAgain;
 begin
   if fMap.ByRows then
@@ -744,11 +730,6 @@ begin
     Result := Format('a filtered column of a %s (%s) deleted while other filters stay: Excel shows the rows only that ' +
       'filter hid, which Calcite does not work out - clear the filter first', [aKind, aName]);
 end;
-
-// what the sheet lists by address, as Excel moves it: merged areas (one left with a cell unmerged), conditional formats and
-// validation (grown by a row or column inserted right after them), hyperlinks, the autofilter (gone with its header row)
-// and its sort, ignored errors, protected ranges, page breaks, frozen panes (never fewer than one row or column), the
-// dimension
 
 // a sort's areas and conditions moved: False when nothing is left
 function SortKept(aSort: TSortStateCT; const aMap: TReferenceMap): boolean;
@@ -1119,8 +1100,7 @@ begin
   inherited;
 end;
 
-// a formula of aSheet through aMap (the sheet's copy of the walk's), in aResult: False with aWhy when one that may name the
-// changed sheet does not read; aCells as ShiftFormula tells
+// a formula of aSheet through aMap; False with aWhy when it may name the changed sheet and does not read; aCells as ShiftFormula tells
 function TFormulasHandler.Changed(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aText, aWhere: string;
   out aResult, aWhy: string; out aCells: boolean): boolean;
 begin
@@ -1168,8 +1148,7 @@ begin
   aCells := cells or (aCell.F.T <> stcftNormal);
 end;
 
-// aSheet's formulas through the walk's map: each cell's that stays, its place and text then; shared formulas' areas by si;
-// then its rules'. Why one that may name the changed sheet does not read, '' when all do
+// aSheet's formulas through the walk's map, then its rules': why one that may name the changed sheet does not read, '' when all do
 function TFormulasHandler.PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
 begin
   Result := '';
@@ -1267,8 +1246,7 @@ begin
   end;
 end;
 
-// a formula of its own written; aShifted (its sheet's rows or columns moved), an array's area too: a dynamic array spilled
-// again from its cell, as large as before
+// a formula of its own written; aShifted: its sheet's rows or columns moved, a dynamic array is spilled again from its cell
 procedure TFormulasHandler.ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
 begin
   var formula: TCellFormulaCT := aMove.Cell.F;
@@ -1292,8 +1270,7 @@ begin
       formula.Ref := area.CellsAddress;
 end;
 
-// a shared formula's cells (aMembers, indexes in aMoves) written: it stays one while they still fill from its first cell's
-// text (that cell gone, the next one is first) and it names no #REF! (Excel makes those plain), else each cell gets its own
+// a shared formula's cells (aMembers, indexes in aMoves) written: as one while it can stay shared, else a formula each
 procedure TFormulasHandler.ApplyShared(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aSi: cardinal;
   aMembers: TList<integer>; aRefs: TDictionary<cardinal, string>; aShifted: boolean);
 begin
@@ -1368,8 +1345,7 @@ begin
   end;
 end;
 
-// a dynamic array whose formula now names #REF!: its spill folded into its cell, as Excel calculates it; #REF! its value
-// when the formula is #REF! alone (Data!#REF!), else the value as read - Excel calculates it on open (IFERROR(...,"x"))
+// a dynamic array whose formula now names #REF!: its spill folded into its cell
 procedure TFormulasHandler.FoldSpills(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>);
 begin
   for var move: TFormulaMove in aMoves do
@@ -1526,8 +1502,7 @@ begin
     objects.Clear('ExtLst');
 end;
 
-// rows or columns moved, the sheet's own extensions first; then why another sheet's formula naming it does not read, ''
-// when all do
+// the sheet's own extensions first, then the other sheets' formulas naming it: why one refuses, '' when none
 function TExtensionsHandler.Plan: string;
 begin
   if fMap.Change <> TReferenceChange.rcSheetDelete then
@@ -1661,8 +1636,7 @@ begin
   Result := '';
 end;
 
-// the active sheet deleted: the next visible one (else the one before) active and selected, as Excel does; the views' tabs
-// after it one less
+// the active sheet deleted: another one active and selected, the views' tabs after it one less
 procedure TSheetHandler.ShowAnother;
 begin
   var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
