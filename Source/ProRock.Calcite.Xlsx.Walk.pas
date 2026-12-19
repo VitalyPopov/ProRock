@@ -422,17 +422,18 @@ begin
 end;
 
 // a row inserted as Excel does: the format and height of the row above (not hidden), its cells' styles where they differ
-// from what the new row shows anyway; nil when there is nothing to copy
+// from what the new row shows anyway; nil when there is nothing to copy. A totals row: only the cells beside its table
 function TCellsHandler.CopiedRow(aSource: TRowCT; aNumber: integer): TRowCT;
 begin
+  var totals: boolean := fMap.Totals <> '';
   Result := TRowCT.Create;
   Result.R := aNumber;
-  if aSource.CustomFormat then
+  if aSource.CustomFormat and not totals then
   begin
     Result.S := aSource.S;
     Result.CustomFormat := True;
   end;
-  if aSource.CustomHeight then
+  if aSource.CustomHeight and not totals then
   begin
     Result.Ht := aSource.Ht;
     Result.CustomHeight := True;
@@ -442,6 +443,8 @@ begin
   for var cell: TCellCT in aSource.C do
   begin
     var column: integer := TUtility.ColumnOf(cell.R);
+    if totals and (column >= fMap.TotalsLeft) and (column <= fMap.TotalsRight) then
+      Continue;
     var shown: cardinal := fStore.ColumnStyle(column);
     if Result.CustomFormat then
       shown := Result.S;

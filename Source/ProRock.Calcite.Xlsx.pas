@@ -79,6 +79,7 @@ type
     function StyleFill(aStyle: cardinal): TFillCT;
     function StyleBorder(aStyle: cardinal): TBorderCT;
     function ColorOf(aColor: TColorCT; aDefault: TColor): TColor;
+    function DxfFont(aFont: TFontCT; var aFormat: TCellFormat): TAspects;
     function ReadFormat(aStyle: cardinal): TCellFormat;
     procedure Forget;
   public
@@ -127,6 +128,8 @@ type
     // aStyle with aFormat's aspects (a border's on aSides) that differ from its own written, found in cellXfs by content or
     // added; aStyle itself when none differs; -1 when there are no styles
     function ChangedStyle(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): integer;
+    // differential format aDxf (a table's) as a write for ChangedStyle, laid over the one given: what it names replaces it
+    procedure DxfOver(aDxf: cardinal; var aFormat: TCellFormat; var aSides: TCellSides; var aAspects: TAspects);
     function DateStyle(aStyle: cardinal; aFormat: integer): integer;
     function FormatId(const aCode: string): integer;
     // a style as Excel reads it (one beyond cellXfs as the first); kept
@@ -979,6 +982,120 @@ begin
     if line or color then
       Exit(Result + aAspects * cBorderAspects);
   end;
+end;
+
+// a dxf's font: what it names
+function TXlsxBook.DxfFont(aFont: TFontCT; var aFormat: TCellFormat): TAspects;
+begin
+  Result := [];
+  if aFont.Name.Count > 0 then
+  begin
+    aFormat.FontName := aFont.Name[0].Val;
+    Include(Result, asFontName);
+  end;
+  if aFont.Sz.Count > 0 then
+  begin
+    aFormat.FontSize := aFont.Sz[0].Val;
+    Include(Result, asFontSize);
+  end;
+  if aFont.Color.Count > 0 then
+  begin
+    aFormat.FontColor := TColors.SysDefault;
+    if not aFont.Color[0].Auto then
+      aFormat.FontColor := ColorOf(aFont.Color[0], 0);
+    Include(Result, asFontColor);
+  end;
+  if aFont.B.Count > 0 then
+  begin
+    aFormat.Bold := IsOn(aFont.B);
+    Include(Result, asBold);
+  end;
+  if aFont.I.Count > 0 then
+  begin
+    aFormat.Italic := IsOn(aFont.I);
+    Include(Result, asItalic);
+  end;
+  if aFont.Strike.Count > 0 then
+  begin
+    aFormat.Strikethrough := IsOn(aFont.Strike);
+    Include(Result, asStrikethrough);
+  end;
+  if aFont.U.Count > 0 then
+  begin
+    aFormat.Underline := cUnderlines[aFont.U[0].Val];
+    Include(Result, asUnderline);
+  end;
+end;
+
+procedure TXlsxBook.DxfOver(aDxf: cardinal; var aFormat: TCellFormat; var aSides: TCellSides; var aAspects: TAspects);
+begin
+  if fStylesPart.IsEmpty then
+    Exit;
+  var styles: TStyleSheetE := fPackage.Part<TStyleSheetE>(fStylesPart);
+  if not styles.IsPresent('Dxfs') or (aDxf >= cardinal(styles.Dxfs.Dxf.Count)) then
+    Exit;
+  var dxf: TDxfCT := styles.Dxfs.Dxf[aDxf];
+  if dxf.IsPresent('NumFmt') then
+  begin
+    aFormat.NumberFormat := BuiltInFormat(dxf.NumFmt.NumFmtId);
+    if dxf.NumFmt.FormatCode <> '' then
+      aFormat.NumberFormat := ShownFormat(DecodeText(dxf.NumFmt.FormatCode));
+    Include(aAspects, asNumberFormat);
+  end;
+  if dxf.IsPresent('Font') then
+    aAspects := aAspects + DxfFont(dxf.Font, aFormat);
+  if dxf.IsPresent('Fill') and dxf.Fill.IsPresent('PatternFill') then
+  begin // not a cell's fill: no pattern type is solid, and a solid one's color is the background
+    var pattern: TPatternFillCT := dxf.Fill.PatternFill;
+    if pattern.Present[@pattern.PatternType] and (pattern.PatternType = stptbNone) then
+    begin
+      aFormat.FillColor := TColors.SysNone;
+      Include(aAspects, asFillColor);
+    end
+    else if pattern.IsPresent('BgColor') and not pattern.BgColor.Auto then
+    begin
+      aFormat.FillColor := ColorOf(pattern.BgColor, $FFFFFF);
+      Include(aAspects, asFillColor);
+    end;
+  end;
+  if dxf.IsPresent('Alignment') then
+  begin
+    var alignment: TCellAlignmentCT := dxf.Alignment;
+    if alignment.Present[@alignment.Horizontal] then
+    begin
+      aFormat.HorizontalAlignment := THAlign(Ord(alignment.Horizontal));
+      Include(aAspects, asHorizontalAlignment);
+    end;
+    if alignment.Present[@alignment.Vertical] then
+    begin
+      aFormat.VerticalAlignment := TVAlign(Ord(alignment.Vertical));
+      Include(aAspects, asVerticalAlignment);
+    end;
+    if alignment.Present[@alignment.WrapText] then
+    begin
+      aFormat.WrapText := alignment.WrapText;
+      Include(aAspects, asWrapText);
+    end;
+  end;
+  if not dxf.IsPresent('Border') then
+    Exit;
+  for var side: TCellSide := Low(TCellSide) to High(TCellSide) do
+    if dxf.Border.IsPresent(SideName(side)) and SideOf(dxf.Border, side).Present[@SideOf(dxf.Border, side).Style] then
+    begin // a side without a style names nothing
+      var named: TBorderPrCT := SideOf(dxf.Border, side);
+      Include(aSides, side);
+      aFormat.Borders[side] := cNoLine;
+      if named.Style <> stbsNone then
+      begin
+        aFormat.Borders[side].LineStyle := cBorderLines[named.Style];
+        aFormat.Borders[side].Weight := cBorderWeights[named.Style];
+        aFormat.Borders[side].Color := TColors.SysDefault;
+        if named.IsPresent('Color') and not named.Color.Auto then
+          aFormat.Borders[side].Color := ColorOf(named.Color, 0);
+      end;
+    end;
+  if aSides <> [] then
+    aAspects := aAspects + cBorderAspects;
 end;
 
 // aStyle with the number format aFormat; -1 when there are no styles. Asked for each date written: kept

@@ -172,6 +172,7 @@ type
     ResizedTo, TotalsTo: integer;
     // a table's part: the row inserted under it shows its totals row, the row deleted hides it (labels and functions kept)
     Totals: string;
+    TotalsLeft, TotalsRight: integer; // its columns: there the new row is no copy and no list by address grows over it
     // a table's part without a totals row: the rows inserted right under its last row are its new data rows
     Grown: string;
     // rows inserted are as the row under them, not above (its format, the lists by address that grow): a table's new first rows
@@ -781,7 +782,8 @@ begin
         area.Bottom := Min(area.Bottom + Count, TUtility.cMaxRow);
         text := area.CellsAddress;
       end
-      else if MovedArea(area, aGrowAfter and not LikeBelow, aEnd) then
+      else if MovedArea(area, aGrowAfter and not LikeBelow and
+        ((Totals = '') or (area.Left < TotalsLeft) or (area.Right > TotalsRight)), aEnd) then
         text := area.CellsAddress
       else
         text := '';

@@ -590,6 +590,46 @@ begin
     end, False);
 end;
 
+// column aIndex's total cell takes the look the part remembers for it (Excel's totalsRowDxfId): the table's, the column's over it
+procedure TotalLook(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aIndex: integer);
+var
+  format: TCellFormat;
+  sides: TCellSides;
+  aspects: TAspects;
+begin
+  var table: TTableE := aTable.Table;
+  var column: TTableColumnCT := table.TableColumns.TableColumn[aIndex];
+  format := Default(TCellFormat);
+  sides := [];
+  aspects := [];
+  if table.Present[@table.TotalsRowDxfId] then
+    aBook.DxfOver(table.TotalsRowDxfId, format, sides, aspects);
+  if column.Present[@column.TotalsRowDxfId] then
+    aBook.DxfOver(column.TotalsRowDxfId, format, sides, aspects);
+  if aspects = [] then
+    Exit;
+  aStore.SetStyles(TArea.Make(aTable.Area.Bottom, aTable.Area.Left + aIndex, aTable.Area.Bottom, aTable.Area.Left + aIndex),
+    function(aStyle: cardinal): cardinal
+    begin
+      Result := aStyle;
+      var changed: integer := aBook.ChangedStyle(aStyle, aspects, sides, format);
+      if changed >= 0 then
+        Result := cardinal(changed);
+    end, False);
+end;
+
+// the sheet row inserted under aTable for its totals row, or its totals row deleted
+function TotalsMap(const aSheet: string; const aTable: TXlsxTable; aShow: boolean): TReferenceMap;
+begin
+  if aShow then
+    Result := TReferenceMap.Inserted(aSheet, True, aTable.Area.Bottom + 1, 1)
+  else
+    Result := TReferenceMap.Deleted(aSheet, True, aTable.Area.Bottom, 1);
+  Result.Totals := aTable.Part;
+  Result.TotalsLeft := aTable.Area.Left;
+  Result.TotalsRight := aTable.Area.Right;
+end;
+
 class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
   out aBeside: string): string;
 begin
@@ -617,11 +657,7 @@ begin
           'not move the table''s columns alone yet', [Result]));
     end;
     aBeside := Beside(book, store, found, found.Area.Bottom + 1);
-    var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, True, found.Area.Bottom + 1, 1);
-    if not aShow then
-      map := TReferenceMap.Deleted(aSheet.Name, True, found.Area.Bottom, 1);
-    map.Totals := found.Part;
-    Result := aRun.Run(aSheet, map);
+    Result := aRun.Run(aSheet, TotalsMap(aSheet.Name, found, aShow));
     if Result <> '' then
     begin
       aBeside := '';
@@ -661,7 +697,10 @@ begin
   begin
     store.FindTable(aId, True, found);
     for var index := 0 to found.ColumnCount - 1 do
+    begin
       WriteTotal(book, store, found, index);
+      TotalLook(book, store, found, index);
+    end;
     store.Forget;
   end;
   book.ValueChanged;
