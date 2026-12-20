@@ -21,8 +21,6 @@ type
       out aWhy: string): integer; static;
     // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string; static;
-    // Excel's ListObject.Resize: aArea the header and data rows, the totals row where it is now not counted. Why when refused
-    class function Resize(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aArea: TArea): string; static;
     // the totals row shown or hidden; aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
     class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
@@ -205,14 +203,14 @@ begin
   UniqueNames(aNames, nil);
 end;
 
-// what stands in the way of a table over aArea, or ''; aOwn: its id, 0 - a new one, which takes merged areas inside apart
-function AreaBlocker(aStore: TXlsxSheet; const aArea: TArea; aOwn: integer; aMerged: boolean): string;
+// what stands in the way of a new table over aArea, or ''; it takes merged areas inside apart
+function AreaBlocker(aStore: TXlsxSheet; const aArea: TArea): string;
 begin
   Result := '';
   for var table: TXlsxTable in aStore.Tables do
     if not table.Reads then
       Exit(Format('a table of the sheet does not read (%s)', [table.Part]))
-    else if (table.Id <> aOwn) and table.Area.Overlaps(aArea) then
+    else if table.Area.Overlaps(aArea) then
       Exit('A table can''t overlap another table.');
   if aStore.AreasOver(akPivot, aArea) <> nil then
     Exit('A table cannot overlap a range that contains a PivotTable report, query results, protected cells or another table.');
@@ -221,10 +219,7 @@ begin
       if (kind = akDataTable) or (formula.Bottom > formula.Top) or (formula.Right > formula.Left) then
         Exit('Multi-cell array formulas aren''t allowed in tables.');
   for var merged: TArea in aStore.AreasOver(akMerge, aArea) do
-    if aMerged then
-      Exit(Format('Cannot complete operation: A table cannot overlap with a PivotTable report, query results, a table, ' +
-        'merged cells, or an XML mapping. (the merged area %s)', [merged.CellsAddress]))
-    else if not aArea.Contains(merged) then
+    if not aArea.Contains(merged) then
       Exit(Format('the merged area %s crosses the table''s edge: Excel grows the table over it, Calcite does not',
         [merged.CellsAddress]));
   var sheet: TWorksheetE := aStore.Objects(False);
@@ -250,7 +245,7 @@ begin
           'Calcite does not', [TUtility.CellName(aArea.Bottom, column)]));
     end;
   end;
-  Result := AreaBlocker(aStore, aArea, 0, False);
+  Result := AreaBlocker(aStore, aArea);
 end;
 
 // a table as Excel makes one: the header row, no totals row, a filter over all of it, Excel's default style; aEmpty: no rows yet
@@ -476,8 +471,8 @@ begin
   store.Forget;
 end;
 
-// the first thing in aStrip a moved row would carry: what and where; aOwn: the table's own area not counted
-function ThingIn(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; aOwn: boolean; out aWhat, aWhere: string): boolean;
+// the first thing in aStrip a moved row would carry: what and where
+function ThingIn(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; out aWhat, aWhere: string): boolean;
 const
   cKinds: array[TAreaKind] of string = ('an array formula', 'an array formula', 'a data table', 'a table', '', 'a pivot table',
     'a merged area');
@@ -491,7 +486,7 @@ begin
     Exit;
   end;
   for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
-    if (cKinds[kind] <> '') and not (aOwn and (kind = akTable)) then
+    if cKinds[kind] <> '' then
       for var area: TArea in aStore.AreasOver(kind, aStrip) do
       begin
         aWhat := cKinds[kind];
@@ -514,24 +509,14 @@ begin
   Result := False;
 end;
 
-// the first thing in aStrip a totals row would move, told by aNotYet (what, where), or ''; aOwn: the table's own rows
-function StripBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; const aNotYet: string; aOwn: boolean): string;
-begin
-  var what, where: string;
-  if ThingIn(aBook, aStore, aStrip, aOwn, what, where) then
-    Result := Format(aNotYet, [what, where])
-  else
-    Result := '';
-end;
-
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
 function Beside(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aRow: integer;
   aBottom: integer = TUtility.cMaxRow): string;
 begin
   var what, where: string;
-  if (aTable.Area.Left > 1) and ThingIn(aBook, aStore, TArea.Make(aRow, 1, aBottom, aTable.Area.Left - 1), False, what, where) or
+  if (aTable.Area.Left > 1) and ThingIn(aBook, aStore, TArea.Make(aRow, 1, aBottom, aTable.Area.Left - 1), what, where) or
     (aTable.Area.Right < TUtility.cMaxColumn) and ThingIn(aBook, aStore, TArea.Make(aRow, aTable.Area.Right + 1, aBottom,
-    TUtility.cMaxColumn), False, what, where) then
+    TUtility.cMaxColumn), what, where) then
     Result := Format('%s (%s)', [what, where])
   else
     Result := '';
@@ -542,9 +527,9 @@ function Along(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; a
   aRight: integer = TUtility.cMaxColumn): string;
 begin
   var what, where: string;
-  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), False, what,
+  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), what,
     where) or (aTable.Area.Bottom < TUtility.cMaxRow) and ThingIn(aBook, aStore, TArea.Make(aTable.Area.Bottom + 1, aColumn,
-    TUtility.cMaxRow, aRight), False, what, where) then
+    TUtility.cMaxRow, aRight), what, where) then
     Result := Format('%s (%s)', [what, where])
   else
     Result := '';
@@ -659,7 +644,7 @@ begin
   var totals: TArea := TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right);
   var what, where: string;
   var moves: boolean := (found.Area.Bottom < TUtility.cMaxRow) and ThingIn(book, store, TArea.Make(found.Area.Bottom + 1,
-    found.Area.Left, TUtility.cMaxRow, found.Area.Right), False, what, where);
+    found.Area.Left, TUtility.cMaxRow, found.Area.Right), what, where);
   if moves then
   begin // Excel moves what is under the table in its columns; Calcite the whole sheet rows
     if not aShow then
@@ -955,313 +940,6 @@ begin
     end;
   Result := 'the column is no longer in the table';
 end;
-
-{$REGION 'the resize'}
-
-type
-  // a resize worked out: the table's place before and after, its first data row, its last one before and after
-  TResizePlan = record
-    Was, Area: TArea;
-    DataTop, WasData, Data: integer;
-    Totals: boolean;
-    function Kept(aColumn: integer): boolean;
-  end;
-
-function TResizePlan.Kept(aColumn: integer): boolean;
-begin
-  Result := (aColumn >= Was.Left) and (aColumn <= Was.Right);
-end;
-
-// Excel's reading of aArea: the header and the data rows, the totals row where it is now not counted. Why, or ''
-function PlanResize(const aTable: TXlsxTable; const aArea: TArea; out aPlan: TResizePlan): string;
-begin
-  aPlan := Default(TResizePlan);
-  aPlan.Was := aTable.Area;
-  aPlan.DataTop := aTable.DataTop;
-  aPlan.WasData := aTable.DataBottom;
-  aPlan.Totals := aTable.DataBottom < aTable.Area.Bottom;
-  aPlan.Data := aArea.Bottom;
-  if aPlan.Totals and (aArea.Bottom >= aTable.Area.Bottom) then
-    Dec(aPlan.Data);
-  if (aArea.Top <> aTable.Area.Top) or (aArea.Left > aTable.Area.Right) or (aArea.Right < aTable.Area.Left) or
-    (aPlan.Data < aPlan.DataTop) then
-    Exit('This range won''t work because it doesn''t align with the existing table. The table requires headers to remain ' +
-      'in the same row and include at least one row of data, and the new range should overlap the existing table.');
-  aPlan.Area := TArea.Make(aArea.Top, aArea.Left, aPlan.Data + Ord(aPlan.Totals), aArea.Right);
-  if aPlan.Area.Bottom > TUtility.cMaxRow then
-    Exit('the totals row would be past the sheet''s last row');
-  Result := '';
-end;
-
-// what stands in the way of the resize, '' when nothing does
-function ResizeBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; const aPlan: TResizePlan): string;
-const
-  cInTheWay = 'in the totals row''s way is %s (%s): Excel moves those cells past the row, Calcite does not yet';
-begin
-  if aTable.Table.TableType <> stttWorksheet then
-    Exit('the table is fed by a query or an XML map: Calcite does not resize one yet');
-  Result := AreaBlocker(aStore, aPlan.Area, aTable.Id, True);
-  if Result <> '' then
-    Exit;
-  if aTable.Table.IsPresent('AutoFilter') then
-  begin
-    var leaving, staying: boolean;
-    leaving := False;
-    staying := False;
-    for var filtered: TFilterColumnCT in aTable.Table.AutoFilter.FilterColumn do
-      if (aPlan.Was.Left + integer(filtered.ColId) >= aPlan.Area.Left) and
-        (aPlan.Was.Left + integer(filtered.ColId) <= aPlan.Area.Right) then
-        staying := True
-      else
-        leaving := True;
-    if leaving and staying then
-      Exit('a filtered column would leave the table while another one filters: clear the filter first');
-  end;
-  if not aPlan.Totals then
-    Exit;
-  var left: integer := Min(aPlan.Was.Left, aPlan.Area.Left);
-  var right: integer := Max(aPlan.Was.Right, aPlan.Area.Right);
-  if aPlan.Data > aPlan.WasData then
-    Exit(StripBlocker(aBook, aStore, TArea.Make(aPlan.Was.Bottom + 1, left, aPlan.Area.Bottom, right), cInTheWay, False));
-  if aPlan.Data < aPlan.WasData then
-    Exit(StripBlocker(aBook, aStore, TArea.Make(aPlan.Data + 1, left, aPlan.WasData, right), cInTheWay, True));
-  for var column := aPlan.Area.Left to aPlan.Area.Right do
-  begin
-    var cell: TCellCT := aStore.FindCell(aPlan.Area.Bottom, column);
-    if not aPlan.Kept(column) and (cell <> nil) and HasValue(cell) then
-      Exit(Format('%s is not empty where a new column meets the totals row: Excel keeps it as the total, Calcite does not yet',
-        [TUtility.CellName(aPlan.Area.Bottom, column)]));
-  end;
-end;
-
-// the resized table's columns' names: the kept ones', the new ones' from their header cells as Excel names them. Why, or ''
-function ResizedNames(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; const aPlan: TResizePlan;
-  out aNames: TArray<string>): string;
-begin
-  Result := '';
-  var kept: TArray<boolean>;
-  SetLength(aNames, aPlan.Area.Right - aPlan.Area.Left + 1);
-  SetLength(kept, Length(aNames));
-  for var index := 0 to High(aNames) do
-  begin
-    var column: integer := aPlan.Area.Left + index;
-    kept[index] := aPlan.Kept(column);
-    if kept[index] then
-      aNames[index] := aTable.ColumnName(column - aPlan.Was.Left)
-    else if (aPlan.DataTop > aPlan.Area.Top) and not HeaderText(aBook, aStore, aPlan.Area.Top, column, aNames[index], Result) then
-      Exit;
-  end;
-  UniqueNames(aNames, kept);
-end;
-
-// the columns leaving the table as a reference map names them: Sales[Q1]
-function GoneColumns(const aTable: TXlsxTable; const aPlan: TResizePlan): TArray<string>;
-begin
-  Result := nil;
-  var stored: string := DecodeText(string(aTable.Table.Name));
-  for var index := 0 to aTable.ColumnCount - 1 do
-    if (aPlan.Was.Left + index < aPlan.Area.Left) or (aPlan.Was.Left + index > aPlan.Area.Right) then
-    begin
-      Result := Result + [Format('%s[%s]', [aTable.Name, aTable.ColumnName(index)])];
-      if not AnsiSameText(stored, aTable.Name) then
-        Result := Result + [Format('%s[%s]', [stored, aTable.ColumnName(index)])];
-    end;
-end;
-
-// the table's columns over its new place: the kept ones as they are, the new ones aNames' with the next ids, as Excel gives
-procedure ResizeColumns(const aTable: TXlsxTable; const aPlan: TResizePlan; const aNames: TArray<string>);
-begin
-  var columns: TTableColumnCTList := aTable.Table.TableColumns.TableColumn;
-  var id: cardinal := 0;
-  for var column: TTableColumnCT in columns do
-    if column.Id > id then
-      id := column.Id;
-  for var index := columns.Count - 1 downto 0 do
-    if (aPlan.Was.Left + index < aPlan.Area.Left) or (aPlan.Was.Left + index > aPlan.Area.Right) then
-      columns.Delete(index);
-  for var index := 0 to High(aNames) do
-    if not aPlan.Kept(aPlan.Area.Left + index) then
-    begin
-      var column: TTableColumnCT := TTableColumnCT.Create;
-      Inc(id);
-      column.Id := id;
-      column.Name := EncodeText(aNames[index]);
-      columns.Insert(index, column);
-    end;
-  aTable.Table.TableColumns.Count := columns.Count;
-  aTable.Table.TableColumns.SetPresent(@aTable.Table.TableColumns.Count);
-end;
-
-procedure ShowRows(aStore: TXlsxSheet; aTop, aBottom: integer);
-begin
-  if aTop > aBottom then
-    Exit;
-  var change: TAxisChange := Default(TAxisChange);
-  change.Aspects := [axHidden];
-  change.Value.Hidden := False;
-  aStore.ApplyAxis(True, aTop, aBottom, change);
-end;
-
-// the autofilter over the new rows and columns; rows leaving a filtered table are shown. Excel filters again, Calcite not
-procedure ResizeFilter(aStore: TXlsxSheet; const aTable: TXlsxTable; const aPlan: TResizePlan);
-begin
-  if not aTable.Table.IsPresent('AutoFilter') then
-    Exit;
-  var filter: TAutoFilterCT := aTable.Table.AutoFilter;
-  filter.Ref := TArea.Make(aPlan.Area.Top, aPlan.Area.Left, aPlan.Data, aPlan.Area.Right).CellsAddress;
-  if filter.FilterColumn.Count = 0 then
-    Exit;
-  for var index := filter.FilterColumn.Count - 1 downto 0 do
-  begin
-    var column: integer := aPlan.Was.Left + integer(filter.FilterColumn[index].ColId);
-    if (column < aPlan.Area.Left) or (column > aPlan.Area.Right) then
-      filter.FilterColumn.Delete(index)
-    else
-      filter.FilterColumn[index].ColId := column - aPlan.Area.Left;
-  end;
-  if filter.FilterColumn.Count = 0 then
-    ShowRows(aStore, aPlan.DataTop, Max(aPlan.Data, aPlan.WasData))
-  else
-    ShowRows(aStore, aPlan.Data + 1, aPlan.WasData);
-end;
-
-// the recorded sort over the new data rows; a key whose column left is gone. Excel sorts again, Calcite does not
-procedure ResizeSort(const aTable: TXlsxTable; const aPlan: TResizePlan);
-begin
-  if not aTable.Table.IsPresent('SortState') then
-    Exit;
-  var sort: TSortStateCT := aTable.Table.SortState;
-  sort.Ref := TArea.Make(aPlan.DataTop, aPlan.Area.Left, aPlan.Data, aPlan.Area.Right).CellsAddress;
-  for var index := sort.SortCondition.Count - 1 downto 0 do
-  begin
-    var key: TArea;
-    if TArea.TryParse(sort.SortCondition[index].Ref, key) and (key.Left = key.Right) and (key.Left >= aPlan.Area.Left) and
-      (key.Left <= aPlan.Area.Right) then
-      sort.SortCondition[index].Ref := TArea.Make(aPlan.DataTop, key.Left, aPlan.Data, key.Left).CellsAddress
-    else
-      sort.SortCondition.Delete(index);
-  end;
-  if sort.SortCondition.Count = 0 then
-    aTable.Table.Clear('SortState');
-end;
-
-// the new data rows: a column in one format all the way down gives it to them, a calculated one its formula to empty cells
-procedure FillNewRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aPlan: TResizePlan);
-begin
-  for var column := Max(aPlan.Was.Left, aPlan.Area.Left) to Min(aPlan.Was.Right, aPlan.Area.Right) do
-  begin
-    var style: cardinal := aStore.EffectiveStyle(aPlan.DataTop, column);
-    var same: boolean := style <> 0;
-    for var row := aPlan.DataTop + 1 to aPlan.WasData do
-      same := same and (aStore.EffectiveStyle(row, column) = style);
-    if same then
-      StyleCells(aStore, TArea.Make(aPlan.WasData + 1, column, aPlan.Data, column), style);
-    var entry: TTableColumnCT := aTable.Table.TableColumns.TableColumn[column - aPlan.Area.Left];
-    if not entry.IsPresent('CalculatedColumnFormula') or entry.CalculatedColumnFormula.&Array then
-      Continue;
-    var text: string := DecodeText(entry.CalculatedColumnFormula.XmlValue);
-    for var row := aPlan.WasData + 1 to aPlan.Data do
-    begin
-      var value: Variant;
-      var filled, why: string;
-      if (aStore.ValueAt(row, column, value) = cvEmpty) and not aStore.FormulaText(row, column, filled) and
-        ShiftFormula(text, TReferenceMap.Fill(row - aPlan.DataTop, 0), filled, why) then
-        aStore.PutFormula(row, column, filled);
-    end;
-  end;
-end;
-
-// the sheet's conditional formats and validations over the table's data rows follow them, as in Excel
-procedure ResizeAreas(aStore: TXlsxSheet; const aMap: TReferenceMap);
-
-  function Moved(const aSqref: string): string;
-  begin
-    Result := '';
-    for var item: string in aSqref.Split([' '], TStringSplitOptions.ExcludeEmpty) do
-    begin
-      var area: TArea;
-      var text: string := item;
-      if TArea.TryParse(item, area) and aMap.ResizedRows(area.Left, area.Right, True, area.Top, area.Bottom) then
-        text := area.CellsAddress;
-      if Result <> '' then
-        Result := Result + ' ';
-      Result := Result + text;
-    end;
-  end;
-
-begin
-  var sheet: TWorksheetE := aStore.Objects(True);
-  for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
-    formatting.Sqref := Moved(formatting.Sqref);
-  if sheet.IsPresent('DataValidations') then
-    for var validation: TDataValidationCT in sheet.DataValidations.DataValidation do
-      validation.Sqref := Moved(validation.Sqref);
-end;
-
-// the totals row from its old place to the new one, a kept column's cell in its format; the old row is a plain one then
-procedure MoveTotals(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; const aPlan: TResizePlan;
-  const aStyles: TArray<cardinal>);
-begin
-  for var index := 0 to aTable.ColumnCount - 1 do
-  begin
-    var column: integer := aPlan.Area.Left + index;
-    if aPlan.Kept(column) and (aStore.EffectiveStyle(aPlan.Area.Bottom, column) <> aStyles[column - aPlan.Was.Left]) then
-      StyleCells(aStore, TArea.Make(aPlan.Area.Bottom, column, aPlan.Area.Bottom, column), aStyles[column - aPlan.Was.Left]);
-    WriteTotal(aBook, aStore, aTable, index);
-  end;
-end;
-
-class function TXlsxTables.Resize(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aArea: TArea): string;
-begin
-  var store: TXlsxSheet := aSheet.Store;
-  var found: TXlsxTable;
-  if not store.FindTable(aId, False, found) then
-    Exit(cGone);
-  var plan: TResizePlan;
-  var names: TArray<string>;
-  Result := PlanResize(found, aArea, plan);
-  if (Result <> '') or (plan.Area.CellsAddress = plan.Was.CellsAddress) then
-    Exit;
-  Result := ResizeBlocker(aRun.Book, store, found, plan);
-  if Result = '' then
-    Result := ResizedNames(aRun.Book, store, found, plan, names);
-  if Result <> '' then
-    Exit;
-  var moved: boolean := plan.Totals and (plan.Data <> plan.WasData);
-  var map: TReferenceMap := TReferenceMap.TableResized(aSheet.Name, found.Body, plan.Data, plan.Area.Bottom,
-    GoneColumns(found, plan));
-  Result := aRun.DropTables(aSheet, map);
-  if Result <> '' then
-    Exit;
-  store.FindTable(aId, True, found);
-  found.Table.Clear(@found.Table.InsertRow);
-  var totals: TArray<cardinal> := nil;
-  if moved then
-  begin
-    SetLength(totals, plan.Was.Right - plan.Was.Left + 1);
-    for var column := plan.Was.Left to plan.Was.Right do
-      totals[column - plan.Was.Left] := store.EffectiveStyle(plan.Was.Bottom, column);
-    ClearCells(store, TArea.Make(plan.Was.Bottom, plan.Was.Left, plan.Was.Bottom, plan.Was.Right));
-  end;
-  ResizeColumns(found, plan, names);
-  if plan.DataTop > plan.Area.Top then
-    WriteHeaders(store, plan.Area, names);
-  found.Table.Ref := plan.Area.CellsAddress;
-  found.Area := plan.Area;
-  found.DataBottom := plan.Data;
-  ResizeFilter(store, found, plan);
-  ResizeSort(found, plan);
-  if plan.Data > plan.WasData then
-    FillNewRows(store, found, plan);
-  if moved then
-    MoveTotals(aRun.Book, store, found, plan, totals);
-  ResizeAreas(store, map);
-  store.Forget;
-  aRun.Book.ValueChanged;
-  aRun.Book.FormulaChanged;
-end;
-
-{$ENDREGION}
 
 {$REGION 'the sort'}
 

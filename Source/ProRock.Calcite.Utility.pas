@@ -159,9 +159,6 @@ type
     GoneTables: TArray<string>;
     // the sheet's tables: a range over all of one's data rows grows as the table does
     Bodies: TArray<TTableBody>;
-    // a table resized, nothing moved: its place before, its last data row and its totals row after (ResizedRows)
-    Resized: TTableBody;
-    ResizedTo, TotalsTo: integer;
     // a table's part: the row inserted under it shows its totals row, the row deleted hides it (labels and functions kept)
     Totals: string;
     TotalsLeft, TotalsRight: integer; // its columns: there the new row is no copy and no list by address grows over it
@@ -175,11 +172,6 @@ type
     class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap; static;
     // tables of aSheet deleted with nothing moved: a delete of no rows, GoneTables the tables' names
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TReferenceMap; static;
-    // a table of aSheet resized from aBody: its data rows end at aDataBottom, its totals row is aTotals; aGone as GoneTables
-    class function TableResized(const aSheet: string; const aBody: TTableBody; aDataBottom, aTotals: integer;
-      const aGone: TArray<string>): TReferenceMap; static;
-    // rows of columns aLeft..aRight after the resize: a range from the header or first data row to the end follows it
-    function ResizedRows(aLeft, aRight: integer; aRange: boolean; var aLow, aHigh: integer): boolean;
     // whether the references after a prefix change: aPrefix as written before its !, '' for none
     function Changes(const aPrefix: string): boolean;
     // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
@@ -628,38 +620,6 @@ begin
   Result.GoneTables := aTables;
 end;
 
-class function TReferenceMap.TableResized(const aSheet: string; const aBody: TTableBody; aDataBottom, aTotals: integer;
-  const aGone: TArray<string>): TReferenceMap;
-begin
-  Result := TablesDeleted(aSheet, aGone);
-  Result.Resized := aBody;
-  Result.ResizedTo := aDataBottom;
-  Result.TotalsTo := aTotals;
-end;
-
-function TReferenceMap.ResizedRows(aLeft, aRight: integer; aRange: boolean; var aLow, aHigh: integer): boolean;
-begin
-  Result := False;
-  if (Resized.Top = 0) or (aLeft < Resized.Left) or (aRight > Resized.Right) then
-    Exit;
-  var totals: boolean := Resized.Bottom > Resized.DataBottom;
-  if totals and (aLow = Resized.Bottom) and (aHigh = aLow) then
-  begin
-    aLow := TotalsTo;
-    aHigh := TotalsTo;
-    Exit(True);
-  end;
-  if not aRange or (aLow < Resized.Top) or (aLow > Resized.DataTop) then
-    Exit;
-  Result := True;
-  if aHigh = Resized.DataBottom then
-    aHigh := ResizedTo
-  else if totals and (aHigh = Resized.Bottom) then
-    aHigh := TotalsTo
-  else
-    Result := False;
-end;
-
 class function TReferenceMap.SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap;
 begin
   Result := Default(TReferenceMap);
@@ -946,10 +906,7 @@ begin
   end;
   var oldLow: integer := low;
   var oldHigh: integer := high;
-  if ByRows and (aReference.Kind = TReferenceKind.rkCell) and ResizedRows(Min(aReference.Column, aReference.Column2),
-    Max(aReference.Column, aReference.Column2), aReference.Range, low, high) then
-    Result := True
-  else if aReference.Range then
+  if aReference.Range then
     Result := MovedEnds(aReference, low, high, lowFixed, highFixed)
   else
     Result := MovedEnd(low, lowFixed);
