@@ -454,6 +454,10 @@ type
     public
       // False when there is none
       function Find(const aName: string; out aColumn: TColumn): boolean;
+      // a column right of the last one, or before column aIndex: a whole sheet column is inserted, so what stands above and
+      // under the table from there on moves too (a warning tells it). No name, or one the table has (a warning): Excel's ColumnN
+      function Add(const aName: string = ''): TColumn;
+      function Insert(aIndex: integer; const aName: string = ''): TColumn;
 
       property Count: integer read GetCount;
       // raise when there is none (Find does not)
@@ -2814,6 +2818,54 @@ function TTable.TColumns.GetItemByName(const aName: string): TColumn;
 begin
   if not Find(aName, Result) then
     raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aName, fSheet.TableOf(fTable).Name]);
+end;
+
+function TTable.TColumns.Add(const aName: string): TColumn;
+begin
+  Result := Insert(GetCount + 1, aName);
+end;
+
+// the backend's walk over a whole sheet column; one warning for a run of calls that move the same table's neighbours
+function TTable.TColumns.Insert(aIndex: integer; const aName: string): TColumn;
+const
+  cNamed = 'a name taken: table';
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  var shown: string := table.Name;
+  if (aIndex < 1) or (aIndex > table.ColumnCount + 1) then
+    raise EArgumentOutOfRangeException.CreateFmt('There is no column %d (the table "%s" has %d)',
+      [aIndex, shown, table.ColumnCount]);
+  var letters: string := TUtility.ColumnName(table.Area.Left + aIndex - 1);
+  var why, beside: string;
+  var taken: boolean;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.InsertColumn(walk, mine, fTable, aIndex, aName, beside, taken);
+    for var note: string in walk.Notes do
+      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+  finally
+    walk.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableColumns', Format('Column of table %s of %s not inserted: %s', [shown, fSheet.fName, why]));
+  Result := GetItem(aIndex);
+  var last: integer := fSheet.fWorkbook.fIssues.Count - 1;
+  if taken then
+    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
+      Format('%s %s of %s has a column "%s" already: the new column is named %s, as Excel names one', [cNamed, shown, fSheet.fName,
+      aName, Result.GetName]));
+  if beside = '' then
+    Exit;
+  var told: string := Format('columns of table %s of %s moved whole sheet columns: ', [shown, fSheet.fName]);
+  while (last >= 0) and ((fSheet.fWorkbook.fIssues[last].Code = 'Extension') or
+    fSheet.fWorkbook.fIssues[last].Message.StartsWith(cNamed)) do
+    Dec(last);
+  if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableColumns') and
+    fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
+    Exit;
+  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
+    told + Format('%s above or under the table moved too (Excel moves only the table''s rows)', [beside]));
 end;
 
 { TTable.TRow }

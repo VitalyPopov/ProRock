@@ -32,6 +32,9 @@ type
     // aCount data rows from aIndex deleted, whole sheet rows; all of them: the first stays, emptied, the table's insert row
     class function DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
       out aBeside: string): string; static;
+    // a column before column aIndex (from 1; one past the last: right of it), a whole sheet column; aName '' or aTaken: Excel's ColumnN
+    class function InsertColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; const aName: string;
+      out aBeside: string; out aTaken: boolean): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -532,6 +535,18 @@ begin
     Result := '';
 end;
 
+// the first thing above or under the table from aColumn on, as Beside tells it
+function Along(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aColumn: integer): string;
+begin
+  var what, where: string;
+  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, TUtility.cMaxColumn), False, what,
+    where) or (aTable.Area.Bottom < TUtility.cMaxRow) and ThingIn(aBook, aStore, TArea.Make(aTable.Area.Bottom + 1, aColumn,
+    TUtility.cMaxRow, TUtility.cMaxColumn), False, what, where) then
+    Result := Format('%s (%s)', [what, where])
+  else
+    Result := '';
+end;
+
 // a column's name inside a structured reference's brackets, as the file holds it
 function Bracketed(const aName: string): string;
 begin
@@ -795,6 +810,57 @@ begin
     aBeside := '';
 end;
 
+procedure StyleCells(aStore: TXlsxSheet; const aArea: TArea; aStyle: cardinal);
+begin
+  aStore.SetStyles(aArea,
+    function(aOld: cardinal): cardinal
+    begin
+      Result := aStyle;
+    end, False);
+end;
+
+class function TXlsxTables.InsertColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; const aName: string;
+  out aBeside: string; out aTaken: boolean): string;
+begin
+  aBeside := '';
+  aTaken := False;
+  var store: TXlsxSheet := aSheet.Store;
+  var found: TXlsxTable;
+  if not store.FindTable(aId, False, found) then
+    Exit(cGone);
+  if found.Table.TableType = stttQueryTable then
+    Exit('the table comes from a query: Calcite does not add columns to one yet');
+  if found.Area.Right = TUtility.cMaxColumn then
+    Exit('the table would pass the sheet''s last column');
+  if aName.Length > 255 then
+    Exit('the name is longer than 255 characters');
+  for var index := 0 to found.ColumnCount - 1 do
+    aTaken := aTaken or (aName <> '') and AnsiSameText(found.ColumnName(index), aName);
+  var at: integer := found.Area.Left + aIndex - 1;
+  var first: boolean := at = found.Area.Left;
+  var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, False, at, 1);
+  if first or (at > found.Area.Right) then
+    map.Grown := found.Part;
+  map.LikeBelow := first;
+  var moved: string := Along(aRun.Book, store, found, at);
+  Result := aRun.Run(aSheet, map);
+  if Result <> '' then
+    Exit;
+  aBeside := moved;
+  store.FindTable(aId, True, found);
+  if first then // Excel: the table's new first column is as its old first one, not as the column left of the table
+    for var row := found.Area.Top to found.Area.Bottom do
+      StyleCells(store, TArea.Make(row, at, row, at), store.EffectiveStyle(row, at + 1));
+  if (aName <> '') and not aTaken then
+  begin
+    found.Table.TableColumns.TableColumn[aIndex - 1].Name := EncodeText(aName);
+    if found.DataTop > found.Area.Top then
+      store.PutText(found.Area.Top, at, aName, True);
+  end;
+  store.Forget;
+  aRun.Book.ValueChanged;
+end;
+
 class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
   const aText: string): string;
 begin
@@ -1051,15 +1117,6 @@ begin
   end;
   if sort.SortCondition.Count = 0 then
     aTable.Table.Clear('SortState');
-end;
-
-procedure StyleCells(aStore: TXlsxSheet; const aArea: TArea; aStyle: cardinal);
-begin
-  aStore.SetStyles(aArea,
-    function(aOld: cardinal): cardinal
-    begin
-      Result := aStyle;
-    end, False);
 end;
 
 // the new data rows: a column in one format all the way down gives it to them, a calculated one its formula to empty cells

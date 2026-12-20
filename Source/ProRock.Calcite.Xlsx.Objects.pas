@@ -72,7 +72,7 @@ type
     fEmptied: TList<string>; // their tables' parts: the row is Excel's insert row from then on
     fKept: TList<TKeptFormula>;
     procedure ShiftTables;
-    function MoveColumns(aTable: TTableE; const aOld: TArea): TArray<integer>;
+    function MoveColumns(aTable: TTableE; const aOld: TArea; aGrown: boolean): TArray<integer>;
     procedure DropTotals(aTable: TTableE; const aOld: TArea);
     function QueryOf(const aPart: string; aEdit: boolean; out aQuery: TQueryTableE): boolean;
     procedure ShiftQueryFields(aTable: TTableE; const aPart: string);
@@ -666,11 +666,16 @@ begin
       fStore.RemoveTable(item);
       Continue;
     end;
-    var added: TArray<integer> := MoveColumns(table, old);
+    var grown: boolean := SameText(item.Part, fMap.Grown);
+    var added: TArray<integer> := MoveColumns(table, old, grown);
     if not fMap.ByRows and (table.TableType = stttQueryTable) then
       ShiftQueryFields(table, item.Part);
-    if SameText(item.Part, fMap.Grown) then
-      Inc(area.Bottom, fMap.Delta);
+    if grown and fMap.ByRows then
+      Inc(area.Bottom, fMap.Delta)
+    else if grown and (fMap.First = old.Left) then
+      area.Left := old.Left
+    else if grown then
+      Inc(area.Right, fMap.Delta);
     var rows: boolean := fMap.ByRows and (fMap.Delta > 0) and (area.Bottom - area.Top > old.Bottom - old.Top);
     if rows then
       table.Clear(@table.InsertRow);
@@ -702,11 +707,18 @@ begin
     FillRows(table, old, area);
     ShiftFilter(table, old, area);
     ShiftSort(table, rows);
+    var sorted: TArea;
+    if grown and not fMap.ByRows and table.IsPresent('SortState') and TArea.TryParse(table.SortState.Ref, sorted) then
+    begin
+      sorted.Left := area.Left;
+      sorted.Right := area.Right;
+      table.SortState.Ref := sorted.CellsAddress;
+    end;
   end;
 end;
 
-// the table's columns deleted or inserted inside it; the new columns' numbers on the sheet
-function TTablesHandler.MoveColumns(aTable: TTableE; const aOld: TArea): TArray<integer>;
+// the table's columns deleted or inserted inside it (aGrown: at its side too); the new columns' numbers on the sheet
+function TTablesHandler.MoveColumns(aTable: TTableE; const aOld: TArea; aGrown: boolean): TArray<integer>;
 begin
   Result := nil;
   var columns: TTableColumnCTList := aTable.TableColumns.TableColumn;
@@ -717,7 +729,7 @@ begin
       if (aOld.Left + index >= fMap.First) and (aOld.Left + index <= last) then
         columns.Delete(index);
   end
-  else if not fMap.ByRows and (fMap.First > aOld.Left) and (fMap.First <= aOld.Right) then
+  else if not fMap.ByRows and (aGrown or (fMap.First > aOld.Left) and (fMap.First <= aOld.Right)) then
   begin // Excel's names: the first ColumnN the table does not have
     var id: cardinal := 0;
     var names: TStringList := TStringList.Create;
