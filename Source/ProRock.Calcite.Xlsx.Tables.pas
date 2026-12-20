@@ -35,6 +35,8 @@ type
     // a column before column aIndex (from 1; one past the last: right of it), a whole sheet column; aName '' or aTaken: Excel's ColumnN
     class function InsertColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; const aName: string;
       out aBeside: string; out aTaken: boolean): string; static;
+    // column aIndex deleted with its whole sheet column; aBeside: what stood above or under the table right of it
+    class function DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; out aBeside: string): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -536,12 +538,13 @@ begin
 end;
 
 // the first thing above or under the table from aColumn on, as Beside tells it
-function Along(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aColumn: integer): string;
+function Along(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aColumn: integer;
+  aRight: integer = TUtility.cMaxColumn): string;
 begin
   var what, where: string;
-  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, TUtility.cMaxColumn), False, what,
+  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), False, what,
     where) or (aTable.Area.Bottom < TUtility.cMaxRow) and ThingIn(aBook, aStore, TArea.Make(aTable.Area.Bottom + 1, aColumn,
-    TUtility.cMaxRow, TUtility.cMaxColumn), False, what, where) then
+    TUtility.cMaxRow, aRight), False, what, where) then
     Result := Format('%s (%s)', [what, where])
   else
     Result := '';
@@ -859,6 +862,29 @@ begin
   end;
   store.Forget;
   aRun.Book.ValueChanged;
+end;
+
+class function TXlsxTables.DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; out aBeside: string): string;
+begin
+  aBeside := '';
+  var store: TXlsxSheet := aSheet.Store;
+  var found: TXlsxTable;
+  if not store.FindTable(aId, False, found) then
+    Exit(cGone);
+  if found.Table.TableType = stttQueryTable then
+    Exit('the table comes from a query: Calcite does not delete columns of one yet');
+  if found.ColumnCount = 1 then
+    Exit('it is the table''s only column - delete the table');
+  var at: integer := found.Area.Left + aIndex - 1;
+  Result := Along(aRun.Book, store, found, at, at);
+  if Result <> '' then
+    Exit(Format('above or under the column is %s: it would go with the whole sheet column, Calcite does not delete the table''s ' +
+      'rows alone yet', [Result]));
+  if at < TUtility.cMaxColumn then
+    aBeside := Along(aRun.Book, store, found, at + 1);
+  Result := aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, False, at, 1));
+  if Result <> '' then
+    aBeside := '';
 end;
 
 class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;

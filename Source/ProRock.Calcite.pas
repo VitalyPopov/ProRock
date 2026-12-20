@@ -430,6 +430,10 @@ type
       function GetFormula: string;
       procedure SetFormula(const aValue: string);
     public
+      // the column out of the table with its whole sheet column: what stands above or under the table right of it moves too
+      // (a warning tells it); refused when something stands above or under the column itself. The only column: delete the table
+      procedure Delete;
+
       // the header's text
       property Name: string read GetName;
       // the column's cells in the table, its header and total with them; Body: the rows between
@@ -451,6 +455,7 @@ type
       function GetCount: integer;
       function GetItem(aIndex: integer): TColumn;
       function GetItemByName(const aName: string): TColumn;
+      procedure Moved(const aShown, aLetters, aBeside: string; aLast: integer);
     public
       // False when there is none
       function Find(const aName: string; out aColumn: TColumn): boolean;
@@ -2692,6 +2697,29 @@ begin
   Result := Area(False);
 end;
 
+procedure TTable.TColumn.Delete;
+begin
+  var table: TXlsxTable := fSheet.TableOf(fTable);
+  var shown: string := table.Name;
+  var at: integer := Area(False).Column;
+  var why, beside: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.DeleteColumn(walk, mine, fTable, at - table.Area.Left + 1, beside);
+    for var note: string in walk.Notes do
+      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+  finally
+    walk.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableColumns', Format('Column of table %s of %s not deleted: %s', [shown, fSheet.fName, why]));
+  var columns: TColumns;
+  columns.fSheet := fSheet;
+  columns.fTable := fTable;
+  columns.Moved(shown, TUtility.ColumnName(at), beside, fSheet.fWorkbook.fIssues.Count - 1);
+end;
+
 function TTable.TColumn.GetBody: TRange;
 begin
   Result := Area(True);
@@ -2826,9 +2854,27 @@ begin
 end;
 
 // the backend's walk over a whole sheet column; one warning for a run of calls that move the same table's neighbours
-function TTable.TColumns.Insert(aIndex: integer; const aName: string): TColumn;
 const
   cNamed = 'a name taken: table';
+
+// one warning for a run of calls that move the same table's neighbours; aLast: the last issue before the call's own
+procedure TTable.TColumns.Moved(const aShown, aLetters, aBeside: string; aLast: integer);
+begin
+  if aBeside = '' then
+    Exit;
+  var told: string := Format('columns of table %s of %s moved whole sheet columns: ', [aShown, fSheet.fName]);
+  var last: integer := aLast;
+  while (last >= 0) and ((fSheet.fWorkbook.fIssues[last].Code = 'Extension') or
+    fSheet.fWorkbook.fIssues[last].Message.StartsWith(cNamed)) do
+    Dec(last);
+  if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableColumns') and
+    fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
+    Exit;
+  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, aLetters, aLetters]),
+    told + Format('%s above or under the table moved too (Excel moves only the table''s rows)', [aBeside]));
+end;
+
+function TTable.TColumns.Insert(aIndex: integer; const aName: string): TColumn;
 begin
   var table: TXlsxTable := fSheet.TableOf(fTable);
   var shown: string := table.Name;
@@ -2855,17 +2901,7 @@ begin
     fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
       Format('%s %s of %s has a column "%s" already: the new column is named %s, as Excel names one', [cNamed, shown, fSheet.fName,
       aName, Result.GetName]));
-  if beside = '' then
-    Exit;
-  var told: string := Format('columns of table %s of %s moved whole sheet columns: ', [shown, fSheet.fName]);
-  while (last >= 0) and ((fSheet.fWorkbook.fIssues[last].Code = 'Extension') or
-    fSheet.fWorkbook.fIssues[last].Message.StartsWith(cNamed)) do
-    Dec(last);
-  if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableColumns') and
-    fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
-    Exit;
-  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
-    told + Format('%s above or under the table moved too (Excel moves only the table''s rows)', [beside]));
+  Moved(shown, letters, beside, last);
 end;
 
 { TTable.TRow }
