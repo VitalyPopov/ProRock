@@ -1,0 +1,596 @@
+﻿unit ProRock.Calcite.Places;
+
+{ INTERNAL: use ProRock.Calcite; this unit may change in any release }
+
+interface
+
+uses System.Generics.Collections, ProRock.Calcite.Utility;
+
+type
+  // how an area takes the moves, by what it is
+  TAreaRule = (
+    arFormula, // a formula's range: the only one that grows with the rows a table takes in
+    arFormat, // a conditional format's, validation's: new rows right after its end join it
+    arPlain, // a link's, ignored errors', a protected range's
+    arMerged, // a merged area, a sort, a pivot table: at the sheet's end it leaves the end when it moves up whole
+    arTable // a table, its sort: the sheet's end is a row as any other
+  );
+
+  // an area's four ends: its first and last line along the axis, and across it
+  TAreaEnd = (aeFirst, aeLast, aeAcrossFirst, aeAcrossLast);
+
+  // the areas with each end between Low and High, in the file's numbers
+  TAreaBounds = record
+    Low, High: array[TAreaEnd] of integer;
+    class function Every: TAreaBounds; static;
+    // False: an end has no place left
+    function Possible: boolean;
+    function Common(const aOther: TAreaBounds): TAreaBounds;
+    function Contains(const aInner: TAreaBounds): boolean;
+    function Holds(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
+  end;
+
+  // the areas that hold a line, as a list of bounds: an area is in when one of them has it
+  TAreaSet = record
+    Items: TArray<TAreaBounds>;
+    procedure Add(const aBounds: TAreaBounds);
+    procedure AddAll(const aOther: TAreaSet);
+    function Common(const aOther: TAreaSet): TAreaSet;
+    function Without(const aOther: TAreaSet): TAreaSet;
+    function Holds(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
+  end;
+
+  // lines (rows, or columns) that kept together since the file, or new ones inserted together
+  TBand = record
+    // where its first line stands now
+    First, Count: integer;
+    // the file's number of its first line, 0: new lines
+    FileFirst: integer;
+    // new lines: in every area that starts at Above or before and ends at Below or after
+    Above, Below: integer;
+    // new lines: the formulas' areas that hold them, nil: as Above and Below tell
+    Areas: TArray<TAreaBounds>;
+    function Next: integer; inline;
+    // of its last line; a file's line is its own
+    function LastAbove: integer;
+    // of its first line
+    function FirstBelow: integer;
+    function SameAreas(const aOther: TBand): boolean;
+  end;
+
+  // the file's rows or columns as they stand now, and back; TRAP: after many moves not exact for areas to the sheet's last line
+  TBandMap = class
+  private
+    fLimit: integer;
+    // by First, and so by the file's numbers too; past the last one: empty lines come in at the sheet's end
+    fBands: TList<TBand>;
+    // the first band that ends at aLine or after it
+    function IndexOf(aLine: integer): integer;
+    // the first band whose lines' Above gets to aFile
+    function IndexOfFile(aFile: integer): integer;
+    // a band starts at aLine; its index
+    function Split(aLine: integer): integer;
+    procedure Shift(aIndex, aCount: integer);
+    // the band and the one before it made one when they are
+    procedure Join(aIndex: integer);
+    procedure CutAtLimit;
+    // the band's lines in the area, False: none
+    function InArea(const aBand: TBand; aRule: TAreaRule; aFirst, aLast, aAcrossFirst, aAcrossLast: integer;
+      out aLow, aHigh: integer): boolean;
+  public
+    // aLimit: the sheet's last row or column
+    constructor Create(aLimit: integer);
+    destructor Destroy; override;
+    // aGrown: the areas that take the new lines in besides those around them; aFirst from 1 to the limit
+    procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds> = nil);
+    procedure Delete(aFirst, aCount: integer);
+    // where the file's line stands now, 0: deleted or pushed off the sheet
+    function Now(aFile: integer): integer;
+    // the file's line that stands at aLine now, 0: a new one
+    function InFile(aLine: integer): integer;
+    // the file's line whose look the line at aLine has: its own, a new one's the line before it; 0: none
+    function Source(aLine: integer): integer;
+    // the first line of the file after aLine, or the one there
+    function Below(aLine: integer): integer;
+    // the formulas' areas that hold the line at aLine now
+    function AreasAt(aLine: integer): TAreaSet;
+    // the file's lines aFirst..aLast as they stand now, False: none is left; across: the area's other two ends, in the file's numbers
+    function Moved(var aFirst, aLast: integer; aRule: TAreaRule; aAcrossFirst: integer = 1; aAcrossLast: integer = MaxInt): boolean;
+    // how many bands it takes
+    function Count: integer;
+  end;
+
+  // a table's body that new rows join: its rows (Top its header, Bottom its totals, if shown) and columns before the insert, as now
+  TJoinedPart = record
+    Top, DataTop, DataBottom, Bottom, Left, Right: integer;
+  end;
+
+  // a sheet's rows and columns: every address in the file as it is now
+  TSheetMap = class
+  private
+    fRows, fColumns: TBandMap;
+    // the areas that grow with the part: in its columns, over all its data rows and nothing beyond it
+    function GrownWith(const aPart: TJoinedPart): TAreaSet;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    // aJoined: the tables whose body the new rows join (none for columns)
+    procedure Insert(aByRows: boolean; aFirst, aCount: integer; const aJoined: TArray<TJoinedPart> = nil);
+    procedure Delete(aByRows: boolean; aFirst, aCount: integer);
+    // an area in the file's numbers as it stands now, False: nothing of it is left
+    function Moved(var aArea: TArea; aRule: TAreaRule): boolean;
+    property Rows: TBandMap read fRows;
+    property Columns: TBandMap read fColumns;
+  end;
+
+implementation
+
+uses System.Math;
+
+{ TAreaBounds }
+
+class function TAreaBounds.Every: TAreaBounds;
+begin
+  for var item: TAreaEnd := System.Low(TAreaEnd) to System.High(TAreaEnd) do
+  begin
+    Result.Low[item] := 1;
+    Result.High[item] := MaxInt;
+  end;
+end;
+
+function TAreaBounds.Possible: boolean;
+begin
+  Result := True;
+  for var item: TAreaEnd := System.Low(TAreaEnd) to System.High(TAreaEnd) do
+    Result := Result and (Low[item] <= High[item]);
+end;
+
+function TAreaBounds.Common(const aOther: TAreaBounds): TAreaBounds;
+begin
+  for var item: TAreaEnd := System.Low(TAreaEnd) to System.High(TAreaEnd) do
+  begin
+    Result.Low[item] := Max(Low[item], aOther.Low[item]);
+    Result.High[item] := Min(High[item], aOther.High[item]);
+  end;
+end;
+
+function TAreaBounds.Contains(const aInner: TAreaBounds): boolean;
+begin
+  Result := True;
+  for var item: TAreaEnd := System.Low(TAreaEnd) to System.High(TAreaEnd) do
+    Result := Result and (Low[item] <= aInner.Low[item]) and (High[item] >= aInner.High[item]);
+end;
+
+function TAreaBounds.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
+begin
+  Result := (aFirst >= Low[TAreaEnd.aeFirst]) and (aFirst <= High[TAreaEnd.aeFirst]) and
+    (aLast >= Low[TAreaEnd.aeLast]) and (aLast <= High[TAreaEnd.aeLast]) and
+    (aAcrossFirst >= Low[TAreaEnd.aeAcrossFirst]) and (aAcrossFirst <= High[TAreaEnd.aeAcrossFirst]) and
+    (aAcrossLast >= Low[TAreaEnd.aeAcrossLast]) and (aAcrossLast <= High[TAreaEnd.aeAcrossLast]);
+end;
+
+{ TAreaSet }
+
+// what another one has already is left out
+procedure TAreaSet.Add(const aBounds: TAreaBounds);
+begin
+  if not aBounds.Possible then
+    Exit;
+  for var item: TAreaBounds in Items do
+    if item.Contains(aBounds) then
+      Exit;
+  var kept: TArray<TAreaBounds> := nil;
+  for var item: TAreaBounds in Items do
+    if not aBounds.Contains(item) then
+      kept := kept + [item];
+  Items := kept + [aBounds];
+end;
+
+procedure TAreaSet.AddAll(const aOther: TAreaSet);
+begin
+  for var item: TAreaBounds in aOther.Items do
+    Add(item);
+end;
+
+function TAreaSet.Common(const aOther: TAreaSet): TAreaSet;
+begin
+  Result.Items := nil;
+  for var item: TAreaBounds in Items do
+    for var other: TAreaBounds in aOther.Items do
+      Result.Add(item.Common(other));
+end;
+
+function TAreaSet.Without(const aOther: TAreaSet): TAreaSet;
+begin
+  Result.Items := Items;
+  for var other: TAreaBounds in aOther.Items do
+  begin
+    var left: TAreaSet;
+    left.Items := nil;
+    for var item: TAreaBounds in Result.Items do
+    begin
+      var rest: TAreaBounds := item;
+      if not rest.Common(other).Possible then
+      begin
+        left.Add(rest);
+        Continue;
+      end;
+      // what stands outside other is taken off one end after another
+      for var place: TAreaEnd := Low(TAreaEnd) to High(TAreaEnd) do
+      begin
+        var piece: TAreaBounds := rest;
+        piece.High[place] := Min(rest.High[place], other.Low[place] - 1);
+        left.Add(piece);
+        if other.High[place] < rest.High[place] then
+        begin
+          piece := rest;
+          piece.Low[place] := Max(rest.Low[place], other.High[place] + 1);
+          left.Add(piece);
+        end;
+        rest.Low[place] := Max(rest.Low[place], other.Low[place]);
+        rest.High[place] := Min(rest.High[place], other.High[place]);
+      end;
+    end;
+    Result := left;
+  end;
+end;
+
+function TAreaSet.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
+begin
+  Result := False;
+  for var item: TAreaBounds in Items do
+    Result := Result or item.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast);
+end;
+
+{ TBand }
+
+function TBand.Next: integer;
+begin
+  Result := First + Count;
+end;
+
+function TBand.LastAbove: integer;
+begin
+  if FileFirst > 0 then
+    Result := FileFirst + Count - 1
+  else
+    Result := Above;
+end;
+
+function TBand.FirstBelow: integer;
+begin
+  if FileFirst > 0 then
+    Result := FileFirst
+  else
+    Result := Below;
+end;
+
+function TBand.SameAreas(const aOther: TBand): boolean;
+begin
+  Result := (Above = aOther.Above) and (Below = aOther.Below) and (Length(Areas) = Length(aOther.Areas));
+  for var index: integer := 0 to High(Areas) do
+    Result := Result and Areas[index].Contains(aOther.Areas[index]) and aOther.Areas[index].Contains(Areas[index]);
+end;
+
+{ TBandMap }
+
+constructor TBandMap.Create(aLimit: integer);
+begin
+  inherited Create;
+  fLimit := aLimit;
+  fBands := TList<TBand>.Create;
+  var every: TBand := Default(TBand);
+  every.First := 1;
+  every.Count := aLimit;
+  every.FileFirst := 1;
+  fBands.Add(every);
+end;
+
+destructor TBandMap.Destroy;
+begin
+  fBands.Free;
+  inherited;
+end;
+
+function TBandMap.IndexOf(aLine: integer): integer;
+begin
+  Result := 0;
+  var finish: integer := fBands.Count;
+  while Result < finish do
+  begin
+    var middle: integer := (Result + finish) div 2;
+    if fBands.List[middle].Next <= aLine then
+      Result := middle + 1
+    else
+      finish := middle;
+  end;
+end;
+
+function TBandMap.IndexOfFile(aFile: integer): integer;
+begin
+  Result := 0;
+  var finish: integer := fBands.Count;
+  while Result < finish do
+  begin
+    var middle: integer := (Result + finish) div 2;
+    if fBands.List[middle].LastAbove < aFile then
+      Result := middle + 1
+    else
+      finish := middle;
+  end;
+end;
+
+function TBandMap.Split(aLine: integer): integer;
+begin
+  Result := IndexOf(aLine);
+  if (Result = fBands.Count) or (fBands.List[Result].First >= aLine) then
+    Exit;
+  var rest: TBand := fBands.List[Result];
+  var kept: integer := aLine - rest.First;
+  fBands.List[Result].Count := kept;
+  Inc(rest.First, kept);
+  Dec(rest.Count, kept);
+  if rest.FileFirst > 0 then
+    Inc(rest.FileFirst, kept);
+  Inc(Result);
+  fBands.Insert(Result, rest);
+end;
+
+procedure TBandMap.Shift(aIndex, aCount: integer);
+begin
+  for var index: integer := aIndex to fBands.Count - 1 do
+    Inc(fBands.List[index].First, aCount);
+end;
+
+procedure TBandMap.Join(aIndex: integer);
+begin
+  if (aIndex < 1) or (aIndex >= fBands.Count) then
+    Exit;
+  var before: TBand := fBands.List[aIndex - 1];
+  var band: TBand := fBands.List[aIndex];
+  var one: boolean;
+  if (before.FileFirst > 0) and (band.FileFirst > 0) then
+    one := before.FileFirst + before.Count = band.FileFirst
+  else
+    one := (before.FileFirst = band.FileFirst) and before.SameAreas(band);
+  if not one then
+    Exit;
+  Inc(fBands.List[aIndex - 1].Count, band.Count);
+  fBands.Delete(aIndex);
+end;
+
+procedure TBandMap.CutAtLimit;
+begin
+  while (fBands.Count > 0) and (fBands.List[fBands.Count - 1].First > fLimit) do
+    fBands.Delete(fBands.Count - 1);
+  if fBands.Count > 0 then
+  begin
+    var last: integer := fBands.Count - 1;
+    fBands.List[last].Count := Min(fBands.List[last].Count, fLimit - fBands.List[last].First + 1);
+  end;
+end;
+
+procedure TBandMap.Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds>);
+begin
+  var before: integer := IndexOf(aFirst - 1);
+  // past the last band all lines are empty anyway
+  if (aCount < 1) or (before = fBands.Count) then
+    Exit;
+  var band: TBand := Default(TBand);
+  band.First := aFirst;
+  band.Count := aCount;
+  band.Above := Source(aFirst - 1);
+  band.Below := Below(aFirst);
+  var after: integer := IndexOf(aFirst);
+  if (aGrown <> nil) or (fBands.List[before].Areas <> nil) or
+    (after < fBands.Count) and (fBands.List[after].Areas <> nil) then
+  begin
+    var areas: TAreaSet := AreasAt(aFirst - 1).Common(AreasAt(aFirst));
+    var grown: TAreaSet;
+    grown.Items := aGrown;
+    areas.AddAll(grown);
+    band.Areas := areas.Items;
+  end;
+  var index: integer := Split(aFirst);
+  Shift(index, aCount);
+  fBands.Insert(index, band);
+  Join(index + 1);
+  Join(index);
+  CutAtLimit;
+end;
+
+procedure TBandMap.Delete(aFirst, aCount: integer);
+begin
+  if aCount < 1 then
+    Exit;
+  var index: integer := Split(aFirst);
+  var finish: integer := Split(aFirst + aCount);
+  fBands.DeleteRange(index, finish - index);
+  Shift(index, -aCount);
+  Join(index);
+end;
+
+function TBandMap.Now(aFile: integer): integer;
+begin
+  Result := 0;
+  // the new lines right after a deleted line have its number as their Above
+  for var index: integer := IndexOfFile(aFile) to fBands.Count - 1 do
+  begin
+    var band: TBand := fBands.List[index];
+    if band.FileFirst = 0 then
+      Continue;
+    if band.FileFirst <= aFile then
+      Result := band.First + aFile - band.FileFirst;
+    Exit;
+  end;
+end;
+
+function TBandMap.InFile(aLine: integer): integer;
+begin
+  Result := 0;
+  var index: integer := IndexOf(aLine);
+  if (index < fBands.Count) and (fBands.List[index].FileFirst > 0) then
+    Result := fBands.List[index].FileFirst + aLine - fBands.List[index].First;
+end;
+
+function TBandMap.Source(aLine: integer): integer;
+begin
+  Result := 0;
+  if aLine < 1 then
+    Exit;
+  var index: integer := IndexOf(aLine);
+  if index = fBands.Count then
+    Exit;
+  Result := InFile(aLine);
+  if Result = 0 then
+    Result := fBands.List[index].Above;
+end;
+
+function TBandMap.Below(aLine: integer): integer;
+begin
+  var index: integer := IndexOf(aLine);
+  if index = fBands.Count then
+    Exit(MaxInt);
+  Result := InFile(aLine);
+  if Result = 0 then
+    Result := fBands.List[index].Below;
+end;
+
+function TBandMap.AreasAt(aLine: integer): TAreaSet;
+begin
+  Result.Items := nil;
+  if aLine < 1 then
+    Exit;
+  var index: integer := IndexOf(aLine);
+  if index = fBands.Count then
+    Exit;
+  if fBands.List[index].Areas <> nil then
+  begin
+    Result.Items := fBands.List[index].Areas;
+    Exit;
+  end;
+  var around: TAreaBounds := TAreaBounds.Every;
+  around.High[TAreaEnd.aeFirst] := Source(aLine);
+  around.Low[TAreaEnd.aeLast] := Below(aLine);
+  Result.Add(around);
+end;
+
+function TBandMap.InArea(const aBand: TBand; aRule: TAreaRule; aFirst, aLast, aAcrossFirst, aAcrossLast: integer;
+  out aLow, aHigh: integer): boolean;
+begin
+  aLow := aBand.First;
+  aHigh := aBand.Next - 1;
+  if aBand.FileFirst > 0 then
+  begin
+    var offset: integer := aBand.First - aBand.FileFirst;
+    aLow := Max(aLow, aFirst + offset);
+    aHigh := Min(aHigh, aLast + offset);
+    Exit(aLow <= aHigh);
+  end;
+  Result := (aFirst <= aBand.Above) and ((aBand.Below <= aLast) or (aRule = TAreaRule.arFormat) and (aBand.Above <= aLast));
+  if not Result and (aRule = TAreaRule.arFormula) then
+    for var item: TAreaBounds in aBand.Areas do
+      Result := Result or item.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast);
+end;
+
+function TBandMap.Moved(var aFirst, aLast: integer; aRule: TAreaRule; aAcrossFirst, aAcrossLast: integer): boolean;
+begin
+  Result := False;
+  if fBands.Count = 0 then
+    Exit;
+  // every line stays every line
+  if (aFirst = 1) and (aLast = fLimit) then
+  begin
+    if aRule = TAreaRule.arTable then
+      aLast := fBands.List[fBands.Count - 1].Next - 1;
+    Exit(True);
+  end;
+  var low, high, other: integer;
+  // new lines a table took in may stand before the area's first line in the file
+  var index: integer := IndexOfFile(aFirst);
+  while (index > 0) and (fBands.List[index - 1].FileFirst = 0) do
+    Dec(index);
+  var finish: integer := Min(IndexOfFile(aLast + 1), fBands.Count - 1);
+  while not Result and (index <= finish) do
+  begin
+    Result := InArea(fBands.List[index], aRule, aFirst, aLast, aAcrossFirst, aAcrossLast, low, other);
+    Inc(index);
+  end;
+  if not Result then
+    Exit;
+  while not InArea(fBands.List[finish], aRule, aFirst, aLast, aAcrossFirst, aAcrossLast, other, high) do
+    Dec(finish);
+  if aLast = fLimit then
+  begin
+    var standsAt: integer := Now(aFirst);
+    if (aRule <> TAreaRule.arTable) and ((aRule <> TAreaRule.arMerged) or (standsAt = 0) or (standsAt >= aFirst)) then
+      high := fLimit;
+  end;
+  aFirst := low;
+  aLast := high;
+end;
+
+function TBandMap.Count: integer;
+begin
+  Result := fBands.Count;
+end;
+
+{ TSheetMap }
+
+constructor TSheetMap.Create;
+begin
+  inherited Create;
+  fRows := TBandMap.Create(TUtility.cMaxRow);
+  fColumns := TBandMap.Create(TUtility.cMaxColumn);
+end;
+
+destructor TSheetMap.Destroy;
+begin
+  fColumns.Free;
+  fRows.Free;
+  inherited;
+end;
+
+function TSheetMap.GrownWith(const aPart: TJoinedPart): TAreaSet;
+begin
+  Result := fRows.AreasAt(aPart.DataTop).Common(fRows.AreasAt(aPart.DataBottom));
+  Result := Result.Without(fRows.AreasAt(aPart.Top - 1)).Without(fRows.AreasAt(aPart.Bottom + 1));
+  var inside: TAreaBounds := TAreaBounds.Every;
+  inside.Low[TAreaEnd.aeAcrossFirst] := fColumns.Source(aPart.Left - 1) + 1;
+  inside.High[TAreaEnd.aeAcrossLast] := fColumns.Below(aPart.Right + 1) - 1;
+  var columns: TAreaSet;
+  columns.Items := [inside];
+  Result := Result.Common(columns);
+end;
+
+procedure TSheetMap.Insert(aByRows: boolean; aFirst, aCount: integer; const aJoined: TArray<TJoinedPart>);
+begin
+  if not aByRows then
+  begin
+    fColumns.Insert(aFirst, aCount);
+    Exit;
+  end;
+  var grown: TAreaSet;
+  grown.Items := nil;
+  for var part: TJoinedPart in aJoined do
+    grown.AddAll(GrownWith(part));
+  fRows.Insert(aFirst, aCount, grown.Items);
+end;
+
+procedure TSheetMap.Delete(aByRows: boolean; aFirst, aCount: integer);
+begin
+  if aByRows then
+    fRows.Delete(aFirst, aCount)
+  else
+    fColumns.Delete(aFirst, aCount);
+end;
+
+function TSheetMap.Moved(var aArea: TArea; aRule: TAreaRule): boolean;
+begin
+  var now: TArea := aArea;
+  Result := fRows.Moved(now.Top, now.Bottom, aRule, aArea.Left, aArea.Right) and fColumns.Moved(now.Left, now.Right, aRule);
+  if Result then
+    aArea := now;
+end;
+
+end.
