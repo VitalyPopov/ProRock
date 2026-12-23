@@ -34,7 +34,7 @@ type
     Name: string;
     Handler: TXlsxHandlerClass;
     Why: string;
-    Places: TXlsxPlacesClass; // TPlacesHandler's: whose addresses it moves
+    Places: TXlsxPlacesClass; // whose addresses and formulas TPlacesHandler moves; the cells' formulas beside TCellsHandler
   end;
 
   // what a table's own operation says of its new column or row
@@ -51,10 +51,10 @@ type
   private
     function Handler<T: TXlsxHandler>: T;
     // a run's handlers for aSheet and what it does; they live as long as it
-    procedure Open(aSheet: TXlsxWalkSheet; const aFormulaMap: TFormulaMap; const aKinds: array of TXlsxHandlerClass);
+    procedure Open(aSheet: TXlsxWalkSheet; const aKinds: array of TXlsxHandlerClass);
     function Shift(const aInput: TTableInput): string;
-    function SheetGone: string;
-    function TablesGone: string;
+    function SheetGone(const aMap: TFormulaMap): string;
+    function TablesGone(const aMap: TFormulaMap): string;
     // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
     function Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
   public
@@ -92,8 +92,8 @@ function KeptFormulas(const aXml: string): TArray<TKeptFormula>;
 implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
-  System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects,
+  System.Generics.Defaults, System.RegularExpressions, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
+  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx.Rows,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 
@@ -143,6 +143,25 @@ type
     function Plan: string; override;
   end;
 
+  // the cells' formulas, plain, shared and arrays', each with its row's index in the sheet's list; a data table has no text
+  TCellFormulaPlaces = class(TXlsxPlaces)
+  private
+    fPlain: TArray<boolean>; // by the row's index: every formula of it is listed and plain
+    fShared: TObjectDictionary<cardinal, TList<TCellFormulaPlace>>; // the shared ones by their si
+    procedure WriteOne(aFormula: TCellFormulaPlace);
+    procedure WriteShared(aMembers: TList<TCellFormulaPlace>);
+    procedure FoldSpill(aFormula: TCellFormulaPlace);
+  protected
+    procedure ListFormulas; override;
+    procedure Looked; override;
+    procedure TellFormulas; override;
+    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+  public
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    destructor Destroy; override;
+    class function Reach: TFormulaReach; override;
+  end;
+
   // one left with a cell is unmerged
   TMergePlaces = class(TXlsxPlaces)
   protected
@@ -156,6 +175,7 @@ type
   TFormattingPlaces = class(TXlsxPlaces)
   protected
     procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
     procedure Moved(aPlace: TPlace); override;
@@ -168,6 +188,7 @@ type
   TValidationPlaces = class(TXlsxPlaces)
   protected
     procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
     procedure Moved(aPlace: TPlace); override;
@@ -283,6 +304,7 @@ type
     procedure DropTotals;
   protected
     procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
     function GoneNames(aPlace: TPlace): TArray<string>; override;
@@ -398,9 +420,6 @@ type
     fSites: TList<TSite>;
     procedure AddKept(const aPart: string; aOwner: TXmlite);
     procedure WriteKept(const aSite: TSite; const aText: string);
-  protected
-    procedure Moved(aPlace: TPlace); override;
-    procedure Gone(aPlace: TPlace); override;
   public
     constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
     destructor Destroy; override;
@@ -409,7 +428,7 @@ type
   // the other sheets' extensions (extLst); the changed sheet's are refused or kept as they are: TRefusedElementsHandler
   TExtensionPlaces = class(TKeptPlaces)
   protected
-    procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
   public
@@ -422,7 +441,7 @@ type
     function ChartParts(aCharts: TList<string>): string;
     procedure ListChart(const aPart: string);
   protected
-    procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
   public
@@ -432,11 +451,9 @@ type
   // the defined names, print areas and titles too
   TNamePlaces = class(TXlsxPlaces)
   protected
-    procedure List; override;
+    procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
-    procedure Moved(aPlace: TPlace); override;
-    procedure Gone(aPlace: TPlace); override;
   end;
 
   // what goes through ProRock.Calcite.Places: the lines of cElements and cParts with its class, the names
@@ -446,7 +463,7 @@ type
     // the formulas alone of aSheet's features of the kind
     procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
     // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
-    procedure AddBooks;
+    procedure AddBooks(aSheetGone: boolean = False);
     procedure AddNames;
   public
     destructor Destroy; override;
@@ -454,8 +471,6 @@ type
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
     // the same for the sheet or its tables gone: the formulas alone
     procedure StartGone(const aMap: TFormulaMap);
-    // after Start: the change as the formulas take it
-    function FormulaMap: TFormulaMap;
     function Plan: string; override;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
@@ -477,7 +492,7 @@ const
     (Name: 'SheetViews'; Handler: TPlacesHandler; Why: ''; Places: TPanePlaces),
     (Name: 'SheetFormatPr'; Handler: nil; Why: ''),
     (Name: 'Cols'; Handler: TCellsHandler; Why: ''),
-    (Name: 'SheetData'; Handler: TCellsHandler; Why: ''),
+    (Name: 'SheetData'; Handler: TCellsHandler; Why: ''; Places: TCellFormulaPlaces),
     (Name: 'SheetCalcPr'; Handler: nil; Why: ''),
     (Name: 'SheetProtection'; Handler: nil; Why: ''),
     (Name: 'ProtectedRanges'; Handler: TPlacesHandler; Why: ''; Places: TProtectedRangePlaces),
@@ -582,12 +597,11 @@ const
   {$ENDREGION}
 
   // the plan orders: the first why is the refusal
-  cShift: array[0 .. 4] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler,
-    TFormulasHandler);
+  cShift: array[0 .. 3] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler);
   // the local names last: they read what the others write
-  cDeleteSheet: array[0 .. 5] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TPlacesHandler,
-    TPivotCachesHandler, TLocalNamesHandler);
-  cDropTables: array[0 .. 1] of TXlsxHandlerClass = (TFormulasHandler, TPlacesHandler);
+  cDeleteSheet: array[0 .. 4] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TPlacesHandler, TPivotCachesHandler,
+    TLocalNamesHandler);
+  cDropTables: array[0 .. 0] of TXlsxHandlerClass = (TPlacesHandler);
 
 type
   // an extension's URI as the walk knows it: Why - refused, '' - it names no cells
@@ -974,6 +988,191 @@ begin
   Result := [Create(aBook, aSheet)];
 end;
 
+// aWhere: the cell, or the address of what it is a rule of
+function UnreadAt(const aSheet, aWhere, aWhy: string): string;
+begin
+  Result := Format('the formula of %s!%s does not read: %s', [aSheet, aWhere, aWhy]);
+end;
+
+constructor TCellFormulaPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+begin
+  inherited;
+  fShared := TObjectDictionary<cardinal, TList<TCellFormulaPlace>>.Create([doOwnsValues]);
+end;
+
+destructor TCellFormulaPlaces.Destroy;
+begin
+  fShared.Free;
+  inherited;
+end;
+
+class function TCellFormulaPlaces.Reach: TFormulaReach;
+begin
+  Result := TFormulaReach.frSheets;
+end;
+
+procedure TCellFormulaPlaces.ListFormulas;
+begin
+  var rows: TXlsxRows := fStore.RowList(False);
+  SetLength(fPlain, rows.Count);
+  for var index: integer := 0 to rows.Count - 1 do
+  begin
+    if not rows.MayHoldFormula(index) or TablesStay and rows.NoCell(index) then
+      Continue;
+    var plain: boolean := True;
+    for var cell: TCellCT in rows.Row(index).C do
+      if cell.IsPresent('F') then
+      begin
+        var row: integer := rows.Number(index);
+        var column: integer := TUtility.ColumnOf(cell.R);
+        var text: string := '';
+        if (cell.F.T <> stcftDataTable) and fStore.FormulaText(row, column, text) then
+          AddCellFormula(cell, index, text, row, column, cell.F.Ref);
+        plain := plain and (cell.F.T = stcftNormal);
+      end;
+    fPlain[index] := plain;
+  end;
+end;
+
+// a row found to name no cell is passed by from then on
+procedure TCellFormulaPlaces.Looked;
+begin
+  for var formula: TFormulaPlace in Formulas do
+  begin
+    if formula.NamesCell then
+      fPlain[formula.Item] := False;
+    var cell: TCellCT := TCellCT(formula.Owner);
+    if cell.F.T <> stcftShared then
+      Continue;
+    var members: TList<TCellFormulaPlace>;
+    if not fShared.TryGetValue(cell.F.Si, members) then
+    begin
+      members := TList<TCellFormulaPlace>.Create;
+      fShared.Add(cell.F.Si, members);
+    end;
+    members.Add(TCellFormulaPlace(formula));
+  end;
+  var rows: TXlsxRows := fStore.RowList(False);
+  for var index: integer := 0 to High(fPlain) do
+    if fPlain[index] then
+      rows.FoundNoCell(index);
+end;
+
+function TCellFormulaPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+begin
+  Result := UnreadAt(fName, TCellFormulaPlace(aFormula).Cell, aWhy);
+end;
+
+// a formula of its own; a dynamic array is spilled again from its cell, as large as before
+procedure TCellFormulaPlaces.WriteOne(aFormula: TCellFormulaPlace);
+begin
+  if aFormula.IsGone or not aFormula.Changed then
+    Exit;
+  var cell: TCellCT := TCellCT(aFormula.Owner);
+  if cell.F.T = stcftShared then
+    Exit;
+  fStore.Objects(True);
+  if aFormula.Now <> aFormula.Was then
+    cell.F.XmlValue := EncodeText(aFormula.Now);
+  var before, area: TArea;
+  if (cell.F.T <> stcftArray) or not TArea.TryParse(aFormula.Ref, before) then
+    Exit;
+  if (cell.Cm > 0) and fBook.IsDynamicArray(cell.Cm) then
+    area := TArea.Make(aFormula.Row, aFormula.Column, aFormula.Row + before.Bottom - before.Top,
+      aFormula.Column + before.Right - before.Left)
+  else if not aFormula.AreaNow(area) then
+    Exit;
+  cell.F.Ref := area.CellsAddress;
+end;
+
+// a shared formula's cells: as one while it can stay shared, else a formula each
+procedure TCellFormulaPlaces.WriteShared(aMembers: TList<TCellFormulaPlace>);
+begin
+  var changed: boolean := False;
+  var first: TCellFormulaPlace := nil;
+  var area: TArea := Default(TArea);
+  for var member: TCellFormulaPlace in aMembers do
+  begin
+    changed := changed or member.Changed;
+    if member.Ref <> '' then // the area is told by a cell gone too
+      member.AreaNow(area);
+    if (first = nil) and not member.IsGone then
+      first := member;
+  end;
+  if not changed or (first = nil) then
+    Exit;
+  fStore.Objects(True);
+  var shared: boolean := (area.Top > 0) and not first.Now.Contains('#REF!');
+  for var member: TCellFormulaPlace in aMembers do
+  begin
+    var filled, why: string;
+    shared := shared and (member.IsGone or FillFormula(first.Now, member.Row - first.Row, member.Column - first.Column, filled, why) and
+      (filled = member.Now));
+  end;
+  for var member: TCellFormulaPlace in aMembers do
+  begin
+    if member.IsGone then
+      Continue;
+    var formula: TCellFormulaCT := TCellCT(member.Owner).F;
+    formula.Clear('Ref');
+    formula.XmlValue := '';
+    if shared and (member <> first) then
+      Continue;
+    formula.XmlValue := EncodeText(member.Now);
+    if shared then
+    begin
+      var rows: TXlsxRows := fStore.RowList(False);
+      var at: integer;
+      if rows.Find(first.Row, at) then
+        rows.FormulaAdded(at, True); // the group's first cell may be another row's now
+      formula.Ref := area.CellsAddress;
+      Continue;
+    end;
+    formula.Clear('T');
+    formula.Clear('Si');
+  end;
+end;
+
+// a dynamic array whose formula now names #REF!: its spill folded into its cell
+procedure TCellFormulaPlaces.FoldSpill(aFormula: TCellFormulaPlace);
+begin
+  if aFormula.IsGone or (aFormula.Now = aFormula.Was) or not aFormula.Now.Contains('#REF!') then
+    Exit;
+  var cell: TCellCT := TCellCT(aFormula.Owner);
+  var area: TArea;
+  if (cell.F.T <> stcftArray) or (cell.Cm = 0) or not fBook.IsDynamicArray(cell.Cm) or not TArea.TryParse(cell.F.Ref, area) then
+    Exit;
+  for var row: TRowCT in fStore.RowEntries(area.Top, area.Bottom) do
+    for var index: integer := row.C.Count - 1 downto 0 do
+    begin
+      var spilled: TCellCT := row.C[index];
+      var column: integer := TUtility.ColumnOf(spilled.R);
+      if (spilled = cell) or (column < area.Left) or (column > area.Right) then
+        Continue;
+      fStore.RemoveValue(spilled);
+      if IsBare(spilled, ['S', 'Ph', 'ExtLst']) then
+        row.Remove(spilled);
+    end;
+  cell.F.Ref := TUtility.CellName(aFormula.Row, aFormula.Column);
+  if not TRegEx.IsMatch(aFormula.Now, '^(?:(?:''(?:[^'']|'''')*''|[^''!]+)!)?#REF!$') then
+    Exit;
+  cell.T := stctE;
+  cell.V := '#REF!';
+end;
+
+procedure TCellFormulaPlaces.TellFormulas;
+begin
+  if Formulas.Count = 0 then
+    Exit;
+  for var formula: TFormulaPlace in Formulas do
+    WriteOne(TCellFormulaPlace(formula));
+  for var members: TList<TCellFormulaPlace> in fShared.Values do
+    WriteShared(members);
+  for var formula: TFormulaPlace in Formulas do // after every area is written
+    FoldSpill(TCellFormulaPlace(formula));
+  fStore.Forget;
+end;
+
 procedure TMergePlaces.List;
 begin
   var merged: TMergeCellCTList := fStore.Objects(False).MergeCells.MergeCell;
@@ -1007,12 +1206,15 @@ procedure TFormattingPlaces.List;
 begin
   var formats: TConditionalFormattingCTList := fStore.Objects(False).ConditionalFormatting;
   for var index: integer := 0 to formats.Count - 1 do
-  begin
     Add(index, formats[index].Sqref, TAreaRule.arFormat);
-    for var rule: TCfRuleCT in formats[index].CfRule do
+end;
+
+procedure TFormattingPlaces.ListFormulas;
+begin
+  for var formatting: TConditionalFormattingCT in fStore.Objects(False).ConditionalFormatting do
+    for var rule: TCfRuleCT in formatting.CfRule do
       for var number: integer := 0 to rule.Formula.Count - 1 do
         AddFormula(rule, number, DecodeText(rule.Formula[number]));
-  end;
 end;
 
 class function TFormattingPlaces.Reach: TFormulaReach;
@@ -1026,18 +1228,12 @@ begin
   TCfRuleCT(aFormula.Owner).Formula[aFormula.Item] := EncodeText(aFormula.Now);
 end;
 
-// aWhere: the address of what it is a rule of
-function UnreadRule(const aSheet, aWhere, aWhy: string): string;
-begin
-  Result := Format('the formula of %s!%s does not read: %s', [aSheet, aWhere, aWhy]);
-end;
-
 function TFormattingPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
 begin
   Result := '';
   for var formatting: TConditionalFormattingCT in fStore.Objects(False).ConditionalFormatting do
     if formatting.CfRule.Contains(TCfRuleCT(aFormula.Owner)) then
-      Result := UnreadRule(fName, formatting.Sqref, aWhy);
+      Result := UnreadAt(fName, formatting.Sqref, aWhy);
 end;
 
 procedure TFormattingPlaces.Moved(aPlace: TPlace);
@@ -1054,10 +1250,15 @@ procedure TValidationPlaces.List;
 begin
   var validations: TDataValidationCTList := fStore.Objects(False).DataValidations.DataValidation;
   for var index: integer := 0 to validations.Count - 1 do
-  begin
     Add(index, validations[index].Sqref, TAreaRule.arFormat);
-    AddFormula(validations[index], 1, DecodeText(validations[index].Formula1));
-    AddFormula(validations[index], 2, DecodeText(validations[index].Formula2));
+end;
+
+procedure TValidationPlaces.ListFormulas;
+begin
+  for var validation: TDataValidationCT in fStore.Objects(False).DataValidations.DataValidation do
+  begin
+    AddFormula(validation, 1, DecodeText(validation.Formula1));
+    AddFormula(validation, 2, DecodeText(validation.Formula2));
   end;
 end;
 
@@ -1077,7 +1278,7 @@ end;
 
 function TValidationPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
 begin
-  Result := UnreadRule(fName, TDataValidationCT(aFormula.Owner).Sqref, aWhy);
+  Result := UnreadAt(fName, TDataValidationCT(aFormula.Owner).Sqref, aWhy);
 end;
 
 procedure TValidationPlaces.Moved(aPlace: TPlace);
@@ -1522,6 +1723,10 @@ begin
     AddTable(0, TableParts(fTable))
   else
     Refuse(Format('a table that does not read (%s)', [fTable.Part]));
+end;
+
+procedure TTablePlaces.ListFormulas;
+begin
   if fTable.Table <> nil then
     for var column: TTableColumnCT in fTable.Table.TableColumns.TableColumn do
     begin
@@ -2238,14 +2443,6 @@ begin
   inherited;
 end;
 
-procedure TKeptPlaces.Moved(aPlace: TPlace);
-begin
-end;
-
-procedure TKeptPlaces.Gone(aPlace: TPlace);
-begin
-end;
-
 procedure TKeptPlaces.AddKept(const aPart: string; aOwner: TXmlite);
 begin
   var site: TSite;
@@ -2273,7 +2470,7 @@ begin
   Result := TFormulaReach.frOthers;
 end;
 
-procedure TExtensionPlaces.List;
+procedure TExtensionPlaces.ListFormulas;
 begin
   for var extension: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCT in fStore.Objects(False).ExtLst.Ext do
     AddKept('', extension);
@@ -2348,7 +2545,7 @@ begin
   end;
 end;
 
-procedure TChartPlaces.List;
+procedure TChartPlaces.ListFormulas;
 begin
   var charts: TList<string> := TList<string>.Create;
   try
@@ -2403,7 +2600,7 @@ begin
     Result := Format('the formula %s of the chart %s does not read: %s', [aFormula.Was, part, aWhy]);
 end;
 
-procedure TNamePlaces.List;
+procedure TNamePlaces.ListFormulas;
 begin
   if fBook.WorkbookPart = '' then
     Exit;
@@ -2423,14 +2620,6 @@ end;
 function TNamePlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
 begin
   Result := Format('the defined name %s does not read: %s', [TDefinedNameCT(aFormula.Owner).Name, aWhy]);
-end;
-
-procedure TNamePlaces.Moved(aPlace: TPlace);
-begin
-end;
-
-procedure TNamePlaces.Gone(aPlace: TPlace);
-begin
 end;
 
 destructor TPlacesHandler.Destroy;
@@ -2487,13 +2676,13 @@ begin
       fRun.AddFormulas(places, aSheet.Name);
 end;
 
-procedure TPlacesHandler.AddBooks;
+procedure TPlacesHandler.AddBooks(aSheetGone: boolean);
 begin
   for var kind: TXlsxPlacesClass in PlacesKinds do
     if kind.Reach = TFormulaReach.frBook then
     begin
       var places: TXlsxPlaces := kind.Create(fBook, fSheet);
-      places.fSheetGone := fFormulaMap.SheetGone;
+      places.fSheetGone := aSheetGone;
       fRun.AddFormulas(places, '');
     end;
 end;
@@ -2529,7 +2718,6 @@ end;
 // tables gone: of what lists its formulas on every sheet, the changed one too; charts and extensions name cells, no table
 procedure TPlacesHandler.StartGone(const aMap: TFormulaMap);
 begin
-  fFormulaMap := aMap;
   fRun := TPlacesRun.CreateGone(aMap);
   for var kind: TXlsxPlacesClass in PlacesKinds do
     if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and aMap.SheetGone then
@@ -2537,14 +2725,9 @@ begin
         if (sheet <> fSheet) or not aMap.SheetGone then
           AddFormulas(kind, sheet);
   if aMap.SheetGone then
-    AddBooks;
+    AddBooks(True);
   AddNames;
   fRun.Start;
-end;
-
-function TPlacesHandler.FormulaMap: TFormulaMap;
-begin
-  Result := fRun.FormulaMap;
 end;
 
 procedure TPlacesHandler.Written(aTo: TStringBuilder);
@@ -2656,11 +2839,10 @@ begin
   Result := nil;
 end;
 
-procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aFormulaMap: TFormulaMap; const aKinds: array of TXlsxHandlerClass);
+procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aKinds: array of TXlsxHandlerClass);
 begin
   fSheet := aSheet;
   fMap := Default(TReferenceMap);
-  fFormulaMap := aFormulaMap;
   fHandlers := TObjectList<TXlsxHandler>.Create;
   for var kind: TXlsxHandlerClass in aKinds do
     fHandlers.Add(kind.Create(Self));
@@ -2674,7 +2856,7 @@ end;
 function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
 begin
   fChange := aChange;
-  Open(aSheet, Default(TFormulaMap), cShift);
+  Open(aSheet, cShift);
   try
     Result := Shift(aInput);
   finally
@@ -2729,9 +2911,9 @@ end;
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
 begin
   fChange := Default(TSheetChange);
-  Open(aSheet, TFormulaMap.SheetDeleted(aSheet.Name, aSheets, TableNames(aSheet.Store)), cDeleteSheet);
+  Open(aSheet, cDeleteSheet);
   try
-    Result := SheetGone;
+    Result := SheetGone(TFormulaMap.SheetDeleted(aSheet.Name, aSheets, TableNames(aSheet.Store)));
   finally
     FreeAndNil(fHandlers);
   end;
@@ -2740,22 +2922,20 @@ end;
 function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
 begin
   fChange := Default(TSheetChange);
-  Open(aSheet, TFormulaMap.TablesDeleted(aSheet.Name, aTables), cDropTables);
+  Open(aSheet, cDropTables);
   try
-    Result := TablesGone;
+    Result := TablesGone(TFormulaMap.TablesDeleted(aSheet.Name, aTables));
   finally
     FreeAndNil(fHandlers);
   end;
 end;
 
-function TXlsxRun.TablesGone: string;
+function TXlsxRun.TablesGone(const aMap: TFormulaMap): string;
 begin
-  Mapped;
-  Handler<TPlacesHandler>.StartGone(fFormulaMap);
+  Handler<TPlacesHandler>.StartGone(aMap);
   Result := Planned;
   if Result <> '' then
     Exit;
-  Handler<TFormulasHandler>.Apply;
   Handler<TPlacesHandler>.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do
     sheet.Store.Forget;
@@ -2763,19 +2943,17 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the places say the change as it will be, the maps are made from it, every handler plans, then they apply: the order matters
+// the places say the change as it will be, the cells' map is made from it, every handler plans, then they apply: the order matters
 function TXlsxRun.Shift(const aInput: TTableInput): string;
 begin
   Result := '';
   var cells: TCellsHandler := Handler<TCellsHandler>;
   var places: TPlacesHandler := Handler<TPlacesHandler>;
-  var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   fChange := places.Start(fChange, aInput);
   if fChange.Inserted then
     fMap := TReferenceMap.Inserted(fChange.ByRows, fChange.First, fChange.Count)
   else
     fMap := TReferenceMap.Deleted(fChange.ByRows, fChange.First, fChange.Count);
-  fFormulaMap := places.FormulaMap;
   Mapped;
   if fChange.Count <> 0 then
   begin
@@ -2783,8 +2961,6 @@ begin
     if Result <> '' then
       Exit;
     cells.Apply;
-    fSheet.Store.Forget;
-    formulas.Apply;
     fSheet.Store.Forget;
     Handler<TRefusedElementsHandler>.Apply;
   end;
@@ -2796,19 +2972,16 @@ begin
 end;
 
 // the same for a sheet deleted; the local names plan last
-function TXlsxRun.SheetGone: string;
+function TXlsxRun.SheetGone(const aMap: TFormulaMap): string;
 begin
   var deleted: TSheetHandler := Handler<TSheetHandler>;
-  var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var places: TPlacesHandler := Handler<TPlacesHandler>;
   var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
-  Mapped;
-  places.StartGone(fFormulaMap);
+  places.StartGone(aMap);
   Result := Planned;
   if Result <> '' then
     Exit;
-  formulas.Apply;
   places.Apply;
   localNames.Apply; // after the names' texts: it frees names
   caches.Apply;

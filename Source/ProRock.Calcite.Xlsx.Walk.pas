@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas, ProRock.Calcite.Aspects,
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects,
   ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
 
 type
@@ -29,7 +29,6 @@ type
     fWalk: TXlsxWalk;
     fChange: TSheetChange; // the walk's; empty when a sheet or tables alone are deleted
     fMap: TReferenceMap; // made from it
-    fFormulaMap: TFormulaMap; // the same for the formulas' texts, what is deleted too
     // the sheet whose rows or columns move, or which is deleted: its book, storage and name
     fSheet: TXlsxWalkSheet;
     fBook: TXlsxBook;
@@ -53,13 +52,12 @@ type
     fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
     fChange: TSheetChange;
     fMap: TReferenceMap;
-    fFormulaMap: TFormulaMap;
     fHandlers: TObjectList<TXlsxHandler>; // the run's, in the order they plan
     fDropped: TList<string>; // the parts a sheet delete removes with the sheet's (pivot caches)
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
     function Planned: string;
-    // the change and its maps to every handler
+    // the change and its map to every handler
     procedure Mapped;
   public
     constructor Create(aBook: TXlsxBook);
@@ -101,37 +99,6 @@ type
   public
     function Plan: string; override;
     procedure Apply; override;
-  end;
-
-  // every sheet's cells' formulas (a deleted sheet's not)
-  TFormulasHandler = class(TXlsxHandler)
-  private type
-    // a formula's cell through the change: where it is then, its text before and after (stored)
-    TFormulaMove = record
-      Cell: TCellCT;
-      Row, Column: integer;
-      Before, After: string;
-    end;
-  private
-    fMoves: TObjectList<TList<TFormulaMove>>; // each sheet's, in the walk's order
-    fRefs: TObjectList<TDictionary<cardinal, string>>;
-    function Changed(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; const aText, aWhere: string;
-      out aResult, aWhy: string; out aCells: boolean): boolean;
-    function PlanCell(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; aCell: TCellCT; aRow: integer; aMoves: TList<TFormulaMove>;
-      aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
-    function PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
-    procedure ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
-    procedure ApplyShared(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aSi: cardinal; aMembers: TList<integer>;
-      aRefs: TDictionary<cardinal, string>; aShifted: boolean);
-    procedure ApplySheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>;
-      aShifted: boolean);
-    procedure FoldSpills(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>);
-  public
-    constructor Create(aWalk: TXlsxWalk); override;
-    destructor Destroy; override;
-    function Plan: string; override;
-    procedure Apply; override;
-    procedure Written(aTo: TStringBuilder); override;
   end;
 
   // a sheet deleted: the names local to it; it plans last, as it reads every handler's Written
@@ -621,257 +588,6 @@ begin
   PlaceSpills(spills);
 end;
 
-constructor TFormulasHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited;
-  fMoves := TObjectList<TList<TFormulaMove>>.Create;
-  fRefs := TObjectList<TDictionary<cardinal, string>>.Create;
-end;
-
-destructor TFormulasHandler.Destroy;
-begin
-  fRefs.Free;
-  fMoves.Free;
-  inherited;
-end;
-
-// a formula of aSheet through aMap; False with aWhy when it may name the changed sheet and does not read; aCells as ShiftFormula tells
-function TFormulasHandler.Changed(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; const aText, aWhere: string;
-  out aResult, aWhy: string; out aCells: boolean): boolean;
-begin
-  Result := True;
-  aWhy := '';
-  var why: string;
-  if ShiftFormula(aText, aMap, aResult, why, aCells) then
-    Exit;
-  aResult := aText;
-  if (aSheet = fSheet) or TUtility.MayNameSheet(aText, fName) then
-  begin
-    aWhy := Format('the formula of %s!%s does not read: %s', [aSheet.fName, aWhere, why]);
-    Result := False;
-  end;
-end;
-
-// the formula of aCell in row aRow, as PlanSheet tells. aCells: it names a cell, or is no plain formula, or was not looked at
-function TFormulasHandler.PlanCell(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; aCell: TCellCT; aRow: integer;
-  aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
-begin
-  Result := '';
-  aCells := True;
-  if aCell.F.T = stcftDataTable then
-    Exit;
-  if (aCell.F.T = stcftShared) and (aCell.F.Ref <> '') then
-    aRefs.AddOrSetValue(aCell.F.Si, aCell.F.Ref);
-  var move: TFormulaMove;
-  move.Cell := aCell;
-  move.Row := aRow;
-  move.Column := TUtility.ColumnOf(aCell.R);
-  if not aSheet.fStore.FormulaText(move.Row, move.Column, move.Before) then
-    Exit;
-  var where: string := TUtility.CellName(move.Row, move.Column);
-  if aSheet = fSheet then
-    if fMap.ByRows then
-      move.Row := fMap.MovedIndex(move.Row)
-    else
-      move.Column := fMap.MovedIndex(move.Column);
-  if (move.Row = 0) or (move.Column = 0) then
-    Exit;
-  var cells: boolean;
-  if not Changed(aSheet, aMap, move.Before, where, move.After, Result, cells) then
-    Exit;
-  aMoves.Add(move);
-  aCells := cells or (aCell.F.T <> stcftNormal);
-end;
-
-// aSheet's formulas through the walk's map: why one that may name the changed sheet does not read, '' when all do
-function TFormulasHandler.PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
-begin
-  Result := '';
-  var map: TFormulaMap := fFormulaMap.ForSheet(aSheet.fName);
-  // a row found to name no cell is passed by from then on: nothing in it changes
-  var pass: boolean := not map.SheetGone and (map.GoneTables = nil);
-  var rows: TXlsxRows := aSheet.fStore.RowList(False);
-  for var index: integer := 0 to rows.Count - 1 do
-  begin
-    if not rows.MayHoldFormula(index) or pass and rows.NoCell(index) then
-      Continue;
-    var plain: boolean := True;
-    for var cell: TCellCT in rows.Row(index).C do
-      if cell.IsPresent('F') then
-      begin
-        var cells: boolean;
-        Result := PlanCell(aSheet, map, cell, rows.Number(index), aMoves, aRefs, cells);
-        if Result <> '' then
-          Exit;
-        plain := plain and not cells;
-      end;
-    if plain then
-      rows.FoundNoCell(index);
-  end;
-end;
-
-function TFormulasHandler.Plan: string;
-begin
-  Result := '';
-  for var sheet: TXlsxWalkSheet in fWalk.fSheets do
-  begin
-    fMoves.Add(TList<TFormulaMove>.Create);
-    fRefs.Add(TDictionary<cardinal, string>.Create);
-    if (sheet <> fSheet) or not fFormulaMap.SheetGone then
-      Result := PlanSheet(sheet, fMoves.Last, fRefs.Last);
-    if Result <> '' then
-      Exit;
-  end;
-end;
-
-// a formula of its own written; aShifted: its sheet's rows or columns moved, a dynamic array is spilled again from its cell
-procedure TFormulasHandler.ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
-begin
-  var formula: TCellFormulaCT := aMove.Cell.F;
-  if aMove.After <> aMove.Before then
-  begin
-    aSheet.fStore.Objects(True);
-    formula.XmlValue := EncodeText(aMove.After);
-  end;
-  var area: TArea;
-  if aShifted and (formula.T = stcftArray) and TArea.TryParse(formula.Ref, area) then
-    if (aMove.Cell.Cm > 0) and fBook.IsDynamicArray(aMove.Cell.Cm) then
-    begin
-      var moved: TArea := area;
-      moved.Top := aMove.Row;
-      moved.Left := aMove.Column;
-      moved.Bottom := aMove.Row + area.Bottom - area.Top;
-      moved.Right := aMove.Column + area.Right - area.Left;
-      formula.Ref := moved.CellsAddress;
-    end
-    else if fMap.MovedArea(area) then
-      formula.Ref := area.CellsAddress;
-end;
-
-// a shared formula's cells (aMembers, indexes in aMoves) written: as one while it can stay shared, else a formula each
-procedure TFormulasHandler.ApplyShared(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aSi: cardinal;
-  aMembers: TList<integer>; aRefs: TDictionary<cardinal, string>; aShifted: boolean);
-begin
-  var changed: boolean := aShifted;
-  for var index: integer in aMembers do
-    changed := changed or (aMoves[index].After <> aMoves[index].Before);
-  if not changed then
-    Exit;
-  aSheet.fStore.Objects(True);
-  var first: TFormulaMove := aMoves[aMembers[0]];
-  var area: TArea;
-  var ref: string;
-  var shared: boolean := not first.After.Contains('#REF!') and aRefs.TryGetValue(aSi, ref) and TArea.TryParse(ref, area) and
-    (not aShifted or fMap.MovedArea(area));
-  for var index: integer in aMembers do
-  begin
-    var move: TFormulaMove := aMoves[index];
-    var filled, why: string;
-    shared := shared and FillFormula(first.After, move.Row - first.Row, move.Column - first.Column,
-      filled, why) and (filled = move.After);
-  end;
-  for var index: integer in aMembers do
-  begin
-    var formula: TCellFormulaCT := aMoves[index].Cell.F;
-    if not shared then
-    begin
-      formula.Clear('T');
-      formula.Clear('Si');
-      formula.Clear('Ref');
-      formula.XmlValue := EncodeText(aMoves[index].After);
-    end
-    else if index = aMembers[0] then
-    begin
-      var rows: TXlsxRows := aSheet.fStore.RowList(False);
-      var at: integer;
-      if rows.Find(first.Row, at) then
-        rows.FormulaAdded(at, True); // the group's first cell may be another row's now
-      formula.Ref := area.CellsAddress;
-      formula.XmlValue := EncodeText(first.After);
-    end
-    else
-    begin
-      formula.Clear('Ref');
-      formula.XmlValue := '';
-    end;
-  end;
-end;
-
-// aSheet's planned formulas written; aShifted: its rows or columns moved
-procedure TFormulasHandler.ApplySheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>;
-  aShifted: boolean);
-begin
-  var groups: TObjectDictionary<cardinal, TList<integer>> := TObjectDictionary<cardinal, TList<integer>>.Create([doOwnsValues]);
-  try
-    for var index := 0 to aMoves.Count - 1 do
-      if aMoves[index].Cell.F.T <> stcftShared then
-        ApplyOne(aSheet, aMoves[index], aShifted)
-      else
-      begin
-        var members: TList<integer>;
-        if not groups.TryGetValue(aMoves[index].Cell.F.Si, members) then
-        begin
-          members := TList<integer>.Create;
-          groups.Add(aMoves[index].Cell.F.Si, members);
-        end;
-        members.Add(index);
-      end;
-    for var group: TPair<cardinal, TList<integer>> in groups do
-      ApplyShared(aSheet, aMoves, group.Key, group.Value, aRefs, aShifted);
-  finally
-    groups.Free;
-  end;
-end;
-
-// a dynamic array whose formula now names #REF!: its spill folded into its cell
-procedure TFormulasHandler.FoldSpills(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>);
-begin
-  for var move: TFormulaMove in aMoves do
-  begin
-    var cell: TCellCT := move.Cell;
-    var area: TArea;
-    if (move.After = move.Before) or not move.After.Contains('#REF!') or (cell.F.T <> stcftArray) or (cell.Cm = 0) or
-      not fBook.IsDynamicArray(cell.Cm) or not TArea.TryParse(cell.F.Ref, area) then
-      Continue;
-    aSheet.fStore.Objects(True);
-    for var row: TRowCT in aSheet.fStore.RowEntries(area.Top, area.Bottom) do
-      for var i := row.C.Count - 1 downto 0 do
-      begin
-        var spilled: TCellCT := row.C[i];
-        var column: integer := TUtility.ColumnOf(spilled.R);
-        if (spilled = cell) or (column < area.Left) or (column > area.Right) then
-          Continue;
-        aSheet.fStore.RemoveValue(spilled);
-        if IsBare(spilled, ['S', 'Ph', 'ExtLst']) then
-          row.Remove(spilled);
-      end;
-    cell.F.Ref := TUtility.CellName(move.Row, move.Column);
-    if TRegEx.IsMatch(move.After, '^(?:(?:''(?:[^'']|'''')*''|[^''!]+)!)?#REF!$') then
-    begin
-      cell.T := stctE;
-      cell.V := '#REF!';
-    end;
-  end;
-end;
-
-procedure TFormulasHandler.Apply;
-begin
-  for var index := 0 to fWalk.fSheets.Count - 1 do
-  begin
-    var sheet: TXlsxWalkSheet := fWalk.fSheets[index];
-    ApplySheet(sheet, fMoves[index], fRefs[index], sheet = fSheet);
-    FoldSpills(sheet, fMoves[index]);
-  end;
-end;
-
-procedure TFormulasHandler.Written(aTo: TStringBuilder);
-begin
-  for var list: TList<TFormulaMove> in fMoves do
-    for var move: TFormulaMove in list do
-      if move.After <> move.Before then // TRAP: a [0]!Name there before is the workbook's, not the sheet's
-        aTo.Append(move.After).Append(#10);
-end;
-
 // every handler's Plan in order: the first why, '' when none refuses
 function TXlsxWalk.Planned: string;
 begin
@@ -890,7 +606,6 @@ begin
   begin
     handler.fChange := fChange;
     handler.fMap := fMap;
-    handler.fFormulaMap := fFormulaMap;
   end;
 end;
 

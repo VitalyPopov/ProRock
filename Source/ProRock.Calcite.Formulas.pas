@@ -28,8 +28,6 @@ type
       const aGoneTables: TArray<string> = nil): TFormulaMap; static;
     // tables of aSheet deleted with nothing moved
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
-    // the same for the formulas of a sheet; without it: for what stands on no sheet (a chart, a name)
-    function ForSheet(const aName: string): TFormulaMap;
     // whether the references after a prefix change: aPrefix as written before its !, '' for none
     function Changes(const aPrefix: string): boolean;
     // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
@@ -43,11 +41,8 @@ type
       aAcross, aAcross2: integer): boolean;
   end;
 
-// a formula's references changed by aMap, the rest as it was; not checked: False with aWhy only when it does not read as pieces
-function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean; overload;
-// aCells: it names a cell, or does not read; False - only rows or columns moved with no table gone leave it as it is for sure
-function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string;
-  out aCells: boolean): boolean; overload;
+// its references changed by aMap; False with aWhy: it does not read as pieces; aCells False: it reads and names no cell for sure
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string; out aCells: boolean): boolean;
 
 // a formula as Excel fills it: False as ShiftFormula; aUnnamed: as a sort moves a row, the references with a sheet's name kept
 function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string;
@@ -1508,12 +1503,6 @@ begin
   Result := Moved(aSheet, nil, aTables);
 end;
 
-function TFormulaMap.ForSheet(const aName: string): TFormulaMap;
-begin
-  Result := Self;
-  Result.OnSheet := AnsiSameText(aName, Sheet);
-end;
-
 // a prefix's sheet names, its quotes undone
 function UnquotedPrefix(const aPrefix: string): string;
 begin
@@ -1671,12 +1660,6 @@ begin
   if Result and ((now.Row <> aReference.Row) or (now.Column <> aReference.Column) or
     now.Range and ((now.Row2 <> aReference.Row2) or (now.Column2 <> aReference.Column2))) then
     aText := ReferenceText(now);
-end;
-
-function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
-begin
-  var cells: boolean;
-  Result := ShiftFormula(aFormula, aMap, aResult, aWhy, cells);
 end;
 
 function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string; out aCells: boolean): boolean;
