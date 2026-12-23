@@ -4,7 +4,7 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
+uses ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
   ProRock.Calcite.Xlsx.Walk, ProRock.Calcite.Xlsx.Objects;
 
 type
@@ -944,10 +944,8 @@ procedure MoveFormula(aCell: TCellCT; aRows: integer);
 begin
   if aCell.F.T <> stcftNormal then
     Exit;
-  var map: TReferenceMap := TReferenceMap.Fill(aRows, 0);
-  map.Unnamed := True;
   var moved, why: string;
-  if ShiftFormula(DecodeText(aCell.F.XmlValue), map, moved, why) then
+  if FillFormula(DecodeText(aCell.F.XmlValue), aRows, 0, moved, why, True) then
     aCell.F.XmlValue := EncodeText(moved);
 end;
 

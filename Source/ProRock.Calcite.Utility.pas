@@ -38,9 +38,7 @@ type
   {$ENDREGION}
 
   TReferenceKind = (rkNone, rkCell, rkColumn, rkRow);
-  TReferenceChange = (rcFill, rcInsert, rcDelete, rcSheetDelete);
-  // what a sheet deleted does to a prefix: nothing, gone with it (#REF!), a 3-D one's end moved inward
-  TPrefixChange = (pcSame, pcGone, pcMoved);
+  TReferenceChange = (rcInsert, rcDelete);
 
   // a reference as a formula writes it (TUtility.ReadReference): a cell, a column or a row, alone or a range's two ends
   TReference = record
@@ -124,12 +122,6 @@ type
     property Added: TArray<TAddedColumn> read fAdded;
   end;
 
-  // a table's rows (with its header and totals) and columns, its data rows among them
-  TTableBody = record
-    Left, Right, Top, DataTop, DataBottom, Bottom: integer;
-    Grows: boolean; // the rows inserted right under it are its new data rows
-  end;
-
   // a text's pieces copied into a builder made at the first change: Done gives the text itself when nothing changed
   TTextCopy = record
     Text: string;
@@ -144,36 +136,14 @@ type
   // how a span reaching the sheet's last row or column ends through a delete
   TSheetEnd = (sePinned, seMoves, seMerged);
 
-  // one change as every reference, span and area takes it
+  // rows or columns inserted or deleted as a span, an area or a number takes it
   TReferenceMap = record
     Change: TReferenceChange;
-    Rows, Columns: integer; // a fill's offset
-    Sheet: string; // the sheet with rows or columns inserted or deleted, or the sheet deleted
-    Sheets: TArray<string>; // a sheet deleted: the worksheets in order, it among them (chart sheets end no 3-D range)
     ByRows: boolean;
     First, Count: integer; // from row or column First, Count of them
-    OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
-    InName: boolean; // the formula is a defined name's
-    Unnamed: boolean; // a fill as a sort moves a row: only the references without a sheet's name change
-    // tables deleted with the rows or columns (Sales) and table columns (Sales[Q1]): Excel writes #REF! for what names them
-    GoneTables: TArray<string>;
-    // the sheet's tables: a range over all of one's data rows grows as the table does
-    Bodies: TArray<TTableBody>;
-    class function Fill(aRows, aColumns: integer): TReferenceMap; static;
-    class function Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
-    class function Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
-    class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap; static;
-    // tables of aSheet deleted with nothing moved: a delete of no rows, GoneTables the tables' names
-    class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TReferenceMap; static;
-    // whether the references after a prefix change: aPrefix as written before its !, '' for none
-    function Changes(const aPrefix: string): boolean;
-    // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
-    function PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
-    // a reference: False for #REF!, aText '' when it stays as written
-    function Map(aReference: TReference; out aText: string): boolean;
-    // whether Table[...] (aBrackets with its [ and ]) names a table or column gone: Excel writes #REF! for it
-    function TableGone(const aTable, aBrackets: string): boolean;
-    // rows or columns added (> 0) or taken (< 0); 0 for a fill or a sheet deleted
+    class function Inserted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
+    class function Deleted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
+    // rows or columns added (> 0) or taken (< 0)
     function Delta: integer;
     // the last row or column along ByRows
     function Limit: integer;
@@ -184,13 +154,6 @@ type
     // a row or column number the same way: 0 when deleted or pushed off the sheet
     function MovedIndex(aIndex: integer): integer;
     function MovedArea(var aArea: TArea; aGrowAfter: boolean = False; aEnd: TSheetEnd = TSheetEnd.seMerged): boolean;
-    // a list of areas (A1:B5 D7) the same way, those gone dropped: '' when none is left; aGrowAfter: rows alone
-    function MovedSqref(const aSqref: string; aGrowAfter: boolean = False; aEnd: TSheetEnd = TSheetEnd.seMerged): string;
-  private
-    function MapFill(const aReference: TReference; out aText: string): boolean;
-    function MovedEnd(var aValue: integer; aFixed: boolean): boolean;
-    function MovedEnds(const aReference: TReference; var aLow, aHigh: integer; aLowFixed, aHighFixed: boolean): boolean;
-    function GrowsWithTable(const aReference: TReference; aLow, aHigh: integer): boolean;
   end;
 
   TUtility = class abstract(ProRock.Xmlite.Utility.TUtility)
@@ -581,54 +544,24 @@ begin
   Changed;
 end;
 
-class function TReferenceMap.Fill(aRows, aColumns: integer): TReferenceMap;
-begin
-  Result := Default(TReferenceMap);
-  Result.Change := TReferenceChange.rcFill;
-  Result.Rows := aRows;
-  Result.Columns := aColumns;
-end;
-
-class function TReferenceMap.Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
+class function TReferenceMap.Inserted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
 begin
   Result := Default(TReferenceMap);
   Result.Change := TReferenceChange.rcInsert;
-  Result.Sheet := aSheet;
   Result.ByRows := aByRows;
   Result.First := aFirst;
   Result.Count := aCount;
 end;
 
-class function TReferenceMap.Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
+class function TReferenceMap.Deleted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
 begin
-  Result := Inserted(aSheet, aByRows, aFirst, aCount);
+  Result := Inserted(aByRows, aFirst, aCount);
   Result.Change := TReferenceChange.rcDelete;
-end;
-
-class function TReferenceMap.TablesDeleted(const aSheet: string; const aTables: TArray<string>): TReferenceMap;
-begin
-  Result := Deleted(aSheet, True, 1, 0);
-  Result.GoneTables := aTables;
-end;
-
-class function TReferenceMap.SheetDeleted(const aSheet: string; const aSheets: TArray<string>): TReferenceMap;
-begin
-  Result := Default(TReferenceMap);
-  Result.Change := TReferenceChange.rcSheetDelete;
-  Result.Sheet := aSheet;
-  Result.Sheets := aSheets;
 end;
 
 function TReferenceMap.Delta: integer;
 begin
-  case Change of
-    TReferenceChange.rcInsert:
-      Result := Count;
-    TReferenceChange.rcDelete:
-      Result := -Count;
-  else
-    Result := 0;
-  end;
+  Result := IfThen(Change = TReferenceChange.rcInsert, Count, -Count);
 end;
 
 function TReferenceMap.Limit: integer;
@@ -705,280 +638,6 @@ begin
     Result := MovedSpan(aArea.Top, aArea.Bottom, aGrowAfter, aEnd)
   else
     Result := MovedSpan(aArea.Left, aArea.Right, aGrowAfter, aEnd);
-end;
-
-function TReferenceMap.MovedSqref(const aSqref: string; aGrowAfter: boolean; aEnd: TSheetEnd): string;
-begin
-  Result := '';
-  for var item: string in aSqref.Split([' '], TStringSplitOptions.ExcludeEmpty) do
-  begin
-    var area: TArea;
-    var text: string := item;
-    if TArea.TryParse(item, area) then
-      if MovedArea(area, aGrowAfter, aEnd) then
-        text := area.CellsAddress
-      else
-        text := '';
-    if text <> '' then
-      if Result = '' then
-        Result := text
-      else
-        Result := Result + ' ' + text;
-  end;
-end;
-
-// a prefix's sheet names, its quotes undone
-function UnquotedPrefix(const aPrefix: string): string;
-begin
-  Result := aPrefix;
-  if (Result.Length >= 2) and (Result[1] = '''') and (Result[Result.Length] = '''') then
-    Result := Copy(Result, 2, Result.Length - 2).Replace('''''', '''');
-end;
-
-function TReferenceMap.Changes(const aPrefix: string): boolean;
-begin
-  if Change = TReferenceChange.rcFill then
-    Exit(((Rows <> 0) or (Columns <> 0)) and (not Unnamed or (aPrefix = '')));
-  if Change = TReferenceChange.rcSheetDelete then
-    Exit(False); // the prefix changes: PrefixChange
-  if aPrefix = '' then
-    Exit(OnSheet);
-  var name: string := UnquotedPrefix(aPrefix);
-  // another workbook's or 3-D: a sheet's name has neither [ nor :
-  Result := not name.StartsWith('[') and not name.Contains(':') and AnsiSameText(name, Sheet);
-end;
-
-function TReferenceMap.PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
-
-  function IndexOf(const aName: string): integer;
-  begin
-    for var i := 0 to High(Sheets) do
-      if AnsiSameText(Sheets[i], aName) then
-        Exit(i);
-    Result := -1;
-  end;
-
-begin
-  aText := '';
-  Result := TPrefixChange.pcSame;
-  if (Change <> TReferenceChange.rcSheetDelete) or (aPrefix = '') then
-    Exit;
-  var name: string := UnquotedPrefix(aPrefix);
-  if name.StartsWith('[') then // another workbook's
-    Exit;
-  var colon: integer := name.IndexOf(':');
-  if colon < 0 then
-  begin
-    if AnsiSameText(name, Sheet) then
-      Result := TPrefixChange.pcGone;
-    Exit;
-  end;
-  var first: integer := IndexOf(name.Substring(0, colon));
-  var last: integer := IndexOf(name.Substring(colon + 1));
-  var gone: integer := IndexOf(Sheet);
-  if (first < 0) or (last < 0) or (gone < 0) or ((first <> gone) and (last <> gone)) then
-    Exit;
-  if first = last then
-    Exit(TPrefixChange.pcGone);
-  var step: integer := Sign(last - first);
-  if first = gone then
-    Inc(first, step)
-  else
-    Dec(last, step);
-  Result := TPrefixChange.pcMoved;
-  if first = last then
-    aText := TUtility.QuotedSheet(Sheets[first])
-  else if (TUtility.QuotedSheet(Sheets[first]) = Sheets[first]) and (TUtility.QuotedSheet(Sheets[last]) = Sheets[last]) then
-    aText := Sheets[first] + ':' + Sheets[last]
-  else
-    aText := '''' + (Sheets[first] + ':' + Sheets[last]).Replace('''', '''''') + '''';
-end;
-
-function TReferenceMap.TableGone(const aTable, aBrackets: string): boolean;
-begin
-  var columns: TArray<string> := nil;
-  for var gone: string in GoneTables do
-  begin
-    var bracket: integer := gone.IndexOf('[');
-    if bracket < 0 then
-    begin
-      if AnsiSameText(gone, aTable) then
-        Exit(True);
-    end
-    else if AnsiSameText(gone.Substring(0, bracket), aTable) then
-    begin
-      if columns = nil then
-        columns := TUtility.TableColumns(aBrackets);
-      for var column: string in columns do
-        if AnsiSameText(column, gone.Substring(bracket + 1, gone.Length - bracket - 2)) then
-          Exit(True);
-    end;
-  end;
-  Result := False;
-end;
-
-// one end of a reference as written, with its kind's parts
-function EndText(aKind: TReferenceKind; aRow, aColumn: integer; aRowFixed, aColumnFixed: boolean): string;
-begin
-  TUtility.MoveReference(aKind, aRow, aColumn, aRowFixed, aColumnFixed, 0, 0, Result);
-end;
-
-// a reference as Excel writes it: a range over every column as rows (5:7), over every row as columns (B:D)
-function ReferenceText(const aReference: TReference): string;
-begin
-  if not aReference.Range then
-    Result := EndText(aReference.Kind, aReference.Row, aReference.Column, aReference.RowFixed, aReference.ColumnFixed)
-  else if (aReference.Kind = TReferenceKind.rkCell) and (Min(aReference.Column, aReference.Column2) = 1) and
-    (Max(aReference.Column, aReference.Column2) = TUtility.cMaxColumn) then
-    Result := EndText(TReferenceKind.rkRow, aReference.Row, 0, aReference.RowFixed, False) + ':' +
-      EndText(TReferenceKind.rkRow, aReference.Row2, 0, aReference.RowFixed2, False)
-  else if (aReference.Kind = TReferenceKind.rkCell) and (Min(aReference.Row, aReference.Row2) = 1) and
-    (Max(aReference.Row, aReference.Row2) = TUtility.cMaxRow) then
-    Result := EndText(TReferenceKind.rkColumn, 0, aReference.Column, False, aReference.ColumnFixed) + ':' +
-      EndText(TReferenceKind.rkColumn, 0, aReference.Column2, False, aReference.ColumnFixed2)
-  else
-    Result := EndText(aReference.Kind, aReference.Row, aReference.Column, aReference.RowFixed, aReference.ColumnFixed) +
-      ':' + EndText(aReference.Kind, aReference.Row2, aReference.Column2, aReference.RowFixed2, aReference.ColumnFixed2);
-end;
-
-function TReferenceMap.Map(aReference: TReference; out aText: string): boolean;
-begin
-  aText := '';
-  if Change = TReferenceChange.rcFill then
-    Exit(MapFill(aReference, aText));
-  Result := True;
-  if (ByRows and (aReference.Kind = TReferenceKind.rkColumn)) or (not ByRows and (aReference.Kind = TReferenceKind.rkRow)) then
-    Exit;
-  if not aReference.Range then
-  begin
-    aReference.Row2 := aReference.Row;
-    aReference.Column2 := aReference.Column;
-    aReference.RowFixed2 := aReference.RowFixed;
-    aReference.ColumnFixed2 := aReference.ColumnFixed;
-  end;
-  // a range written backwards (A5:A1) as low and high
-  var swapped, lowFixed, highFixed: boolean;
-  var low, high: integer;
-  if ByRows then
-  begin
-    swapped := aReference.Row > aReference.Row2;
-    low := Min(aReference.Row, aReference.Row2);
-    high := Max(aReference.Row, aReference.Row2);
-    lowFixed := (aReference.RowFixed and not swapped) or (aReference.RowFixed2 and swapped);
-    highFixed := (aReference.RowFixed2 and not swapped) or (aReference.RowFixed and swapped);
-  end
-  else
-  begin
-    swapped := aReference.Column > aReference.Column2;
-    low := Min(aReference.Column, aReference.Column2);
-    high := Max(aReference.Column, aReference.Column2);
-    lowFixed := (aReference.ColumnFixed and not swapped) or (aReference.ColumnFixed2 and swapped);
-    highFixed := (aReference.ColumnFixed2 and not swapped) or (aReference.ColumnFixed and swapped);
-  end;
-  var oldLow: integer := low;
-  var oldHigh: integer := high;
-  if aReference.Range then
-    Result := MovedEnds(aReference, low, high, lowFixed, highFixed)
-  else
-    Result := MovedEnd(low, lowFixed);
-  if not Result or ((low = oldLow) and (high = oldHigh)) then
-    Exit;
-  if not aReference.Range then
-    high := low;
-  if swapped then
-  begin
-    var value: integer := low;
-    low := high;
-    high := value;
-  end;
-  if ByRows then
-  begin
-    aReference.Row := low;
-    aReference.Row2 := high;
-  end
-  else
-  begin
-    aReference.Column := low;
-    aReference.Column2 := high;
-  end;
-  aText := ReferenceText(aReference);
-end;
-
-function TReferenceMap.MapFill(const aReference: TReference; out aText: string): boolean;
-begin
-  var moved2: string;
-  Result := TUtility.MoveReference(aReference.Kind, aReference.Row, aReference.Column, aReference.RowFixed,
-    aReference.ColumnFixed, Rows, Columns, aText) and (not aReference.Range or TUtility.MoveReference(aReference.Kind,
-    aReference.Row2, aReference.Column2, aReference.RowFixed2, aReference.ColumnFixed2, Rows, Columns, moved2));
-  if aReference.Range then
-    aText := aText + ':' + moved2;
-end;
-
-// one end alone: False when it is deleted or pushed off the sheet
-function TReferenceMap.MovedEnd(var aValue: integer; aFixed: boolean): boolean;
-begin
-  Result := True;
-  if InName and not aFixed then
-    Exit;
-  if Change = TReferenceChange.rcInsert then
-  begin
-    if aValue >= First then
-      Inc(aValue, Count);
-    Result := aValue <= Limit;
-  end
-  else if aValue >= First + Count then
-    Dec(aValue, Count)
-  else if aValue >= First then
-    Result := False;
-end;
-
-// a range's ends, aLow <= aHigh: False when it is wholly deleted or pushed off the sheet
-function TReferenceMap.MovedEnds(const aReference: TReference; var aLow, aHigh: integer; aLowFixed, aHighFixed: boolean): boolean;
-begin
-  if InName and (not aLowFixed or not aHighFixed) then
-    Exit(MovedEnd(aLow, aLowFixed) and MovedEnd(aHigh, aHighFixed));
-  var bound: integer := Limit; // not `limit`: Delphi 10.3 reads the call as the variable
-  if Change = TReferenceChange.rcInsert then
-  begin
-    if (aLow = 1) and (aHigh = bound) then // every row or column stays so
-      Exit(True);
-    if GrowsWithTable(aReference, aLow, aHigh) then
-    begin
-      aHigh := Min(aHigh + Count, bound);
-      Exit(True);
-    end;
-    if aLow >= First then
-      Inc(aLow, Count);
-    if aHigh >= First then
-      aHigh := Min(aHigh + Count, bound);
-    Exit(aLow <= bound);
-  end;
-  if (aLow >= First) and (aHigh <= Last) then
-    Exit(False);
-  if aLow > Last then
-    Dec(aLow, Count)
-  else if aLow >= First then
-    aLow := First;
-  if aHigh = bound then
-    // reaching the last row or column, it keeps reaching it
-  else if aHigh > Last then
-    Dec(aHigh, Count)
-  else if aHigh >= First then
-    aHigh := First - 1;
-  Result := True;
-end;
-
-// a cell range in one of Bodies' columns over all its data rows, rows inserted at its top, its totals row or (Grows) under it
-function TReferenceMap.GrowsWithTable(const aReference: TReference; aLow, aHigh: integer): boolean;
-begin
-  Result := False;
-  if not ByRows or (aReference.Kind <> TReferenceKind.rkCell) then
-    Exit;
-  for var body: TTableBody in Bodies do
-    if (Min(aReference.Column, aReference.Column2) >= body.Left) and (Max(aReference.Column, aReference.Column2) <= body.Right) and
-      (aLow >= body.Top) and (aLow <= body.DataTop) and (aHigh >= body.DataBottom) and (aHigh <= body.Bottom) and
-      ((First = body.DataTop) or (First = body.DataBottom + 1) and ((First <= body.Bottom) or body.Grows)) then
-      Exit(True);
 end;
 
 class function TUtility.SerialToDate(aSerial: Double; a1904: boolean): TDateTime;

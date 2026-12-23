@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects,
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas, ProRock.Calcite.Aspects,
   ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
 
 type
@@ -28,7 +28,8 @@ type
   protected
     fWalk: TXlsxWalk;
     fChange: TSheetChange; // the walk's; empty when a sheet or tables alone are deleted
-    fMap: TReferenceMap; // made from it, the tables' part filled in
+    fMap: TReferenceMap; // made from it
+    fFormulaMap: TFormulaMap; // the same for the formulas' texts, what is deleted too
     // the sheet whose rows or columns move, or which is deleted: its book, storage and name
     fSheet: TXlsxWalkSheet;
     fBook: TXlsxBook;
@@ -52,12 +53,13 @@ type
     fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
     fChange: TSheetChange;
     fMap: TReferenceMap;
+    fFormulaMap: TFormulaMap;
     fHandlers: TObjectList<TXlsxHandler>; // the run's, in the order they plan
     fDropped: TList<string>; // the parts a sheet delete removes with the sheet's (pivot caches)
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
     function Planned: string;
-    // the change and the map, the tables' part filled in, to every handler
+    // the change and its maps to every handler
     procedure Mapped;
   public
     constructor Create(aBook: TXlsxBook);
@@ -122,12 +124,12 @@ type
     fMoves: TObjectList<TList<TFormulaMove>>; // each sheet's, in the walk's order
     fRefs: TObjectList<TDictionary<cardinal, string>>;
     fRules: TList<TTextMove>;
-    function Changed(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aText, aWhere: string;
+    function Changed(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; const aText, aWhere: string;
       out aResult, aWhy: string; out aCells: boolean): boolean;
-    function PlanCell(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; aCell: TCellCT; aRow: integer; aMoves: TList<TFormulaMove>;
+    function PlanCell(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; aCell: TCellCT; aRow: integer; aMoves: TList<TFormulaMove>;
       aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
     function PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
-    function PlanRules(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+    function PlanRules(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap): string;
     procedure ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
     procedure ApplyShared(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aSi: cardinal; aMembers: TList<integer>;
       aRefs: TDictionary<cardinal, string>; aShifted: boolean);
@@ -207,12 +209,12 @@ const
     'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
     'enough rows or columns to make room for what you want to insert and then try again.';
 
-// an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming aSheet does not read
-function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
+// an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming its sheet does not read
+function MappedKeptXml(const aXml: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
 
 implementation
 
-uses System.StrUtils, System.Math, System.RegularExpressions, System.Generics.Defaults, ProRock.Calcite.Formulas,
+uses System.StrUtils, System.Math, System.RegularExpressions, System.Generics.Defaults,
   ProRock.Xmlite.Schema.Ooxml.DmlChart;
 
 type
@@ -706,7 +708,7 @@ begin
     end;
 end;
 
-function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
+function MappedKeptXml(const aXml: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
 begin
   aResult := '';
   aWhy := '';
@@ -728,7 +730,7 @@ begin
     SetString(written, start, cursor - start);
     if not TReaderXmlite.UnescapeText(written, text) or not ShiftFormula(text, aMap, changed, why) then
     begin
-      if TUtility.MayNameSheet(text, aSheet) then
+      if TUtility.MayNameSheet(text, aMap.Sheet) then
       begin
         aWhy := Format('%s (%s)', [why, text]);
         Exit(False);
@@ -763,7 +765,7 @@ begin
 end;
 
 // a formula of aSheet through aMap; False with aWhy when it may name the changed sheet and does not read; aCells as ShiftFormula tells
-function TFormulasHandler.Changed(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aText, aWhere: string;
+function TFormulasHandler.Changed(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; const aText, aWhere: string;
   out aResult, aWhy: string; out aCells: boolean): boolean;
 begin
   Result := True;
@@ -772,7 +774,7 @@ begin
   if ShiftFormula(aText, aMap, aResult, why, aCells) then
     Exit;
   aResult := aText;
-  if (aSheet = fSheet) or TUtility.MayNameSheet(aText, fMap.Sheet) then
+  if (aSheet = fSheet) or TUtility.MayNameSheet(aText, fName) then
   begin
     aWhy := Format('the formula of %s!%s does not read: %s', [aSheet.fName, aWhere, why]);
     Result := False;
@@ -780,7 +782,7 @@ begin
 end;
 
 // the formula of aCell in row aRow, as PlanSheet tells. aCells: it names a cell, or is no plain formula, or was not looked at
-function TFormulasHandler.PlanCell(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; aCell: TCellCT; aRow: integer;
+function TFormulasHandler.PlanCell(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; aCell: TCellCT; aRow: integer;
   aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
 begin
   Result := '';
@@ -814,11 +816,9 @@ end;
 function TFormulasHandler.PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
 begin
   Result := '';
-  var map: TReferenceMap := fMap;
-  map.OnSheet := (map.Change <> TReferenceChange.rcSheetDelete) and AnsiSameText(aSheet.fName, map.Sheet);
-  map.InName := False;
+  var map: TFormulaMap := fFormulaMap.ForSheet(aSheet.fName);
   // a row found to name no cell is passed by from then on: nothing in it changes
-  var pass: boolean := (map.Change in [TReferenceChange.rcInsert, TReferenceChange.rcDelete]) and (map.GoneTables = nil);
+  var pass: boolean := not map.SheetGone and (map.GoneTables = nil);
   var rows: TXlsxRows := aSheet.fStore.RowList(False);
   for var index: integer := 0 to rows.Count - 1 do
   begin
@@ -841,7 +841,7 @@ begin
 end;
 
 // aSheet's conditional formats' and validation's formulas that change, in fRules: why one does not read, '' when all do
-function TFormulasHandler.PlanRules(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+function TFormulasHandler.PlanRules(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap): string;
 
   function Add(aRule: TCfRuleCT; aValidation: TDataValidationCT; aIndex: integer; const aText, aWhere: string): string;
   begin
@@ -887,7 +887,7 @@ begin
   begin
     fMoves.Add(TList<TFormulaMove>.Create);
     fRefs.Add(TDictionary<cardinal, string>.Create);
-    if (sheet <> fSheet) or (fMap.Change <> TReferenceChange.rcSheetDelete) then
+    if (sheet <> fSheet) or not fFormulaMap.SheetGone then
       Result := PlanSheet(sheet, fMoves.Last, fRefs.Last);
     if Result <> '' then
       Exit;
@@ -951,7 +951,7 @@ begin
   begin
     var move: TFormulaMove := aMoves[index];
     var filled, why: string;
-    shared := shared and ShiftFormula(first.After, TReferenceMap.Fill(move.Row - first.Row, move.Column - first.Column),
+    shared := shared and FillFormula(first.After, move.Row - first.Row, move.Column - first.Column,
       filled, why) and (filled = move.After);
   end;
   for var index: integer in aMembers do
@@ -1060,7 +1060,7 @@ end;
 // why one naming the sheet does not read, '' when all do
 function TNamesHandler.Plan: string;
 begin
-  fMapped := fBook.MappedNames(fMap, fChanged, Result);
+  fMapped := fBook.MappedNames(fFormulaMap, fChanged, Result);
 end;
 
 procedure TNamesHandler.Apply;
@@ -1093,6 +1093,7 @@ begin
   begin
     handler.fChange := fChange;
     handler.fMap := fMap;
+    handler.fFormulaMap := fFormulaMap;
   end;
 end;
 
@@ -1170,15 +1171,12 @@ end;
 // the sheet's own extensions first, then the other sheets' formulas naming it: why one refuses, '' when none
 function TExtensionsHandler.Plan: string;
 begin
-  if fMap.Change <> TReferenceChange.rcSheetDelete then
+  if not fFormulaMap.SheetGone then
   begin
     Result := PlanSheet;
     if Result <> '' then
       Exit;
   end;
-  var map: TReferenceMap := fMap; // a reference without a sheet's name is the other sheet's own
-  map.OnSheet := False;
-  map.InName := False;
   for var sheet: TXlsxWalkSheet in fWalk.fSheets do
   begin
     if sheet = fSheet then
@@ -1191,7 +1189,7 @@ begin
       begin
         var move: TKeptMove := Default(TKeptMove);
         var why: string := '';
-        if not MappedKeptXml(extension.XmlUnknown[index].Xml, fName, map, move.Text, why) then
+        if not MappedKeptXml(extension.XmlUnknown[index].Xml, fFormulaMap, move.Text, why) then
           Exit(Format('a formula of %s''s extensions does not read: %s', [sheet.fName, why]));
         if move.Text = extension.XmlUnknown[index].Xml then
           Continue;

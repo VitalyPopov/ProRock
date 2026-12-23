@@ -4,7 +4,8 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas, ProRock.Calcite.Places, ProRock.Calcite.Xlsx,
+  ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk;
 
 type
   // the addresses of one of a worksheet's elements
@@ -45,7 +46,7 @@ type
   private
     function Handler<T: TXlsxHandler>: T;
     // a run's handlers for aSheet and what it does; they live as long as it
-    procedure Open(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aKinds: array of TXlsxHandlerClass);
+    procedure Open(aSheet: TXlsxWalkSheet; const aFormulaMap: TFormulaMap; const aKinds: array of TXlsxHandlerClass);
     function Shift(const aInput: TTableInput): string;
     function SheetGone: string;
     function TablesGone: string;
@@ -75,7 +76,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Formulas,
+  ProRock.Calcite.Aspects,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 
@@ -98,7 +99,7 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
-  // the tables' calculated columns' and totals rows' formulas, on every sheet; before the plan they fill the map
+  // the tables' calculated columns' and totals rows' formulas, on every sheet
   TTableFormulasHandler = class(TXlsxHandler)
   private type
     // a formula of a table on another sheet, changed
@@ -115,8 +116,6 @@ type
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
-    // the tables and columns gone, the tables' rows for the formulas that grow with them
-    procedure Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
     function Plan: string; override;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
@@ -299,6 +298,7 @@ type
     procedure DropTotals;
   protected
     procedure List; override;
+    function GoneNames(aPlace: TPlace): TArray<string>; override;
     function Refusal(aPlace: TPlace): string; override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
@@ -404,6 +404,8 @@ type
     destructor Destroy; override;
     // lists them, before the plan; the change as it will be made (a table keeps a row)
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
+    // after Start: the change as the formulas take it
+    function FormulaMap: TFormulaMap;
     function Plan: string; override;
     procedure Apply; override;
   end;
@@ -575,7 +577,7 @@ begin
       for var row: integer := aFirst to aLast do
       begin
         var filled, why: string;
-        if ShiftFormula(text, TReferenceMap.Fill(row - aBody.Top, 0), filled, why) then
+        if FillFormula(text, row - aBody.Top, 0, filled, why) then
           aStore.PutFormula(row, aBody.Left + index, filled);
       end;
     end;
@@ -764,7 +766,7 @@ end;
 function TTableFormulasHandler.Plan: string;
 begin
   // tables deleted alone move nothing: the sheet's own are changed as the others
-  Result := PlanOthers((fMap.Change <> TReferenceChange.rcSheetDelete) and (fMap.Count = 0));
+  Result := PlanOthers(not fFormulaMap.SheetGone and (fChange.Count = 0));
 end;
 
 // the other sheets' tables' formulas naming the sheet, in fKept; why one does not read, '' when all do
@@ -793,10 +795,7 @@ begin
   var text: string := DecodeText(aFormula.XmlValue);
   var kept: TKeptFormula := Default(TKeptFormula);
   var why: string;
-  var map: TReferenceMap := fMap; // a reference without a sheet's name is the other sheet's own
-  map.OnSheet := False;
-  map.InName := False;
-  if not ShiftFormula(text, map, kept.Text, why) then
+  if not ShiftFormula(text, fFormulaMap, kept.Text, why) then
   begin
     if TUtility.MayNameSheet(text, fName) then
       Result := Format('a formula of the table %s does not read: %s', [aPart, why]);
@@ -815,50 +814,12 @@ begin
     aTo.Append(kept.Text).Append(#10);
 end;
 
-procedure TTableFormulasHandler.Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
-begin
-  var tables: TArray<TXlsxTable> := fStore.Tables;
-  if aMap.Change = TReferenceChange.rcSheetDelete then
-  begin
-    for var item: TXlsxTable in tables do
-      if item.Table <> nil then
-        aMap.GoneTables := aMap.GoneTables + [string(item.Table.Name)];
-    Exit;
-  end;
-  var gone: TArray<string> := nil;
-  var bodies: TArray<TTableBody> := nil;
-  var last: integer := aMap.Last;
-  for var item: TXlsxTable in tables do
-  begin
-    if not item.Reads then
-      Continue; // the plan refuses it
-    var table: TTableE := item.Table;
-    var body: TTableBody := item.Body;
-    body.Grows := aChange.PartOf(item.Area) = TTablePart.tpBody;
-    bodies := bodies + [body];
-    if aMap.Delta > 0 then
-      Continue;
-    var area: TArea := item.Area;
-    if not aMap.MovedArea(area, False, TSheetEnd.seMoves) then
-      gone := gone + [string(table.Name)]
-    else if not aMap.ByRows then
-      for var index := 0 to table.TableColumns.TableColumn.Count - 1 do
-        if (item.Area.Left + index >= aMap.First) and (item.Area.Left + index <= last) then
-          gone := gone + [table.Name + '[' + table.TableColumns.TableColumn[index].Name + ']'];
-  end;
-  aMap.GoneTables := gone;
-  aMap.Bodies := bodies;
-end;
-
 // a calculated column's or totals row's formula: on the sheet, kept as written when it does not parse
 procedure TTableFormulasHandler.ShiftOwn(const aPart: string; aFormula: TTableFormulaCT);
 begin
   var text: string := DecodeText(aFormula.XmlValue);
-  var map: TReferenceMap := fMap;
-  map.OnSheet := True;
-  map.InName := False;
   var shifted, why: string;
-  if not ShiftFormula(text, map, shifted, why) or (shifted = text) then
+  if not ShiftFormula(text, fFormulaMap.ForSheet(fName), shifted, why) or (shifted = text) then
     Exit;
   fBook.Package.EditPart<TTableE>(aPart);
   aFormula.XmlValue := EncodeText(shifted);
@@ -871,7 +832,7 @@ begin
     fBook.Package.EditPart<TTableE>(kept.Part);
     kept.Formula.XmlValue := EncodeText(kept.Text);
   end;
-  if fMap.Count = 0 then
+  if fChange.Count = 0 then
     Exit;
   for var item: TXlsxTable in fStore.Tables do
     if item.Reads then
@@ -1054,7 +1015,7 @@ begin
   var drawings: TList<string> := TList<string>.Create;
   try
     for var sheet: TXlsxWalkSheet in fWalk.Sheets do
-      if (sheet <> fSheet) or (fMap.Change <> TReferenceChange.rcSheetDelete) then
+      if (sheet <> fSheet) or not fFormulaMap.SheetGone then
         owners.Add(sheet.Store.Part);
     for var relationship: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart) do
       if relationship.&Type.EndsWith(cChartsheet) and (relationship.Part <> '') then
@@ -1097,7 +1058,7 @@ begin
       begin
         move.Before := reference.XmlUnknown[index].Xml;
         move.Index := index;
-        if not MappedKeptXml(move.Before, fName, fMap, move.After, why) then
+        if not MappedKeptXml(move.Before, fFormulaMap, move.After, why) then
           Exit(Format('a formula of the chart %s does not read: %s', [aPart, why]));
         if move.After <> move.Before then
           fMoves.Add(move);
@@ -1105,7 +1066,7 @@ begin
       Continue;
     end;
     move.Before := ChartFormula(reference);
-    if not ShiftFormula(move.Before, fMap, move.After, why) then
+    if not ShiftFormula(move.Before, fFormulaMap, move.After, why) then
     begin
       if TUtility.MayNameSheet(move.Before, fName) then
         Exit(Format('the formula %s of the chart %s does not read: %s', [move.Before, aPart, why]));
@@ -1772,6 +1733,19 @@ begin
     Refuse(Format('a table that does not read (%s)', [fTable.Part]));
 end;
 
+// the table, or its columns that go: Sales, Sales[Q1]
+function TTablePlaces.GoneNames(aPlace: TPlace): TArray<string>;
+begin
+  var table: TTableE := fTable.Table;
+  Result := nil;
+  if aPlace.IsGone then
+    Result := [string(table.Name)]
+  else
+    for var index: integer := 0 to table.TableColumns.TableColumn.Count - 1 do
+      if aPlace.ColumnNow(index) < 0 then
+        Result := Result + [table.Name + '[' + table.TableColumns.TableColumn[index].Name + ']'];
+end;
+
 function TTablePlaces.Refusal(aPlace: TPlace): string;
 begin
   Result := '';
@@ -2425,6 +2399,11 @@ begin
   Result := fRun.Start;
 end;
 
+function TPlacesHandler.FormulaMap: TFormulaMap;
+begin
+  Result := TFormulaMap.Moved(fName, fRun.Map, fRun.GoneNames);
+end;
+
 function TPlacesHandler.Plan: string;
 begin
   Result := fRun.Refusal;
@@ -2488,10 +2467,11 @@ begin
   Result := nil;
 end;
 
-procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aKinds: array of TXlsxHandlerClass);
+procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aFormulaMap: TFormulaMap; const aKinds: array of TXlsxHandlerClass);
 begin
   fSheet := aSheet;
-  fMap := aMap;
+  fMap := Default(TReferenceMap);
+  fFormulaMap := aFormulaMap;
   fHandlers := TObjectList<TXlsxHandler>.Create;
   for var kind: TXlsxHandlerClass in aKinds do
     fHandlers.Add(kind.Create(Self));
@@ -2505,7 +2485,7 @@ end;
 function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
 begin
   fChange := aChange;
-  Open(aSheet, Default(TReferenceMap), cShift);
+  Open(aSheet, Default(TFormulaMap), cShift);
   try
     Result := Shift(aInput);
   finally
@@ -2549,10 +2529,18 @@ begin
     end;
 end;
 
+function TableNames(aStore: TXlsxSheet): TArray<string>;
+begin
+  Result := nil;
+  for var item: TXlsxTable in aStore.Tables do
+    if item.Table <> nil then
+      Result := Result + [string(item.Table.Name)];
+end;
+
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
 begin
   fChange := Default(TSheetChange);
-  Open(aSheet, TReferenceMap.SheetDeleted(aSheet.Name, aSheets), cDeleteSheet);
+  Open(aSheet, TFormulaMap.SheetDeleted(aSheet.Name, aSheets, TableNames(aSheet.Store)), cDeleteSheet);
   try
     Result := SheetGone;
   finally
@@ -2563,7 +2551,7 @@ end;
 function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
 begin
   fChange := Default(TSheetChange);
-  Open(aSheet, TReferenceMap.TablesDeleted(aSheet.Name, aTables), cDropTables);
+  Open(aSheet, TFormulaMap.TablesDeleted(aSheet.Name, aTables), cDropTables);
   try
     Result := TablesGone;
   finally
@@ -2587,7 +2575,7 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the places say the change as it will be, the map is made from the change, every handler plans, then they apply: the order matters
+// the places say the change as it will be, the maps are made from it, every handler plans, then they apply: the order matters
 function TXlsxRun.Shift(const aInput: TTableInput): string;
 begin
   Result := '';
@@ -2599,12 +2587,12 @@ begin
   var names: TNamesHandler := Handler<TNamesHandler>;
   fChange := places.Start(fChange, aInput);
   if fChange.Inserted then
-    fMap := TReferenceMap.Inserted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count)
+    fMap := TReferenceMap.Inserted(fChange.ByRows, fChange.First, fChange.Count)
   else
-    fMap := TReferenceMap.Deleted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count);
-  tableFormulas.Complete(fChange, fMap);
+    fMap := TReferenceMap.Deleted(fChange.ByRows, fChange.First, fChange.Count);
+  fFormulaMap := places.FormulaMap;
   Mapped;
-  if fMap.Count <> 0 then
+  if fChange.Count <> 0 then
   begin
     Result := Planned;
     if Result <> '' then
@@ -2619,7 +2607,7 @@ begin
     tableFormulas.Apply; // before the tables fill their new rows
   end;
   places.Apply; // when nothing moves too: a table's kept row, its totals row in place
-  if fMap.Count <> 0 then
+  if fChange.Count <> 0 then
     charts.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now
     sheet.Store.Forget;
@@ -2638,7 +2626,6 @@ begin
   var tableFormulas: TTableFormulasHandler := Handler<TTableFormulasHandler>;
   var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
-  tableFormulas.Complete(fChange, fMap);
   Mapped;
   Result := Planned;
   if Result <> '' then

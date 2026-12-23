@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Formulas, ProRock.Calcite.Aspects;
 
 const
   // relationship types end in these names - Transitional and Strict differ only before them
@@ -139,7 +139,7 @@ type
     function EditStyles: TStyleSheetE;
 
     // every defined name's text through aMap (by the names' index; nil: none); False with aWhy when one naming aMap's sheet does not read
-    function MappedNames(const aMap: TReferenceMap; out aChanged: TArray<string>; out aWhy: string): boolean;
+    function MappedNames(const aMap: TFormulaMap; out aChanged: TArray<string>; out aWhy: string): boolean;
     // the names' texts MappedNames gave written, those that changed
     procedure WriteNames(const aChanged: TArray<string>);
 
@@ -161,7 +161,7 @@ function RgbValue(const aHex: string): integer;
 
 implementation
 
-uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formulas, ProRock.Calcite.Formats,
+uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formats,
   ProRock.Calcite.Xlsx.Peek, ProRock.Xmlite.Schema.Ooxml.DmlMain;
 
 type
@@ -1520,7 +1520,7 @@ begin
   end;
 end;
 
-function TXlsxBook.MappedNames(const aMap: TReferenceMap; out aChanged: TArray<string>; out aWhy: string): boolean;
+function TXlsxBook.MappedNames(const aMap: TFormulaMap; out aChanged: TArray<string>; out aWhy: string): boolean;
 begin
   aWhy := '';
   aChanged := nil;
@@ -1529,9 +1529,7 @@ begin
     xml := fPackage.Part<TWorkbookE>(fWorkbookPart);
   if (xml = nil) or not xml.IsPresent('DefinedNames') then
     Exit(True);
-  var map: TReferenceMap := aMap;
-  map.OnSheet := False;
-  map.InName := True;
+  var map: TFormulaMap := aMap.ForNames;
   var names: TDefinedNameCTList := xml.DefinedNames.DefinedName;
   SetLength(aChanged, names.Count);
   for var index := 0 to names.Count - 1 do

@@ -19,7 +19,6 @@ type
     Reads: boolean;
     Area: TArea;
     DataTop, DataBottom: integer;
-    function Body: TTableBody;
     function Id: integer;
     // as Excel shows it (displayName)
     function Name: string;
@@ -898,17 +897,6 @@ begin
   fFound := fFound + [akTable, akTableRow, akPivot];
 end;
 
-function TXlsxTable.Body: TTableBody;
-begin
-  Result.Left := Area.Left;
-  Result.Right := Area.Right;
-  Result.Top := Area.Top;
-  Result.Bottom := Area.Bottom;
-  Result.DataTop := DataTop;
-  Result.DataBottom := DataBottom;
-  Result.Grows := False;
-end;
-
 function TXlsxTable.Id: integer;
 begin
   Result := integer(Table.Id);
@@ -1456,7 +1444,7 @@ begin
       if fShared.TryGetValue(formula.Index, first) and TArea.TryParse(first.R, at) then
       begin
         var why: string;
-        if not ShiftFormula(DecodeText(first.F.XmlValue), TReferenceMap.Fill(aRow - at.Top, aColumn - at.Left), aText, why) then
+        if not FillFormula(DecodeText(first.F.XmlValue), aRow - at.Top, aColumn - at.Left, aText, why) then
           aText := '';
       end;
     end
@@ -1496,7 +1484,7 @@ begin
       if cell.IsPresent('F') and (cell.F.T = stcftShared) and (cell.F.Si = aIndex) then
       begin
         var moved: string;
-        ShiftFormula(text, TReferenceMap.Fill(integer(row.R) - at.Top, TUtility.ColumnOf(cell.R) - at.Left), moved, why);
+        FillFormula(text, integer(row.R) - at.Top, TUtility.ColumnOf(cell.R) - at.Left, moved, why);
         cell.F.Clear('T');
         cell.F.Clear('Si');
         cell.F.Clear('Ref');

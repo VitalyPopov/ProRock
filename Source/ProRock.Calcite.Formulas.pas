@@ -4,16 +4,58 @@
 
 interface
 
-uses ProRock.Calcite.Utility;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Bands;
 
 // Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file
 function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string): boolean;
 
+type
+  // what a sheet deleted does to a prefix: nothing, gone with it (#REF!), a 3-D one's end moved inward
+  TPrefixChange = (pcSame, pcGone, pcMoved);
+
+  // a change as a formula's text takes it: rows or columns of a sheet moved, a sheet deleted, tables gone
+  TFormulaMap = record
+    Sheet: string; // whose rows or columns moved, or the one deleted
+    Lines: TSheetMap; // its rows and columns, borrowed; nil: none moved
+    SheetGone: boolean;
+    Sheets: TArray<string>; // a sheet deleted: the worksheets in order, it among them (chart sheets end no 3-D range)
+    // tables (Sales) and table columns (Sales[Q1]) gone: Excel writes #REF! for what names them
+    GoneTables: TArray<string>;
+    OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
+    InName: boolean; // the formula is a defined name's
+    class function Moved(const aSheet: string; aLines: TSheetMap; const aGoneTables: TArray<string> = nil): TFormulaMap; static;
+    class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>;
+      const aGoneTables: TArray<string> = nil): TFormulaMap; static;
+    // tables of aSheet deleted with nothing moved
+    class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
+    // the same for the formulas of a sheet, for the defined names; without them: for what stands on no sheet (a chart)
+    function ForSheet(const aName: string): TFormulaMap;
+    function ForNames: TFormulaMap;
+    // whether the references after a prefix change: aPrefix as written before its !, '' for none
+    function Changes(const aPrefix: string): boolean;
+    // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
+    function PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
+    // a reference: False for #REF!, aText '' when it stays as written
+    function Map(const aReference: TReference; out aText: string): boolean;
+    // whether Table[...] (aBrackets with its [ and ]) names a table or column gone
+    function TableGone(const aTable, aBrackets: string): boolean;
+  private
+    function MovedEnds(aAxis: TBandMap; const aReference: TReference; var aEnd, aEnd2: integer; aFixed, aFixed2: boolean;
+      aAcross, aAcross2: integer): boolean;
+  end;
+
 // a formula's references changed by aMap, the rest as it was; not checked: False with aWhy only when it does not read as pieces
-function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean; overload;
-// aCells: it names a cell, or does not read; False - only an insert or delete with no table gone leaves it as it is for sure
-function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string;
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean; overload;
+// aCells: it names a cell, or does not read; False - only rows or columns moved with no table gone leave it as it is for sure
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string;
   out aCells: boolean): boolean; overload;
+
+// a formula as Excel fills it: False as ShiftFormula; aUnnamed: as a sort moves a row, the references with a sheet's name kept
+function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string;
+  aUnnamed: boolean = False): boolean;
+
+// False: it reads and names no cell for sure
+function MayNameCell(const aFormula: string): boolean;
 
 // a stored formula as Excel's Formula shows it (prefixes dropped); as it is when it does not read
 function ShownFormula(const aStored: string): string;
@@ -23,9 +65,6 @@ type
 
 // table references as a file holds them: [@Qty] is Sales[[#This Row],[Qty]], a nameless one takes aTable ('' - False, aWhy)
 function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
-
-// how a formula on aFormulaSheet ('' for a defined name's) changes with rows or columns of aSheet inserted (aCount > 0) or deleted
-function ShiftMap(const aFormulaSheet, aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
 
 implementation
 
@@ -1445,13 +1484,206 @@ begin
   end;
 end;
 
-function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
+{ TFormulaMap }
+
+class function TFormulaMap.Moved(const aSheet: string; aLines: TSheetMap; const aGoneTables: TArray<string>): TFormulaMap;
+begin
+  Result := Default(TFormulaMap);
+  Result.Sheet := aSheet;
+  Result.Lines := aLines;
+  Result.GoneTables := aGoneTables;
+end;
+
+class function TFormulaMap.SheetDeleted(const aSheet: string; const aSheets, aGoneTables: TArray<string>): TFormulaMap;
+begin
+  Result := Moved(aSheet, nil, aGoneTables);
+  Result.SheetGone := True;
+  Result.Sheets := aSheets;
+end;
+
+class function TFormulaMap.TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap;
+begin
+  Result := Moved(aSheet, nil, aTables);
+end;
+
+function TFormulaMap.ForSheet(const aName: string): TFormulaMap;
+begin
+  Result := Self;
+  Result.OnSheet := AnsiSameText(aName, Sheet);
+end;
+
+function TFormulaMap.ForNames: TFormulaMap;
+begin
+  Result := Self;
+  Result.InName := True;
+end;
+
+// a prefix's sheet names, its quotes undone
+function UnquotedPrefix(const aPrefix: string): string;
+begin
+  Result := aPrefix;
+  if (Result.Length >= 2) and (Result[1] = '''') and (Result[Result.Length] = '''') then
+    Result := Copy(Result, 2, Result.Length - 2).Replace('''''', '''');
+end;
+
+function TFormulaMap.Changes(const aPrefix: string): boolean;
+begin
+  if Lines = nil then
+    Exit(False); // a sheet deleted: the prefix changes, PrefixChange
+  if aPrefix = '' then
+    Exit(OnSheet);
+  var name: string := UnquotedPrefix(aPrefix);
+  // another workbook's or 3-D: a sheet's name has neither [ nor :
+  Result := not name.StartsWith('[') and not name.Contains(':') and AnsiSameText(name, Sheet);
+end;
+
+function TFormulaMap.PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
+
+  function IndexOf(const aName: string): integer;
+  begin
+    for var i := 0 to High(Sheets) do
+      if AnsiSameText(Sheets[i], aName) then
+        Exit(i);
+    Result := -1;
+  end;
+
+begin
+  aText := '';
+  Result := pcSame;
+  if not SheetGone or (aPrefix = '') then
+    Exit;
+  var name: string := UnquotedPrefix(aPrefix);
+  if name.StartsWith('[') then // another workbook's
+    Exit;
+  var colon: integer := name.IndexOf(':');
+  if colon < 0 then
+  begin
+    if AnsiSameText(name, Sheet) then
+      Result := pcGone;
+    Exit;
+  end;
+  var first: integer := IndexOf(name.Substring(0, colon));
+  var last: integer := IndexOf(name.Substring(colon + 1));
+  var gone: integer := IndexOf(Sheet);
+  if (first < 0) or (last < 0) or (gone < 0) or ((first <> gone) and (last <> gone)) then
+    Exit;
+  if first = last then
+    Exit(pcGone);
+  var step: integer := Sign(last - first);
+  if first = gone then
+    Inc(first, step)
+  else
+    Dec(last, step);
+  Result := pcMoved;
+  if first = last then
+    aText := TUtility.QuotedSheet(Sheets[first])
+  else if (TUtility.QuotedSheet(Sheets[first]) = Sheets[first]) and (TUtility.QuotedSheet(Sheets[last]) = Sheets[last]) then
+    aText := Sheets[first] + ':' + Sheets[last]
+  else
+    aText := '''' + (Sheets[first] + ':' + Sheets[last]).Replace('''', '''''') + '''';
+end;
+
+function TFormulaMap.TableGone(const aTable, aBrackets: string): boolean;
+begin
+  var columns: TArray<string> := nil;
+  for var gone: string in GoneTables do
+  begin
+    var bracket: integer := gone.IndexOf('[');
+    if bracket < 0 then
+    begin
+      if AnsiSameText(gone, aTable) then
+        Exit(True);
+    end
+    else if AnsiSameText(gone.Substring(0, bracket), aTable) then
+    begin
+      if columns = nil then
+        columns := TUtility.TableColumns(aBrackets);
+      for var column: string in columns do
+        if AnsiSameText(column, gone.Substring(bracket + 1, gone.Length - bracket - 2)) then
+          Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+// one end of a reference as written, with its kind's parts
+function EndText(aKind: TReferenceKind; aRow, aColumn: integer; aRowFixed, aColumnFixed: boolean): string;
+begin
+  TUtility.MoveReference(aKind, aRow, aColumn, aRowFixed, aColumnFixed, 0, 0, Result);
+end;
+
+// a reference as Excel writes it: a range over every column as rows (5:7), over every row as columns (B:D)
+function ReferenceText(const aReference: TReference): string;
+begin
+  if not aReference.Range then
+    Result := EndText(aReference.Kind, aReference.Row, aReference.Column, aReference.RowFixed, aReference.ColumnFixed)
+  else if (aReference.Kind = TReferenceKind.rkCell) and (Min(aReference.Column, aReference.Column2) = 1) and
+    (Max(aReference.Column, aReference.Column2) = TUtility.cMaxColumn) then
+    Result := EndText(TReferenceKind.rkRow, aReference.Row, 0, aReference.RowFixed, False) + ':' +
+      EndText(TReferenceKind.rkRow, aReference.Row2, 0, aReference.RowFixed2, False)
+  else if (aReference.Kind = TReferenceKind.rkCell) and (Min(aReference.Row, aReference.Row2) = 1) and
+    (Max(aReference.Row, aReference.Row2) = TUtility.cMaxRow) then
+    Result := EndText(TReferenceKind.rkColumn, 0, aReference.Column, False, aReference.ColumnFixed) + ':' +
+      EndText(TReferenceKind.rkColumn, 0, aReference.Column2, False, aReference.ColumnFixed2)
+  else
+    Result := EndText(aReference.Kind, aReference.Row, aReference.Column, aReference.RowFixed, aReference.ColumnFixed) +
+      ':' + EndText(aReference.Kind, aReference.Row2, aReference.Column2, aReference.RowFixed2, aReference.ColumnFixed2);
+end;
+
+// an end alone, or a range's two along aAxis, aAcross and aAcross2 its other two: False when it is deleted or pushed off the sheet
+function TFormulaMap.MovedEnds(aAxis: TBandMap; const aReference: TReference; var aEnd, aEnd2: integer; aFixed, aFixed2: boolean;
+  aAcross, aAcross2: integer): boolean;
+begin
+  if not aReference.Range or InName and not (aFixed and aFixed2) then
+  begin // each end by itself; a name's relative one stays
+    if aFixed or not InName then
+      aEnd := aAxis.Now(aEnd);
+    if aReference.Range and (aFixed2 or not InName) then
+      aEnd2 := aAxis.Now(aEnd2);
+    Exit((aEnd > 0) and (not aReference.Range or (aEnd2 > 0)));
+  end;
+  // a range written backwards (A5:A1) stays so
+  var low: integer := Min(aEnd, aEnd2);
+  var high: integer := Max(aEnd, aEnd2);
+  var swapped: boolean := aEnd > aEnd2;
+  Result := aAxis.Moved(low, high, arFormula, Min(aAcross, aAcross2), Max(aAcross, aAcross2));
+  aEnd := IfThen(swapped, high, low);
+  aEnd2 := IfThen(swapped, low, high);
+end;
+
+function TFormulaMap.Map(const aReference: TReference; out aText: string): boolean;
+begin
+  aText := '';
+  Result := True;
+  var lastRow: integer := aReference.Row;
+  var lastColumn: integer := aReference.Column;
+  if aReference.Range then
+  begin
+    lastRow := Max(lastRow, aReference.Row2);
+    lastColumn := Max(lastColumn, aReference.Column2);
+  end;
+  var rows: boolean := (aReference.Kind <> TReferenceKind.rkColumn) and not Lines.Rows.Stands(lastRow);
+  var columns: boolean := (aReference.Kind <> TReferenceKind.rkRow) and not Lines.Columns.Stands(lastColumn);
+  if not rows and not columns then
+    Exit;
+  var now: TReference := aReference;
+  if rows then
+    Result := MovedEnds(Lines.Rows, aReference, now.Row, now.Row2, now.RowFixed, now.RowFixed2, now.Column, now.Column2);
+  if Result and columns then
+    Result := MovedEnds(Lines.Columns, aReference, now.Column, now.Column2, now.ColumnFixed, now.ColumnFixed2,
+      aReference.Row, aReference.Row2);
+  if Result and ((now.Row <> aReference.Row) or (now.Column <> aReference.Column) or
+    now.Range and ((now.Row2 <> aReference.Row2) or (now.Column2 <> aReference.Column2))) then
+    aText := ReferenceText(now);
+end;
+
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
 begin
   var cells: boolean;
   Result := ShiftFormula(aFormula, aMap, aResult, aWhy, cells);
 end;
 
-function ShiftFormula(const aFormula: string; const aMap: TReferenceMap; out aResult, aWhy: string; out aCells: boolean): boolean;
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string; out aCells: boolean): boolean;
 var
   scanner: TFormulaScanner;
   token: TFormulaToken;
@@ -1507,6 +1739,52 @@ begin
   finally
     output.Builder.Free;
   end;
+end;
+
+function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string; aUnnamed: boolean): boolean;
+var
+  scanner: TFormulaScanner;
+  token: TFormulaToken;
+  output: TTextCopy;
+begin
+  scanner := TFormulaScanner.Create(aFormula);
+  output.Start(aFormula);
+  try
+    while scanner.Next(token) do
+      if (token.Kind = fkReference) and ((aRows <> 0) or (aColumns <> 0)) and (not aUnnamed or (token.Prefix = 0)) then
+      begin
+        var reference: TReference := token.Reference;
+        var moved, moved2: string;
+        if not TUtility.MoveReference(reference.Kind, reference.Row, reference.Column, reference.RowFixed, reference.ColumnFixed,
+          aRows, aColumns, moved) or reference.Range and not TUtility.MoveReference(reference.Kind, reference.Row2,
+          reference.Column2, reference.RowFixed2, reference.ColumnFixed2, aRows, aColumns, moved2) then
+          moved := '#REF!'
+        else if reference.Range then
+          moved := moved + ':' + moved2;
+        if not IsWord(aFormula, token.Start, token.Finish, moved) then
+          output.Replace(token.Start, token.Finish, moved);
+      end;
+    aWhy := scanner.Error;
+    Result := aWhy = '';
+    if Result then
+      aResult := output.Done
+    else
+      aResult := aFormula;
+  finally
+    output.Builder.Free;
+  end;
+end;
+
+function MayNameCell(const aFormula: string): boolean;
+var
+  scanner: TFormulaScanner;
+  token: TFormulaToken;
+begin
+  scanner := TFormulaScanner.Create(aFormula);
+  while scanner.Next(token) do
+    if token.Kind = fkReference then
+      Exit(True);
+  Result := scanner.Error <> '';
 end;
 
 // the brackets of Excel's short spelling as a file holds them ('' - not short): [@], [@Qty], [@[Qty]:[Price]]
@@ -1607,17 +1885,6 @@ begin
   finally
     output.Builder.Free;
   end;
-end;
-
-
-function ShiftMap(const aFormulaSheet, aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
-begin
-  if aCount < 0 then
-    Result := TReferenceMap.Deleted(aSheet, aByRows, aFirst, -aCount)
-  else
-    Result := TReferenceMap.Inserted(aSheet, aByRows, aFirst, aCount);
-  Result.OnSheet := (aFormulaSheet <> '') and AnsiSameText(aFormulaSheet, aSheet);
-  Result.InName := aFormulaSheet = '';
 end;
 
 end.

@@ -7,7 +7,7 @@ interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes,
   ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.CoreProperties,
-  ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
   ProRock.Calcite.Xlsx.Sheet;
 
 const
@@ -1157,7 +1157,7 @@ begin
       for var column := fLeft to fRight do
       begin
         var moved, why: string;
-        ShiftFormula(text, TReferenceMap.Fill(row - fTop, column - fLeft), moved, why);
+        FillFormula(text, row - fTop, column - fLeft, moved, why);
         fSheet.WriteFormula(row, column, moved, Self);
       end;
 end;
@@ -2797,7 +2797,7 @@ begin
     for var row := body.fTop to body.fBottom - Ord(empty) do
     begin
       var moved: string;
-      ShiftFormula(text, TReferenceMap.Fill(row - body.fTop, 0), moved, why);
+      FillFormula(text, row - body.fTop, 0, moved, why);
       fSheet.WriteFormula(row, body.fLeft, moved, body);
     end;
   end;

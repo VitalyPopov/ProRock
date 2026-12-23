@@ -144,13 +144,8 @@ begin
   Result := True;
   for var cell: TCellCT in aRow.C do
     if cell.IsPresent('F') then
-    begin
-      var same, why: string;
-      var cells: boolean;
-      ShiftFormula(DecodeText(cell.F.XmlValue), TReferenceMap.Fill(0, 0), same, why, cells);
-      if cells or (cell.F.T <> stcftNormal) then
+      if (cell.F.T <> stcftNormal) or MayNameCell(DecodeText(cell.F.XmlValue)) then
         Exit;
-    end;
   Result := False;
 end;
 
