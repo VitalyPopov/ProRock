@@ -116,17 +116,6 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
-  // a sheet deleted: the pivot caches only its pivot tables used
-  TPivotCachesHandler = class(TXlsxHandler)
-  private
-    fCaches: TList<string>;
-  public
-    constructor Create(aWalk: TXlsxWalk); override;
-    destructor Destroy; override;
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
   // what the walk refuses a sheet for (cElements, cExtensions); an extension it does not know is kept or dropped
   TRefusedElementsHandler = class(TXlsxHandler)
   private
@@ -448,10 +437,16 @@ type
     class function Reach: TFormulaReach; override;
   end;
 
-  // the defined names, print areas and titles too
+  // the defined names, print areas and titles too; a sheet deleted: its local ones go, but one a formula names is the workbook's now
   TNamePlaces = class(TXlsxPlaces)
+  private
+    fKept: TArray<TDefinedNameCT>; // the sheet's local ones that become the workbook's
+    function Names(aEdit: boolean): TDefinedNameCTList;
+    procedure DropLocal;
   protected
     procedure ListFormulas; override;
+    procedure AllLooked(const aTexts: TArray<string>); override;
+    procedure TellFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
   end;
@@ -464,7 +459,7 @@ type
     procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
     // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
     procedure AddBooks(aSheetGone: boolean = False);
-    procedure AddNames;
+    procedure AddNames(aSheetGone: boolean = False);
   public
     destructor Destroy; override;
     // lists them, before the plan; the change as it will be made (a table keeps a row)
@@ -473,7 +468,8 @@ type
     procedure StartGone(const aMap: TFormulaMap);
     function Plan: string; override;
     procedure Apply; override;
-    procedure Written(aTo: TStringBuilder); override;
+    // where the sheet's rows and columns stand, after Start
+    function Lines: TSheetMap;
   end;
 
 const
@@ -598,9 +594,7 @@ const
 
   // the plan orders: the first why is the refusal
   cShift: array[0 .. 3] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler);
-  // the local names last: they read what the others write
-  cDeleteSheet: array[0 .. 4] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TPlacesHandler, TPivotCachesHandler,
-    TLocalNamesHandler);
+  cDeleteSheet: array[0 .. 2] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TPlacesHandler);
   cDropTables: array[0 .. 0] of TXlsxHandlerClass = (TPlacesHandler);
 
 type
@@ -779,56 +773,6 @@ begin
   end;
   aIndex := next - 1 + integer((aPosition - start) div fDefault);
   aOffset := (aPosition - start) mod fDefault;
-end;
-
-constructor TPivotCachesHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited;
-  fCaches := TList<string>.Create;
-end;
-
-destructor TPivotCachesHandler.Destroy;
-begin
-  fCaches.Free;
-  inherited;
-end;
-
-function TPivotCachesHandler.Plan: string;
-begin
-  Result := '';
-  var package: TPackageOoxml := fBook.Package;
-  var used: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
-  try
-    for var sheet: TXlsxWalkSheet in fWalk.Sheets do
-      if sheet <> fSheet then
-        for var pivot: TRelationshipOoxml in package.Relationships(sheet.Store.Part, cPivotTable) do
-          for var cache: TRelationshipOoxml in package.Relationships(pivot.Part, cPivotCacheDefinition) do
-            used.Add(cache.Part);
-    for var pivot: TRelationshipOoxml in package.Relationships(fStore.Part, cPivotTable) do
-      for var cache: TRelationshipOoxml in package.Relationships(pivot.Part, cPivotCacheDefinition) do
-        if not used.Contains(cache.Part) and not fCaches.Contains(cache.Part) then
-          fCaches.Add(cache.Part);
-  finally
-    used.Free;
-  end;
-end;
-
-// out of the workbook's list, their parts to the walk's dropped ones
-procedure TPivotCachesHandler.Apply;
-begin
-  var package: TPackageOoxml := fBook.Package;
-  var workbook: TWorkbookE := package.EditPart<TWorkbookE>(fBook.WorkbookPart);
-  if workbook.IsPresent('PivotCaches') then
-  begin
-    for var relationship: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
-      if fCaches.Contains(relationship.Part) then
-        for var i := workbook.PivotCaches.PivotCache.Count - 1 downto 0 do
-          if workbook.PivotCaches.PivotCache[i].Id = relationship.Id then
-            workbook.PivotCaches.PivotCache.Delete(i);
-    if workbook.PivotCaches.PivotCache.Count = 0 then
-      workbook.Clear('PivotCaches');
-  end;
-  fWalk.Dropped.AddRange(fCaches);
 end;
 
 procedure MoveNumPoints(aData: TNumDataCT; const aIndexes: TArray<integer>; aTotal: integer);
@@ -2600,15 +2544,80 @@ begin
     Result := Format('the formula %s of the chart %s does not read: %s', [aFormula.Was, part, aWhy]);
 end;
 
-procedure TNamePlaces.ListFormulas;
+// nil: the workbook has none
+function TNamePlaces.Names(aEdit: boolean): TDefinedNameCTList;
 begin
+  Result := nil;
   if fBook.WorkbookPart = '' then
     Exit;
   var workbook: TWorkbookE := fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart);
   if (workbook = nil) or not workbook.IsPresent('DefinedNames') then
     Exit;
-  for var name: TDefinedNameCT in workbook.DefinedNames.DefinedName do
-    AddFormula(name, 0, DecodeText(name.XmlValue));
+  if aEdit then
+    workbook := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
+  Result := workbook.DefinedNames.DefinedName;
+end;
+
+procedure TNamePlaces.ListFormulas;
+begin
+  var list: TDefinedNameCTList := Names(False);
+  if list <> nil then
+    for var name: TDefinedNameCT in list do
+      AddFormula(name, 0, DecodeText(name.XmlValue));
+end;
+
+// Data!Total became [0]!Total: the name goes on as the workbook's, refused when it has one of its own
+procedure TNamePlaces.AllLooked(const aTexts: TArray<string>);
+begin
+  var list: TDefinedNameCTList := Names(False);
+  if list = nil then
+    Exit;
+  var index: integer := fBook.SheetIndex(fName);
+  var text: string := string.Join(#10, aTexts);
+  var workbooks: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
+  try
+    for var name: TDefinedNameCT in list do
+      if not name.Present[@name.LocalSheetId] then
+        workbooks.Add(name.Name);
+    for var name: TDefinedNameCT in list do
+      if name.Present[@name.LocalSheetId] and (integer(name.LocalSheetId) = index) and
+        not string(name.Name).StartsWith('_xlnm.') and
+        TRegEx.IsMatch(text, '\[0\]!' + TRegEx.Escape(name.Name) + '(?![\w.?\\])', [roIgnoreCase]) then
+      begin
+        if workbooks.Contains(name.Name) then
+          Refuse(Format('its name %s, which a formula names, and the workbook''s of the same name: Calcite does not know ' +
+            'which Excel keeps', [string(name.Name)]));
+        fKept := fKept + [name];
+      end;
+  finally
+    workbooks.Free;
+  end;
+end;
+
+// the deleted sheet's local names go, those of the sheets after it count one sheet less
+procedure TNamePlaces.DropLocal;
+begin
+  var list: TDefinedNameCTList := Names(True);
+  if list = nil then
+    Exit;
+  for var name: TDefinedNameCT in fKept do
+    name.Clear(@name.LocalSheetId);
+  var index: integer := fBook.SheetIndex(fName);
+  for var i := list.Count - 1 downto 0 do
+    if list[i].Present[@list[i].LocalSheetId] then
+      if integer(list[i].LocalSheetId) = index then
+        list.Delete(i)
+      else if integer(list[i].LocalSheetId) > index then
+        list[i].LocalSheetId := list[i].LocalSheetId - 1;
+  if list.Count = 0 then
+    fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart).Clear('DefinedNames');
+end;
+
+procedure TNamePlaces.TellFormulas;
+begin
+  inherited;
+  if fSheetGone then // after the texts: it frees names
+    DropLocal;
 end;
 
 procedure TNamePlaces.FormulaMoved(aFormula: TFormulaPlace);
@@ -2687,9 +2696,11 @@ begin
     end;
 end;
 
-procedure TPlacesHandler.AddNames;
+procedure TPlacesHandler.AddNames(aSheetGone: boolean);
 begin
-  fRun.AddNames(TNamePlaces.Create(fBook, fSheet));
+  var names: TNamePlaces := TNamePlaces.Create(fBook, fSheet);
+  names.fSheetGone := aSheetGone;
+  fRun.AddNames(names);
 end;
 
 function TPlacesHandler.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
@@ -2726,14 +2737,13 @@ begin
           AddFormulas(kind, sheet);
   if aMap.SheetGone then
     AddBooks(True);
-  AddNames;
+  AddNames(aMap.SheetGone);
   fRun.Start;
 end;
 
-procedure TPlacesHandler.Written(aTo: TStringBuilder);
+function TPlacesHandler.Lines: TSheetMap;
 begin
-  for var text: string in fRun.FormulasNow do
-    aTo.Append(text).Append(#10);
+  Result := fRun.Lines;
 end;
 
 function TPlacesHandler.Plan: string;
@@ -2842,7 +2852,6 @@ end;
 procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aKinds: array of TXlsxHandlerClass);
 begin
   fSheet := aSheet;
-  fMap := Default(TReferenceMap);
   fHandlers := TObjectList<TXlsxHandler>.Create;
   for var kind: TXlsxHandlerClass in aKinds do
     fHandlers.Add(kind.Create(Self));
@@ -2943,18 +2952,14 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the places say the change as it will be, the cells' map is made from it, every handler plans, then they apply: the order matters
+// the places say the change as it will be and where it leaves the lines, every handler plans, then they apply: the order matters
 function TXlsxRun.Shift(const aInput: TTableInput): string;
 begin
   Result := '';
   var cells: TCellsHandler := Handler<TCellsHandler>;
   var places: TPlacesHandler := Handler<TPlacesHandler>;
   fChange := places.Start(fChange, aInput);
-  if fChange.Inserted then
-    fMap := TReferenceMap.Inserted(fChange.ByRows, fChange.First, fChange.Count)
-  else
-    fMap := TReferenceMap.Deleted(fChange.ByRows, fChange.First, fChange.Count);
-  Mapped;
+  Mapped(places.Lines);
   if fChange.Count <> 0 then
   begin
     Result := Planned;
@@ -2971,20 +2976,16 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the same for a sheet deleted; the local names plan last
+// the same for a sheet deleted; its parts go last, what the places write is still reached through them
 function TXlsxRun.SheetGone(const aMap: TFormulaMap): string;
 begin
   var deleted: TSheetHandler := Handler<TSheetHandler>;
   var places: TPlacesHandler := Handler<TPlacesHandler>;
-  var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
-  var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
   places.StartGone(aMap);
   Result := Planned;
   if Result <> '' then
     Exit;
   places.Apply;
-  localNames.Apply; // after the names' texts: it frees names
-  caches.Apply;
   deleted.Apply;
   fBook.ValueChanged;
   fBook.FormulaChanged;

@@ -28,7 +28,7 @@ type
   protected
     fWalk: TXlsxWalk;
     fChange: TSheetChange; // the walk's; empty when a sheet or tables alone are deleted
-    fMap: TReferenceMap; // made from it
+    fLines: TSheetMap; // where the change leaves the sheet's rows and columns, borrowed; nil then too
     // the sheet whose rows or columns move, or which is deleted: its book, storage and name
     fSheet: TXlsxWalkSheet;
     fBook: TXlsxBook;
@@ -38,8 +38,6 @@ type
     constructor Create(aWalk: TXlsxWalk); virtual;
     function Plan: string; virtual;
     procedure Apply; virtual;
-    // the texts of the formulas Apply changes, a line each: a name local to a deleted sheet that one names stays
-    procedure Written(aTo: TStringBuilder); virtual;
   end;
 
   TXlsxHandlerClass = class of TXlsxHandler;
@@ -51,14 +49,12 @@ type
     fSheets: TObjectList<TXlsxWalkSheet>;
     fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
     fChange: TSheetChange;
-    fMap: TReferenceMap;
     fHandlers: TObjectList<TXlsxHandler>; // the run's, in the order they plan
-    fDropped: TList<string>; // the parts a sheet delete removes with the sheet's (pivot caches)
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
     function Planned: string;
-    // the change and its map to every handler
-    procedure Mapped;
+    // the change and where it leaves the sheet's lines to every handler
+    procedure Mapped(aLines: TSheetMap);
   public
     constructor Create(aBook: TXlsxBook);
     destructor Destroy; override;
@@ -66,7 +62,6 @@ type
     function Add(const aName: string; aStore: TXlsxSheet): TXlsxWalkSheet;
     property Book: TXlsxBook read fBook;
     property Sheets: TObjectList<TXlsxWalkSheet> read fSheets;
-    property Dropped: TList<string> read fDropped;
     // what the run does with an extension it does not know on the sheet it changes
     property UnknownExtensions: TUnknownExtensions read fUnknownExtensions write fUnknownExtensions;
     // what the run did that its caller warns of (an extension kept or dropped), once it applied
@@ -89,6 +84,8 @@ type
       Values: TArray<TSpillValue>;
     end;
   private
+    // where the row (column) stands after the change, 0: gone
+    function LineNow(aLine: integer): integer;
     function ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
     function NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
     procedure ShiftColumnEntries;
@@ -101,24 +98,14 @@ type
     procedure Apply; override;
   end;
 
-  // a sheet deleted: the names local to it; it plans last, as it reads every handler's Written
-  TLocalNamesHandler = class(TXlsxHandler)
-  private
-    fIndex: integer; // the sheet's in the workbook
-    fLifted: TList<integer>;
-  public
-    constructor Create(aWalk: TXlsxWalk); override;
-    destructor Destroy; override;
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
-  // a sheet deleted: the sheet itself, its parts and its entry
+  // a sheet deleted: the sheet itself, its entry, its parts and those only they lead to
   TSheetHandler = class(TXlsxHandler)
   private
     fIndex: integer; // the sheet's in the workbook
     procedure ShowAnother;
-    procedure RemoveParts;
+    procedure ListCaches(aTo: TList<string>);
+    procedure Unlist(aCaches: TList<string>);
+    procedure RemoveParts(aCaches: TList<string>);
   public
     function Plan: string; override;
     procedure Apply; override;
@@ -132,21 +119,19 @@ const
 
 implementation
 
-uses System.StrUtils, System.Math, System.RegularExpressions, System.Generics.Defaults;
+uses System.StrUtils, System.Math, System.Generics.Defaults;
 
 constructor TXlsxWalk.Create(aBook: TXlsxBook);
 begin
   inherited Create;
   fBook := aBook;
   fSheets := TObjectList<TXlsxWalkSheet>.Create;
-  fDropped := TList<string>.Create;
   fNotes := TList<string>.Create;
 end;
 
 destructor TXlsxWalk.Destroy;
 begin
   fNotes.Free;
-  fDropped.Free;
   fSheets.Free;
   inherited;
 end;
@@ -184,8 +169,12 @@ procedure TXlsxHandler.Apply;
 begin
 end;
 
-procedure TXlsxHandler.Written(aTo: TStringBuilder);
+function TCellsHandler.LineNow(aLine: integer): integer;
 begin
+  if fChange.ByRows then
+    Result := fLines.Rows.Now(aLine)
+  else
+    Result := fLines.Columns.Now(aLine);
 end;
 
 // why Excel or Calcite does not move the cells so: arrays, spills, data tables, cells pushed off; '' when nothing does
@@ -204,15 +193,15 @@ const
 
 begin
   var rows: TXlsxRows := fStore.RowList(False);
-  var last: integer := fMap.Last;
-  var limit: integer := fMap.Limit;
+  var last: integer := fChange.Last;
+  var limit: integer := fChange.Limit;
   for var area: TArea in fStore.Areas(akArray) do
   begin
-    var low: integer := IfThen(fMap.ByRows, area.Top, area.Left);
-    var high: integer := IfThen(fMap.ByRows, area.Bottom, area.Right);
+    var low: integer := IfThen(fChange.ByRows, area.Top, area.Left);
+    var high: integer := IfThen(fChange.ByRows, area.Bottom, area.Right);
     if IsSpill(area) then
     begin // Excel moves the formula's cell and spills it again from there; with that cell it goes whole
-      var moved: integer := fMap.MovedIndex(low);
+      var moved: integer := LineNow(low);
       if moved = 0 then
         Continue;
       var anchor: string := TUtility.CellName(area.Top, area.Left);
@@ -222,40 +211,40 @@ begin
       for var index: integer := 0 to rows.Count - 1 do
       begin
         var number: integer := rows.Number(index);
-        if fMap.ByRows and ((fMap.MovedIndex(number) < moved) or (fMap.MovedIndex(number) > moved + high - low)) or
-          not fMap.ByRows and ((number < area.Top) or (number > area.Bottom)) then
+        if fChange.ByRows and ((LineNow(number) < moved) or (LineNow(number) > moved + high - low)) or
+          not fChange.ByRows and ((number < area.Top) or (number > area.Bottom)) then
           Continue;
         for var cell: TCellCT in rows.Row(index).C do
           if HasValue(cell) and not area.Holds(number, TUtility.ColumnOf(cell.R)) then
           begin
-            var along: integer := IfThen(fMap.ByRows, number, TUtility.ColumnOf(cell.R));
-            var across: integer := IfThen(fMap.ByRows, TUtility.ColumnOf(cell.R), number);
-            var place: integer := fMap.MovedIndex(along);
-            if (place >= moved) and (place <= moved + high - low) and (across >= IfThen(fMap.ByRows, area.Left, area.Top)) and
-              (across <= IfThen(fMap.ByRows, area.Right, area.Bottom)) then
+            var along: integer := IfThen(fChange.ByRows, number, TUtility.ColumnOf(cell.R));
+            var across: integer := IfThen(fChange.ByRows, TUtility.ColumnOf(cell.R), number);
+            var place: integer := LineNow(along);
+            if (place >= moved) and (place <= moved + high - low) and (across >= IfThen(fChange.ByRows, area.Left, area.Top)) and
+              (across <= IfThen(fChange.ByRows, area.Right, area.Bottom)) then
               Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) +
                 cNotYet);
           end;
       end;
       Continue;
     end;
-    if (fMap.Delta > 0) and (fMap.First > low) and (fMap.First <= high) or
-      (fMap.Delta < 0) and (fMap.First <= high) and (last >= low) and ((fMap.First > low) or (last < high)) then
+    if (fChange.Delta > 0) and (fChange.First > low) and (fChange.First <= high) or
+      (fChange.Delta < 0) and (fChange.First <= high) and (last >= low) and ((fChange.First > low) or (last < high)) then
       Exit('You can''t change part of an array.');
   end;
   if Length(fStore.Areas(akDataTable)) > 0 then
     Exit('a data table' + cLater);
-  if fMap.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
+  if fChange.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
     for var index: integer := 0 to rows.Count - 1 do
     begin
       var left: integer;
       var furthest: integer := rows.Number(index);
-      if not fMap.ByRows then
+      if not fChange.ByRows then
         rows.Ends(index, left, furthest);
-      if furthest <= limit - fMap.Delta then
+      if furthest <= limit - fChange.Delta then
         Continue;
       for var cell: TCellCT in rows.Row(index).C do
-        if HasValue(cell) and (fMap.ByRows or (TUtility.ColumnOf(cell.R) > limit - fMap.Delta)) then
+        if HasValue(cell) and (fChange.ByRows or (TUtility.ColumnOf(cell.R) > limit - fChange.Delta)) then
           Exit(cPushedOff);
     end;
   Result := '';
@@ -344,45 +333,45 @@ begin
   if sheet.Cols.Count = 0 then
     Exit;
   var columns: TColCTList := fStore.SortedColumns;
-  var last: integer := fMap.Last;
-  SplitColumns(columns, fMap.First);
-  if fMap.Delta < 0 then
+  var last: integer := fChange.Last;
+  SplitColumns(columns, fChange.First);
+  if fChange.Delta < 0 then
   begin
     if last < TUtility.cMaxColumn then
       SplitColumns(columns, last + 1);
     for var i := columns.Count - 1 downto 0 do
-      if (integer(columns[i].Min) >= fMap.First) and (integer(columns[i].Max) <= last) then
+      if (integer(columns[i].Min) >= fChange.First) and (integer(columns[i].Max) <= last) then
         columns.Delete(i)
       else if integer(columns[i].Min) > last then
       begin
-        columns[i].Min := integer(columns[i].Min) + fMap.Delta;
-        columns[i].Max := integer(columns[i].Max) + fMap.Delta;
+        columns[i].Min := integer(columns[i].Min) + fChange.Delta;
+        columns[i].Max := integer(columns[i].Max) + fChange.Delta;
       end;
   end
   else
   begin
     var source: integer := -1;
     for var i := columns.Count - 1 downto 0 do
-      if integer(columns[i].Min) >= fMap.First then
+      if integer(columns[i].Min) >= fChange.First then
       begin
-        if integer(columns[i].Min) + fMap.Delta > TUtility.cMaxColumn then
+        if integer(columns[i].Min) + fChange.Delta > TUtility.cMaxColumn then
           columns.Delete(i)
         else
         begin
-          columns[i].Min := integer(columns[i].Min) + fMap.Delta;
-          columns[i].Max := Min(integer(columns[i].Max) + fMap.Delta, TUtility.cMaxColumn);
+          columns[i].Min := integer(columns[i].Min) + fChange.Delta;
+          columns[i].Max := Min(integer(columns[i].Max) + fChange.Delta, TUtility.cMaxColumn);
         end;
       end
-      else if integer(columns[i].Max) = fMap.First - 1 then
+      else if integer(columns[i].Max) = fChange.First - 1 then
         source := i;
     if source >= 0 then
       if not columns[source].Hidden and (columns[source].Width > 0) then
-        columns[source].Max := integer(columns[source].Max) + fMap.Delta
+        columns[source].Max := integer(columns[source].Max) + fChange.Delta
       else
       begin
         var copy: TColCT := columns[source].Clone<TColCT>;
-        copy.Min := fMap.First;
-        copy.Max := fMap.First + fMap.Delta - 1;
+        copy.Min := fChange.First;
+        copy.Max := fChange.First + fChange.Delta - 1;
         copy.Clear(@copy.Hidden);
         copy.Clear(@copy.Collapsed);
         if copy.Width = 0 then
@@ -406,12 +395,12 @@ var
   map: TColumnMap;
 begin
   var rows: TXlsxRows := fStore.RowList(True);
-  var last: integer := fMap.Last;
-  if fMap.ByRows then
+  var last: integer := fChange.Last;
+  if fChange.ByRows then
   begin
     var index: integer;
-    rows.Find(fMap.First, index);
-    if fMap.Delta < 0 then
+    rows.Find(fChange.First, index);
+    if fChange.Delta < 0 then
       while (index < rows.Count) and (rows.Number(index) <= last) do
       begin
         for var cell: TCellCT in rows.Row(index).C do
@@ -420,24 +409,24 @@ begin
       end
     else
       for var i := rows.Count - 1 downto index do
-        if rows.Number(i) + fMap.Delta > TUtility.cMaxRow then // only formats there (Plan)
+        if rows.Number(i) + fChange.Delta > TUtility.cMaxRow then // only formats there (Plan)
           rows.Delete(i);
-    rows.Shift(index, fMap.Delta);
-    if fMap.Delta < 0 then
+    rows.Shift(index, fChange.Delta);
+    if fChange.Delta < 0 then
       Exit;
     var source: integer;
     var above: TRowCT := nil;
-    if (fMap.First > 1) and rows.Find(fMap.First - 1, source) then
+    if (fChange.First > 1) and rows.Find(fChange.First - 1, source) then
       above := rows.Row(source);
     var below: TRowCT := nil;
-    if fChange.LeadsBody and rows.Find(fMap.First + fMap.Delta, source) then
+    if fChange.LeadsBody and rows.Find(fChange.First + fChange.Delta, source) then
       below := rows.Row(source);
     if (above <> nil) or (below <> nil) then
     begin
       var copies: TArray<TRowCT>;
-      SetLength(copies, fMap.Delta);
+      SetLength(copies, fChange.Delta);
       for var i := 0 to High(copies) do
-        copies[i] := NewRow(above, below, fMap.First + i);
+        copies[i] := NewRow(above, below, fChange.First + i);
       if copies[0] <> nil then // nil: all are
         rows.Insert(index, copies);
     end;
@@ -445,27 +434,27 @@ begin
   end;
   ShiftColumnEntries;
   var released: integer;
-  rows.ColumnsMoved(fMap.First, fMap.Delta, fStore.ColumnStyle(fMap.First), released);
+  rows.ColumnsMoved(fChange.First, fChange.Delta, fStore.ColumnStyle(fChange.First), released);
   for var i := 1 to released do
     fBook.SharedStringReleased;
   map.Clear;
-  if fMap.Delta < 0 then
-    map.Delete(fMap.First, last)
+  if fChange.Delta < 0 then
+    map.Delete(fChange.First, last)
   else
-    map.Insert(fMap.First, fMap.Delta, fStore.ColumnStyle(fMap.First));
+    map.Insert(fChange.First, fChange.Delta, fStore.ColumnStyle(fChange.First));
   for var rowIndex: integer := 0 to rows.Count - 1 do
   begin
     if rows.Waits(rowIndex) then
       Continue;
     var leftmost, rightmost: integer;
     rows.Ends(rowIndex, leftmost, rightmost);
-    if rightmost < fMap.First - Ord(fMap.Delta > 0) then // a column inserted takes the format left of it
+    if rightmost < fChange.First - Ord(fChange.Delta > 0) then // a column inserted takes the format left of it
       Continue;
     var row: TRowCT := rows.Row(rowIndex);
-    if fMap.Delta < 0 then
+    if fChange.Delta < 0 then
     begin
       var index: integer;
-      FindInRow(row, fMap.First, index);
+      FindInRow(row, fChange.First, index);
       while (index < row.C.Count) and (TUtility.ColumnOf(row.C[index].R) <= last) do
       begin
         fStore.RemoveValue(row.C[index]);
@@ -523,12 +512,12 @@ begin
   for var spill: TSpill in aSpills do
   begin
     var moved: integer;
-    if fMap.ByRows then
-      moved := fMap.MovedIndex(spill.Area.Top)
+    if fChange.ByRows then
+      moved := LineNow(spill.Area.Top)
     else
-      moved := fMap.MovedIndex(spill.Area.Left);
-    var top: integer := IfThen(fMap.ByRows, moved, spill.Area.Top);
-    var left: integer := IfThen(fMap.ByRows, spill.Area.Left, moved);
+      moved := LineNow(spill.Area.Left);
+    var top: integer := IfThen(fChange.ByRows, moved, spill.Area.Top);
+    var left: integer := IfThen(fChange.ByRows, spill.Area.Left, moved);
     for var value: TSpillValue in spill.Values do
       if moved = 0 then
       begin
@@ -552,7 +541,7 @@ end;
 // the rows' automatic heights dropped when columns move cells or grow a merged area: Excel fits them on open
 procedure TCellsHandler.FitAgain;
 begin
-  if fMap.ByRows then
+  if fChange.ByRows then
     Exit;
   var rows: TXlsxRows := fStore.RowList(False);
   var moved: boolean := False;
@@ -560,11 +549,11 @@ begin
   begin
     var left, right: integer;
     rows.Ends(index, left, right);
-    moved := moved or (right >= fMap.First);
+    moved := moved or (right >= fChange.First);
   end;
-  if not moved and (fMap.Delta > 0) then
+  if not moved and (fChange.Delta > 0) then
     for var area: TArea in fStore.Areas(akMerge) do
-      if (area.Left < fMap.First) and (area.Right >= fMap.First) then
+      if (area.Left < fChange.First) and (area.Right >= fChange.First) then
         moved := True;
   if not moved then
     Exit;
@@ -600,76 +589,13 @@ begin
   Result := '';
 end;
 
-procedure TXlsxWalk.Mapped;
+procedure TXlsxWalk.Mapped(aLines: TSheetMap);
 begin
   for var handler: TXlsxHandler in fHandlers do
   begin
     handler.fChange := fChange;
-    handler.fMap := fMap;
+    handler.fLines := aLines;
   end;
-end;
-
-constructor TLocalNamesHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited;
-  fLifted := TList<integer>.Create;
-end;
-
-destructor TLocalNamesHandler.Destroy;
-begin
-  fLifted.Free;
-  inherited;
-end;
-
-// why one a formula names cannot become the workbook's, '' else
-function TLocalNamesHandler.Plan: string;
-begin
-  Result := '';
-  fIndex := fBook.SheetIndex(fName);
-  var xml: TWorkbookE := fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart);
-  if not xml.IsPresent('DefinedNames') then
-    Exit;
-  var workbookNames: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
-  var written: TStringBuilder := TStringBuilder.Create;
-  try
-    for var handler: TXlsxHandler in fWalk.fHandlers do
-      handler.Written(written);
-    var text: string := written.ToString;
-    var list: TDefinedNameCTList := xml.DefinedNames.DefinedName;
-    for var name: TDefinedNameCT in list do
-      if not name.Present[@name.LocalSheetId] then
-        workbookNames.Add(name.Name);
-    for var i := 0 to list.Count - 1 do
-      if list[i].Present[@list[i].LocalSheetId] and (integer(list[i].LocalSheetId) = fIndex) and
-        not string(list[i].Name).StartsWith('_xlnm.') and
-        TRegEx.IsMatch(text, '\[0\]!' + TRegEx.Escape(list[i].Name) + '(?![\w.?\\])', [roIgnoreCase]) then
-        if workbookNames.Contains(list[i].Name) then
-          Exit(Format('its name %s, which a formula names, and the workbook''s of the same name: Calcite does not know ' +
-            'which Excel keeps', [string(list[i].Name)]))
-        else
-          fLifted.Add(i);
-  finally
-    written.Free;
-    workbookNames.Free;
-  end;
-end;
-
-procedure TLocalNamesHandler.Apply;
-begin
-  var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
-  if not workbook.IsPresent('DefinedNames') then
-    Exit;
-  var list: TDefinedNameCTList := workbook.DefinedNames.DefinedName;
-  for var i := list.Count - 1 downto 0 do
-    if fLifted.Contains(i) then
-      list[i].Clear(@list[i].LocalSheetId)
-    else if list[i].Present[@list[i].LocalSheetId] then
-      if integer(list[i].LocalSheetId) = fIndex then
-        list.Delete(i)
-      else if integer(list[i].LocalSheetId) > fIndex then
-        list[i].LocalSheetId := list[i].LocalSheetId - 1;
-  if list.Count = 0 then
-    workbook.Clear('DefinedNames');
 end;
 
 // a part's own relationships part
@@ -730,11 +656,52 @@ begin
     end;
 end;
 
-// the parts only the sheet and the walk's dropped ones lead to: those no other part reaches from the package's root
-procedure TSheetHandler.RemoveParts;
+// the pivot caches only its pivot tables use
+procedure TSheetHandler.ListCaches(aTo: TList<string>);
+
+  procedure Add(aStore: TXlsxSheet; aList: TList<string>);
+  begin
+    for var pivot: TRelationshipOoxml in fBook.Package.Relationships(aStore.Part, cPivotTable) do
+      for var cache: TRelationshipOoxml in fBook.Package.Relationships(pivot.Part, cPivotCacheDefinition) do
+        if not aList.Contains(cache.Part) then
+          aList.Add(cache.Part);
+  end;
+
+begin
+  var used: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
+  try
+    for var sheet: TXlsxWalkSheet in fWalk.fSheets do
+      if sheet <> fSheet then
+        Add(sheet.fStore, used);
+    Add(fStore, aTo);
+    for var i := aTo.Count - 1 downto 0 do
+      if used.Contains(aTo[i]) then
+        aTo.Delete(i);
+  finally
+    used.Free;
+  end;
+end;
+
+// out of the workbook's list
+procedure TSheetHandler.Unlist(aCaches: TList<string>);
+begin
+  var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
+  if not workbook.IsPresent('PivotCaches') then
+    Exit;
+  var list: TPivotCacheCTList := workbook.PivotCaches.PivotCache;
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
+    if aCaches.Contains(relationship.Part) then
+      for var i := list.Count - 1 downto 0 do
+        if list[i].Id = relationship.Id then
+          list.Delete(i);
+  if list.Count = 0 then
+    workbook.Clear('PivotCaches');
+end;
+
+// the parts only the sheet and aCaches lead to: those no other part reaches from the package's root
+procedure TSheetHandler.RemoveParts(aCaches: TList<string>);
 begin
   var package: TPackageOoxml := fBook.Package;
-  var dropped: TList<string> := fWalk.fDropped;
   var names: TList<string> := TList<string>.Create;
   var parents: TList<string> := TList<string>.Create;
   var found: TDictionary<string, boolean> := TDictionary<string, boolean>.Create(TIStringComparer.Ordinal);
@@ -744,7 +711,7 @@ begin
     names.Add(fStore.Part);
     parents.Add(fBook.WorkbookPart);
     found.Add(fStore.Part, True);
-    for var cache: string in dropped do
+    for var cache: string in aCaches do
     begin
       names.Add(cache);
       parents.Add(fBook.WorkbookPart);
@@ -768,7 +735,7 @@ begin
     begin
       for var relationship: TRelationshipOoxml in package.Relationships(queue[next]) do
         if (relationship.Part <> '') and not reached.ContainsKey(relationship.Part) and
-          ((queue[next] <> fBook.WorkbookPart) or (relationship.Part <> fStore.Part) and not dropped.Contains(relationship.Part)) then
+          ((queue[next] <> fBook.WorkbookPart) or (relationship.Part <> fStore.Part) and not aCaches.Contains(relationship.Part)) then
         begin
           reached.Add(relationship.Part, True);
           queue.Add(relationship.Part);
@@ -798,7 +765,14 @@ begin
     for var cell: TCellCT in rows.Row(index).C do
       if (cell.T = stctS) and cell.Present[@cell.V] then
         fBook.SharedStringReleased;
-  RemoveParts;
+  var caches: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
+  try
+    ListCaches(caches);
+    Unlist(caches);
+    RemoveParts(caches);
+  finally
+    caches.Free;
+  end;
   fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart).Sheets.Sheet.Delete(fIndex);
 end;
 

@@ -38,7 +38,6 @@ type
   {$ENDREGION}
 
   TReferenceKind = (rkNone, rkCell, rkColumn, rkRow);
-  TReferenceChange = (rcInsert, rcDelete);
 
   // a reference as a formula writes it (TUtility.ReadReference): a cell, a column or a row, alone or a range's two ends
   TReference = record
@@ -131,29 +130,6 @@ type
     // Text[aStart .. aFinish - 1] written as aWith
     procedure Replace(aStart, aFinish: integer; const aWith: string);
     function Done: string;
-  end;
-
-  // how a span reaching the sheet's last row or column ends through a delete
-  TSheetEnd = (sePinned, seMoves, seMerged);
-
-  // rows or columns inserted or deleted as a span, an area or a number takes it
-  TReferenceMap = record
-    Change: TReferenceChange;
-    ByRows: boolean;
-    First, Count: integer; // from row or column First, Count of them
-    class function Inserted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
-    class function Deleted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
-    // rows or columns added (> 0) or taken (< 0)
-    function Delta: integer;
-    // the last row or column along ByRows
-    function Limit: integer;
-    // a delete: the last row or column deleted
-    function Last: integer;
-    // a span of rows or columns moved; aGrowAfter: an insert right after it grows it too; False when nothing is left
-    function MovedSpan(var aLow, aHigh: integer; aGrowAfter: boolean; aEnd: TSheetEnd = TSheetEnd.seMerged): boolean;
-    // a row or column number the same way: 0 when deleted or pushed off the sheet
-    function MovedIndex(aIndex: integer): integer;
-    function MovedArea(var aArea: TArea; aGrowAfter: boolean = False; aEnd: TSheetEnd = TSheetEnd.seMerged): boolean;
   end;
 
   TUtility = class abstract(ProRock.Xmlite.Utility.TUtility)
@@ -542,102 +518,6 @@ begin
   end;
   SetLength(fAdded, kept);
   Changed;
-end;
-
-class function TReferenceMap.Inserted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
-begin
-  Result := Default(TReferenceMap);
-  Result.Change := TReferenceChange.rcInsert;
-  Result.ByRows := aByRows;
-  Result.First := aFirst;
-  Result.Count := aCount;
-end;
-
-class function TReferenceMap.Deleted(aByRows: boolean; aFirst, aCount: integer): TReferenceMap;
-begin
-  Result := Inserted(aByRows, aFirst, aCount);
-  Result.Change := TReferenceChange.rcDelete;
-end;
-
-function TReferenceMap.Delta: integer;
-begin
-  Result := IfThen(Change = TReferenceChange.rcInsert, Count, -Count);
-end;
-
-function TReferenceMap.Limit: integer;
-begin
-  if ByRows then
-    Result := TUtility.cMaxRow
-  else
-    Result := TUtility.cMaxColumn;
-end;
-
-function TReferenceMap.Last: integer;
-begin
-  Result := First + Count - 1;
-end;
-
-function TReferenceMap.MovedSpan(var aLow, aHigh: integer; aGrowAfter: boolean; aEnd: TSheetEnd): boolean;
-begin
-  var count: integer := Delta;
-  var bound: integer := Limit; // not `limit`: Delphi 10.3 reads the call as the variable
-  if count > 0 then
-  begin
-    if (aLow = 1) and (aHigh = bound) then
-      Exit(True);
-    if First <= aLow then
-    begin
-      Inc(aLow, count);
-      Inc(aHigh, count);
-    end
-    else if (First <= aHigh) or aGrowAfter and (First = aHigh + 1) then
-      Inc(aHigh, count);
-    aHigh := Min(aHigh, bound);
-    Exit(aLow <= bound);
-  end;
-  var last: integer := First - count - 1;
-  var toEnd: boolean := aHigh = bound;
-  if last < aLow then
-  begin
-    Inc(aLow, count);
-    if not toEnd or (aEnd <> TSheetEnd.sePinned) then
-      Inc(aHigh, count);
-  end
-  else if First <= aHigh then
-  begin
-    var left: integer := aHigh - aLow + 1 - (Min(last, aHigh) - Max(First, aLow) + 1);
-    if left = 0 then
-      Exit(False);
-    aLow := Min(aLow, First);
-    aHigh := aLow + left - 1;
-    if toEnd and (aEnd <> TSheetEnd.seMoves) then
-      aHigh := bound;
-  end;
-  Result := True;
-end;
-
-function TReferenceMap.MovedIndex(aIndex: integer): integer;
-begin
-  Result := aIndex;
-  if aIndex < First then
-    Exit;
-  var count: integer := Delta;
-  if count < 0 then
-  begin
-    if aIndex < First - count then
-      Exit(0);
-  end
-  else if aIndex + count > Limit then
-    Exit(0);
-  Result := aIndex + count;
-end;
-
-function TReferenceMap.MovedArea(var aArea: TArea; aGrowAfter: boolean; aEnd: TSheetEnd): boolean;
-begin
-  if ByRows then
-    Result := MovedSpan(aArea.Top, aArea.Bottom, aGrowAfter, aEnd)
-  else
-    Result := MovedSpan(aArea.Left, aArea.Right, aGrowAfter, aEnd);
 end;
 
 class function TUtility.SerialToDate(aSerial: Double; a1904: boolean): TDateTime;

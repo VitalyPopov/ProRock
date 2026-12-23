@@ -197,7 +197,7 @@ type
     property Formulas: TObjectList<TFormulaPlace> read fFormulas;
     // in ListFormulas: rows or columns alone move, so one that names no cell needs no listing
     property TablesStay: boolean read fTablesStay;
-    // in List or ListFormulas: the change cannot be made whatever it is (a part that does not read); the first why stays
+    // in List, ListFormulas or AllLooked: the change cannot be made whatever it is (a part that does not read); the first why stays
     procedure Refuse(const aWhy: string);
     // Add for each address of the changed sheet, the items in their order
     procedure List; virtual;
@@ -211,6 +211,8 @@ type
     function GoneNames(aPlace: TPlace): TArray<string>; virtual;
     // its formulas were looked at, nothing moved yet; the change may still be refused
     procedure Looked; virtual;
+    // a sheet deleted alone: every feature's formulas were looked at; the changed ones' new texts
+    procedure AllLooked(const aTexts: TArray<string>); virtual;
     // told once, before any address moves: FormulaMoved for each that changed
     procedure TellFormulas; virtual;
     // a formula whose text changed, from the last to the first
@@ -268,6 +270,8 @@ type
     procedure Apply;
     // the changed formulas' new texts
     function FormulasNow: TArray<string>;
+    // where the changed sheet's rows and columns stand, borrowed: after Start, for the cells
+    property Lines: TSheetMap read fMap;
   end;
 
 implementation
@@ -689,6 +693,10 @@ begin
   end;
 end;
 
+procedure TPlaces.AllLooked(const aTexts: TArray<string>);
+begin
+end;
+
 procedure TPlaces.TellFormulas;
 begin
   for var index: integer := fFormulas.Count - 1 downto 0 do
@@ -917,6 +925,12 @@ begin
       feature.Places.Shift(map);
       feature.Places.Looked;
     end;
+  if fFormulaMap.SheetGone then
+  begin
+    var texts: TArray<string> := FormulasNow;
+    for var feature: TFeature in fFeatures do
+      feature.Places.AllLooked(texts);
+  end;
   Result := fChange;
 end;
 

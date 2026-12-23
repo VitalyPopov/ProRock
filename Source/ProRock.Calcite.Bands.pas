@@ -144,6 +144,10 @@ type
     class function Delete(aByRows: boolean; aFirst, aCount: integer): TSheetChange; static;
     // the last row or column of it
     function Last: integer;
+    // rows or columns added (> 0) or taken (< 0)
+    function Delta: integer;
+    // the sheet's last row or column
+    function Limit: integer;
     // new lines at the first line of the body they join: as the one after them in the table's lines
     function LeadsBody: boolean;
     // the part of the table over aArea that it joins, tpNone when it joins another or none
@@ -781,6 +785,16 @@ end;
 function TSheetChange.Last: integer;
 begin
   Result := First + Count - 1;
+end;
+
+function TSheetChange.Delta: integer;
+begin
+  Result := IfThen(Inserted, Count, -Count);
+end;
+
+function TSheetChange.Limit: integer;
+begin
+  Result := IfThen(ByRows, TUtility.cMaxRow, TUtility.cMaxColumn);
 end;
 
 function TSheetChange.LeadsBody: boolean;
