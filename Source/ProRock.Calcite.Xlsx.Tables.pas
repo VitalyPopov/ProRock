@@ -4,8 +4,8 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk,
-  ProRock.Calcite.Xlsx.Objects;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
+  ProRock.Calcite.Xlsx.Walk, ProRock.Calcite.Xlsx.Objects;
 
 type
   // a sort's key: the table's column from 0
@@ -463,7 +463,7 @@ begin
   var stored: string := DecodeText(string(found.Table.Name));
   if not AnsiSameText(stored, found.Name) then
     gone := gone + [stored];
-  Result := aRun.DropTables(aSheet, TReferenceMap.TablesDeleted(aSheet.Name, gone));
+  Result := aRun.DropTables(aSheet, gone);
   if Result <> '' then
     Exit;
   store.RemoveTable(found);
@@ -616,16 +616,17 @@ begin
     end, False);
 end;
 
-// the sheet row inserted under aTable for its totals row, or its totals row deleted
-function TotalsMap(const aSheet: string; const aTable: TXlsxTable; aShow: boolean): TReferenceMap;
+// aChange as one of aTable's own: what it inserts joins aPart
+function OfTable(const aTable: TXlsxTable; aPart: TTablePart; const aChange: TSheetChange): TSheetChange;
 begin
-  if aShow then
-    Result := TReferenceMap.Inserted(aSheet, True, aTable.Area.Bottom + 1, 1)
-  else
-    Result := TReferenceMap.Deleted(aSheet, True, aTable.Area.Bottom, 1);
-  Result.Totals := aTable.Part;
-  Result.TotalsLeft := aTable.Area.Left;
-  Result.TotalsRight := aTable.Area.Right;
+  Result := aChange;
+  Result.Joins := aPart;
+  Result.Table.Top := aTable.Area.Top;
+  Result.Table.DataTop := aTable.DataTop;
+  Result.Table.DataBottom := aTable.DataBottom;
+  Result.Table.Bottom := aTable.Area.Bottom;
+  Result.Table.Left := aTable.Area.Left;
+  Result.Table.Right := aTable.Area.Right;
 end;
 
 class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
@@ -655,7 +656,10 @@ begin
           'not move the table''s columns alone yet', [Result]));
     end;
     aBeside := Beside(book, store, found, found.Area.Bottom + 1);
-    Result := aRun.Run(aSheet, TotalsMap(aSheet.Name, found, aShow));
+    var change: TSheetChange := TSheetChange.Delete(True, found.Area.Bottom, 1);
+    if aShow then
+      change := TSheetChange.Insert(True, found.Area.Bottom + 1, 1);
+    Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpTotals, change));
     if Result <> '' then
     begin
       aBeside := '';
@@ -739,17 +743,10 @@ begin
   begin
     if found.Area.Bottom + count > TUtility.cMaxRow then
       Exit('the table would pass the sheet''s last row');
-    var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, True, at, count);
-    if (at > found.DataBottom) and (found.DataBottom = found.Area.Bottom) then
-      map.Grown := found.Part
-    else if at = found.DataTop then
-    begin
-      if found.DataTop = found.Area.Top then
-        Exit('the table shows no header row: Calcite does not insert rows above its first row yet');
-      map.LikeBelow := True;
-    end;
+    if (at = found.Area.Top) and (at <= found.Area.Bottom) then
+      Exit('the table shows no header row: Calcite does not insert rows above its first row yet');
     var moved: string := Beside(aRun.Book, store, found, at);
-    Result := aRun.Run(aSheet, map);
+    Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(True, at, count)));
     if Result <> '' then
       Exit;
     aBeside := moved;
@@ -786,14 +783,14 @@ begin
         Exit(Format('beside the rows is the table %s, whose rows would go with the whole sheet rows', [other.Name]));
   end;
   if gone > last then
-    Exit(aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, True, first, aCount)));
+    Exit(aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount)));
   Result := Beside(aRun.Book, store, found, gone, last);
   if Result <> '' then
     Exit(Format('beside the rows is %s: it would go with the whole sheet rows, Calcite does not delete the table''s ' +
       'columns alone yet', [Result]));
   if last < TUtility.cMaxRow then
     aBeside := Beside(aRun.Book, store, found, last + 1);
-  Result := aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, True, first, aCount));
+  Result := aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount));
   if Result <> '' then
     aBeside := '';
 end;
@@ -826,12 +823,8 @@ begin
     aTaken := aTaken or (aName <> '') and AnsiSameText(found.ColumnName(index), aName);
   var at: integer := found.Area.Left + aIndex - 1;
   var first: boolean := at = found.Area.Left;
-  var map: TReferenceMap := TReferenceMap.Inserted(aSheet.Name, False, at, 1);
-  if first or (at > found.Area.Right) then
-    map.Grown := found.Part;
-  map.LikeBelow := first;
   var moved: string := Along(aRun.Book, store, found, at);
-  Result := aRun.Run(aSheet, map);
+  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(False, at, 1)));
   if Result <> '' then
     Exit;
   aBeside := moved;
@@ -867,7 +860,7 @@ begin
       'rows alone yet', [Result]));
   if at < TUtility.cMaxColumn then
     aBeside := Along(aRun.Book, store, found, at + 1);
-  Result := aRun.Run(aSheet, TReferenceMap.Deleted(aSheet.Name, False, at, 1));
+  Result := aRun.Run(aSheet, TSheetChange.Delete(False, at, 1));
   if Result <> '' then
     aBeside := '';
 end;

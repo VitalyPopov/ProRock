@@ -132,9 +132,17 @@ type
   TSheetChange = record
     ByRows, Inserted: boolean;
     First, Count: integer;
-    // an insert: the part they join, and of which table
+    // an insert: the part they join, and of which table; a delete: tpTotals - the totals row is hidden, its labels stay
     Joins: TTablePart;
     Table: TJoinedPart;
+    class function Insert(aByRows: boolean; aFirst, aCount: integer): TSheetChange; static;
+    class function Delete(aByRows: boolean; aFirst, aCount: integer): TSheetChange; static;
+    // the last row or column of it
+    function Last: integer;
+    // new lines at the first line of the body they join: as the one after them in the table's lines
+    function LeadsBody: boolean;
+    // the part of the table over aArea that it joins, tpNone when it joins another or none
+    function PartOf(const aArea: TArea): TTablePart;
     // lines of aFirst..aLast deleted, or new ones between them
     function Cuts(aFirst, aLast: integer): boolean;
   end;
@@ -786,19 +794,17 @@ begin
   Result := Default(TBandLook);
   var table: TJoinedPart := aChange.Table;
   var across: TBandMap := fColumns;
-  var first: integer := table.DataTop;
   var low: integer := table.Left;
   var high: integer := table.Right;
   if not aChange.ByRows then
   begin
     across := fRows;
-    first := table.Left;
     low := table.Top;
     high := table.Bottom;
   end;
   if aChange.Joins = TTablePart.tpTotals then
     Result.Line := TLineLook.llNone
-  else if (aChange.Joins = TTablePart.tpBody) and (aChange.First = first) then
+  else if aChange.LeadsBody then
     Result.Line := TLineLook.llAfter
   else
     Exit;
@@ -834,6 +840,41 @@ begin
 end;
 
 { TSheetChange }
+
+class function TSheetChange.Insert(aByRows: boolean; aFirst, aCount: integer): TSheetChange;
+begin
+  Result := Delete(aByRows, aFirst, aCount);
+  Result.Inserted := True;
+end;
+
+class function TSheetChange.Delete(aByRows: boolean; aFirst, aCount: integer): TSheetChange;
+begin
+  Result := Default(TSheetChange);
+  Result.ByRows := aByRows;
+  Result.First := aFirst;
+  Result.Count := aCount;
+end;
+
+function TSheetChange.Last: integer;
+begin
+  Result := First + Count - 1;
+end;
+
+function TSheetChange.LeadsBody: boolean;
+begin
+  Result := Inserted and (Joins = TTablePart.tpBody);
+  if ByRows then // under a header alone there is no row to be as
+    Result := Result and (First = Table.DataTop) and (First <= Table.Bottom)
+  else
+    Result := Result and (First = Table.Left);
+end;
+
+function TSheetChange.PartOf(const aArea: TArea): TTablePart;
+begin
+  Result := TTablePart.tpNone;
+  if (Table.Top = aArea.Top) and (Table.Left = aArea.Left) then
+    Result := Joins;
+end;
 
 function TSheetChange.Cuts(aFirst, aLast: integer): boolean;
 begin

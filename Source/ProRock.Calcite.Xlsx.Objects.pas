@@ -31,13 +31,18 @@ type
   TXlsxRun = class(TXlsxWalk)
   private
     function Handler<T: TXlsxHandler>: T;
+    // a run's handlers for aSheet and what it does; they live as long as it
+    procedure Open(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aKinds: array of TXlsxHandlerClass);
     function Shift: string;
-    function DeleteSheet: string;
+    function SheetGone: string;
+    function TablesGone: string;
   public
-    // an insert or delete of aMap's rows or columns on aSheet, or aSheet deleted: why when refused, nothing changed then
-    function Run(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
-    // tables of aSheet deleted, nothing moved (TReferenceMap.TablesDeleted): a formula naming them gets #REF!; why when refused
-    function DropTables(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+    // rows or columns of aSheet inserted or deleted: why when refused, nothing changed then
+    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
+    // aSheet deleted; aSheets: the worksheets' names in order, its own among them. Why when refused, nothing changed then
+    function DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
+    // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
+    function DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
     // for the coverage test: the handlers in plan order, every element of CT_Worksheet, the relationship types
     class function ShiftOrder: TArray<TXlsxHandlerClass>;
     class function Elements: TArray<TKnownKind>;
@@ -71,7 +76,7 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
-  // the sheet's tables; they fill the walk's map first
+  // the sheet's tables; before the plan they keep rows of the change and fill the map
   TTablesHandler = class(TXlsxHandler)
   private type
     // a formula of a table on another sheet, changed
@@ -93,13 +98,16 @@ type
     function DataRows(aTable: TTableE; const aArea: TArea): TArea;
     procedure FillRows(aTable: TTableE; const aOld, aArea: TArea);
     procedure ShiftFilter(aTable: TTableE; const aOld, aArea: TArea);
-    procedure ShiftSort(aTable: TTableE; aGrown: boolean);
+    procedure ShiftSort(aTable: TTableE; aGrown, aAtTop: boolean);
     function PlanOthers(aOwn: boolean): string;
     function PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
-    procedure Complete(var aMap: TReferenceMap);
+    // a table with every data row deleted keeps the first: the change begins one row later
+    procedure KeepRows(var aChange: TSheetChange);
+    // the tables and columns gone, the tables' rows for the formulas that grow with them
+    procedure Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
     function Plan: string; override;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
@@ -358,7 +366,6 @@ type
   TPlacesHandler = class(TXlsxHandler)
   private
     fRun: TPlacesRun;
-    function Change: TSheetChange;
   public
     destructor Destroy; override;
     function Plan: string; override;
@@ -801,8 +808,28 @@ begin
     aTo.Append(kept.Text).Append(#10);
 end;
 
-// the walk's map with the tables' part: the data row a delete keeps taken out, the tables and columns gone, the bodies
-procedure TTablesHandler.Complete(var aMap: TReferenceMap);
+procedure TTablesHandler.KeepRows(var aChange: TSheetChange);
+begin
+  if not aChange.ByRows or aChange.Inserted then
+    Exit;
+  var last: integer := aChange.Last;
+  for var item: TXlsxTable in fStore.Tables do
+    if item.Reads and (item.DataTop > item.Area.Top) and (item.DataTop <= item.DataBottom) and (aChange.First = item.DataTop) and
+      (last >= item.DataBottom) then
+    begin
+      var area: TArea := item.Area;
+      area.Top := item.DataTop;
+      area.Bottom := item.DataTop;
+      fCleared.Add(area);
+      fEmptied.Add(item.Part);
+    end;
+  if fCleared.Count = 0 then
+    Exit;
+  Inc(aChange.First);
+  Dec(aChange.Count);
+end;
+
+procedure TTablesHandler.Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
 begin
   var tables: TArray<TXlsxTable> := fStore.Tables;
   if aMap.Change = TReferenceChange.rcSheetDelete then
@@ -811,25 +838,6 @@ begin
       if item.Table <> nil then
         aMap.GoneTables := aMap.GoneTables + [string(item.Table.Name)];
     Exit;
-  end;
-  if aMap.ByRows and (aMap.Change = TReferenceChange.rcDelete) then
-  begin
-    var last: integer := aMap.Last;
-    for var item: TXlsxTable in tables do
-      if item.Reads and (item.DataTop > item.Area.Top) and (item.DataTop <= item.DataBottom) and (aMap.First = item.DataTop) and
-        (last >= item.DataBottom) then
-      begin
-        var area: TArea := item.Area;
-        area.Top := item.DataTop;
-        area.Bottom := item.DataTop;
-        fCleared.Add(area);
-        fEmptied.Add(item.Part);
-      end;
-    if fCleared.Count > 0 then
-    begin
-      Inc(aMap.First);
-      Dec(aMap.Count);
-    end;
   end;
   var gone: TArray<string> := nil;
   var bodies: TArray<TTableBody> := nil;
@@ -840,7 +848,7 @@ begin
       Continue; // the plan refuses it
     var table: TTableE := item.Table;
     var body: TTableBody := item.Body;
-    body.Grows := SameText(item.Part, aMap.Grown);
+    body.Grows := aChange.PartOf(item.Area) = TTablePart.tpBody;
     bodies := bodies + [body];
     if aMap.Delta > 0 then
       Continue;
@@ -872,7 +880,11 @@ begin
       fStore.RemoveTable(item);
       Continue;
     end;
-    var grown: boolean := SameText(item.Part, fMap.Grown);
+    var joined: TTablePart := fChange.PartOf(old);
+    var atEdge: boolean := (fMap.First = old.Left) or (fMap.First = old.Right + 1);
+    if fMap.ByRows then
+      atEdge := fMap.First = old.Bottom + 1;
+    var grown: boolean := (joined = TTablePart.tpBody) and atEdge; // else the area took them in as it moved
     var added: TArray<integer> := MoveColumns(table, old, grown);
     if not fMap.ByRows and (table.TableType = stttQueryTable) then
       ShiftQueryFields(table, item.Part);
@@ -885,7 +897,7 @@ begin
     var rows: boolean := fMap.ByRows and (fMap.Delta > 0) and (area.Bottom - area.Top > old.Bottom - old.Top);
     if rows then
       table.Clear(@table.InsertRow);
-    if SameText(item.Part, fMap.Totals) then
+    if joined = TTablePart.tpTotals then
     begin
       if fMap.Delta > 0 then
       begin
@@ -912,7 +924,7 @@ begin
         fStore.PutText(area.Top, column, table.TableColumns.TableColumn[column - area.Left].Name, True);
     FillRows(table, old, area);
     ShiftFilter(table, old, area);
-    ShiftSort(table, rows);
+    ShiftSort(table, rows, rows and (joined = TTablePart.tpBody) and fChange.LeadsBody);
     var sorted: TArea;
     if grown and not fMap.ByRows and table.IsPresent('SortState') and TArea.TryParse(table.SortState.Ref, sorted) then
     begin
@@ -1112,19 +1124,30 @@ begin
     fStore.ShowRows(data.Top, data.Bottom);
 end;
 
-// the sort state and its conditions; gone with its range or its last condition; aGrown: rows at their end are theirs
-procedure TTablesHandler.ShiftSort(aTable: TTableE; aGrown: boolean);
+// gone with its range or its last condition; aGrown: rows at the end of its areas are theirs, aAtTop: those at their top
+procedure TTablesHandler.ShiftSort(aTable: TTableE; aGrown, aAtTop: boolean);
+
+  function Moved(const aAddress: string): string;
+  begin
+    Result := fMap.MovedSqref(aAddress, aGrown and not aAtTop, TSheetEnd.seMoves);
+    var area: TArea;
+    if not aAtTop or not TArea.TryParse(aAddress, area) or (area.Top <> fMap.First) then
+      Exit;
+    Inc(area.Bottom, fMap.Count);
+    Result := area.CellsAddress;
+  end;
+
 begin
   if not aTable.IsPresent('SortState') then
     Exit;
   var sort: TSortStateCT := aTable.SortState;
-  var ref: string := fMap.MovedSqref(sort.Ref, aGrown, TSheetEnd.seMoves);
+  var ref: string := Moved(sort.Ref);
   if ref <> '' then
   begin
     sort.Ref := ref;
     for var i := sort.SortCondition.Count - 1 downto 0 do
     begin
-      var condition: string := fMap.MovedSqref(sort.SortCondition[i].Ref, aGrown, TSheetEnd.seMoves);
+      var condition: string := Moved(sort.SortCondition[i].Ref);
       if condition = '' then
         sort.SortCondition.Delete(i)
       else
@@ -2368,45 +2391,10 @@ begin
   inherited;
 end;
 
-// TRAP: LikeBelow's rows know no table: the lists beside it take them in too, as the rows' formats do
-function TPlacesHandler.Change: TSheetChange;
-begin
-  Result := Default(TSheetChange);
-  Result.ByRows := fMap.ByRows;
-  Result.Inserted := fMap.Delta > 0;
-  Result.First := fMap.First;
-  Result.Count := fMap.Count;
-  if fMap.Totals <> '' then
-  begin
-    Result.Joins := TTablePart.tpTotals;
-    Result.Table.Left := fMap.TotalsLeft;
-    Result.Table.Right := fMap.TotalsRight;
-  end
-  else if fMap.LikeBelow and fMap.ByRows then
-  begin
-    Result.Joins := TTablePart.tpBody;
-    Result.Table.DataTop := fMap.First;
-    Result.Table.Left := 1;
-    Result.Table.Right := TUtility.cMaxColumn;
-  end
-  else
-    for var body: TTableBody in fMap.Bodies do
-      if body.Grows then
-      begin
-        Result.Joins := TTablePart.tpBody;
-        Result.Table.Top := body.Top;
-        Result.Table.DataTop := body.DataTop;
-        Result.Table.DataBottom := body.DataBottom;
-        Result.Table.Bottom := body.Bottom;
-        Result.Table.Left := body.Left;
-        Result.Table.Right := body.Right;
-      end;
-end;
-
 // the parts first, the sheet's and the workbook's, in the order of their refusals; a kind known by an element too is listed once
 function TPlacesHandler.Plan: string;
 begin
-  fRun := TPlacesRun.Create(Change);
+  fRun := TPlacesRun.Create(fChange);
   var package: TPackageOoxml := fBook.Package;
   var sheet: TWorksheetE := fStore.Objects(False);
   var kinds: TList<TXlsxPlacesClass> := TList<TXlsxPlacesClass>.Create;
@@ -2485,58 +2473,79 @@ begin
   Result := nil;
 end;
 
-function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aKinds: array of TXlsxHandlerClass);
 begin
   fSheet := aSheet;
   fMap := aMap;
   fHandlers := TObjectList<TXlsxHandler>.Create;
+  for var kind: TXlsxHandlerClass in aKinds do
+    fHandlers.Add(kind.Create(Self));
+end;
+
+function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
+begin
+  fChange := aChange;
+  Open(aSheet, Default(TReferenceMap), cShift);
   try
-    if aMap.Change = TReferenceChange.rcSheetDelete then
-      Result := DeleteSheet
-    else
-      Result := Shift;
+    Result := Shift;
   finally
     FreeAndNil(fHandlers);
   end;
 end;
 
-function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap): string;
+function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
 begin
-  fSheet := aSheet;
-  fMap := aMap;
-  fHandlers := TObjectList<TXlsxHandler>.Create;
+  fChange := Default(TSheetChange);
+  Open(aSheet, TReferenceMap.SheetDeleted(aSheet.Name, aSheets), cDeleteSheet);
   try
-    for var kind: TXlsxHandlerClass in cDropTables do
-      fHandlers.Add(kind.Create(Self));
-    Mapped;
-    Result := Planned;
-    if Result <> '' then
-      Exit;
-    Handler<TNamesHandler>.Apply;
-    Handler<TFormulasHandler>.ApplyRules;
-    Handler<TFormulasHandler>.Apply;
-    Handler<TTablesHandler>.Apply;
-    for var sheet: TXlsxWalkSheet in fSheets do
-      sheet.Store.Forget;
-    fBook.ValueChanged;
-    fBook.FormulaChanged;
+    Result := SheetGone;
   finally
     FreeAndNil(fHandlers);
   end;
 end;
 
-// the tables fill the map, every handler plans, then they apply: the order matters at every step
+function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
+begin
+  fChange := Default(TSheetChange);
+  Open(aSheet, TReferenceMap.TablesDeleted(aSheet.Name, aTables), cDropTables);
+  try
+    Result := TablesGone;
+  finally
+    FreeAndNil(fHandlers);
+  end;
+end;
+
+function TXlsxRun.TablesGone: string;
+begin
+  Mapped;
+  Result := Planned;
+  if Result <> '' then
+    Exit;
+  Handler<TNamesHandler>.Apply;
+  Handler<TFormulasHandler>.ApplyRules;
+  Handler<TFormulasHandler>.Apply;
+  Handler<TTablesHandler>.Apply;
+  for var sheet: TXlsxWalkSheet in fSheets do
+    sheet.Store.Forget;
+  fBook.ValueChanged;
+  fBook.FormulaChanged;
+end;
+
+// the tables keep their rows, the map is made from the change, every handler plans, then they apply: the order matters
 function TXlsxRun.Shift: string;
 begin
   Result := '';
-  for var kind: TXlsxHandlerClass in cShift do
-    fHandlers.Add(kind.Create(Self));
   var cells: TCellsHandler := Handler<TCellsHandler>;
   var tables: TTablesHandler := Handler<TTablesHandler>;
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var names: TNamesHandler := Handler<TNamesHandler>;
-  tables.Complete(fMap);
+  tables.KeepRows(fChange);
+  if fChange.Inserted then
+    fMap := TReferenceMap.Inserted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count)
+  else
+    fMap := TReferenceMap.Deleted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count);
+  tables.Complete(fChange, fMap);
   Mapped;
   if fMap.Count <> 0 then
   begin
@@ -2564,10 +2573,8 @@ begin
 end;
 
 // the same for a sheet deleted; the local names plan last
-function TXlsxRun.DeleteSheet: string;
+function TXlsxRun.SheetGone: string;
 begin
-  for var kind: TXlsxHandlerClass in cDeleteSheet do
-    fHandlers.Add(kind.Create(Self));
   var deleted: TSheetHandler := Handler<TSheetHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var charts: TChartsHandler := Handler<TChartsHandler>;
@@ -2576,7 +2583,7 @@ begin
   var tables: TTablesHandler := Handler<TTablesHandler>;
   var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
-  tables.Complete(fMap);
+  tables.Complete(fChange, fMap);
   Mapped;
   Result := Planned;
   if Result <> '' then

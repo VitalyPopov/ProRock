@@ -7,7 +7,7 @@ interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes,
   ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.CoreProperties,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
   ProRock.Calcite.Xlsx.Sheet;
 
 const
@@ -659,7 +659,7 @@ type
     procedure AutoFit(const aRange: TRange);
     function GetFreezePanes: string;
     procedure SetFreezePanes(const aValue: string);
-    procedure Shift(const aMap: TReferenceMap);
+    procedure Shift(const aChange: TSheetChange);
     procedure RefuseChange(const aCode, aMessage: string);
   public
     destructor Destroy; override;
@@ -1478,9 +1478,9 @@ end;
 procedure TRange.Insert;
 begin
   if (fLeft = 1) and (fRight = TUtility.cMaxColumn) then
-    fSheet.Shift(ShiftMap('', fSheet.fName, True, fTop, RowCount))
+    fSheet.Shift(TSheetChange.Insert(True, fTop, RowCount))
   else if (fTop = 1) and (fBottom = TUtility.cMaxRow) then
-    fSheet.Shift(ShiftMap('', fSheet.fName, False, fLeft, ColumnCount))
+    fSheet.Shift(TSheetChange.Insert(False, fLeft, ColumnCount))
   else
     raise EInvalidOpException.CreateFmt('Insert takes whole rows or columns, not %s: Range[''%s''].EntireRow.Insert',
       [Address, Address]);
@@ -1489,9 +1489,9 @@ end;
 procedure TRange.Delete;
 begin
   if (fLeft = 1) and (fRight = TUtility.cMaxColumn) then
-    fSheet.Shift(ShiftMap('', fSheet.fName, True, fTop, -RowCount))
+    fSheet.Shift(TSheetChange.Delete(True, fTop, RowCount))
   else if (fTop = 1) and (fBottom = TUtility.cMaxRow) then
-    fSheet.Shift(ShiftMap('', fSheet.fName, False, fLeft, -ColumnCount))
+    fSheet.Shift(TSheetChange.Delete(False, fLeft, ColumnCount))
   else
     raise EInvalidOpException.CreateFmt('Delete takes whole rows or columns, not %s: Range[''%s''].EntireRow.Delete',
       [Address, Address]);
@@ -2386,21 +2386,21 @@ begin
   raise EInvalidOpException.Create(aMessage);
 end;
 
-// Excel's Insert and Delete of aMap's rows or columns: the backend's walk
-procedure TWorksheet.Shift(const aMap: TReferenceMap);
+// Excel's Insert and Delete of rows or columns: the backend's walk
+procedure TWorksheet.Shift(const aChange: TSheetChange);
 begin
-  var last: integer := aMap.First + aMap.Count - 1;
-  var what: string := Format('Columns %s:%s', [TUtility.ColumnName(aMap.First), TUtility.ColumnName(last)]);
-  if aMap.ByRows then
-    what := Format('Rows %d:%d', [aMap.First, last]);
+  var last: integer := aChange.Last;
+  var what: string := Format('Columns %s:%s', [TUtility.ColumnName(aChange.First), TUtility.ColumnName(last)]);
+  if aChange.ByRows then
+    what := Format('Rows %d:%d', [aChange.First, last]);
   var done: string := 'deleted';
-  if aMap.Change = TReferenceChange.rcInsert then
+  if aChange.Inserted then
     done := 'inserted';
   var mine: TXlsxWalkSheet;
   var why: string;
   var walk: TXlsxRun := WalkOf(Self, mine);
   try
-    why := walk.Run(mine, aMap);
+    why := walk.Run(mine, aChange);
     for var note: string in walk.Notes do
       fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fName, note);
   finally
@@ -2409,7 +2409,7 @@ begin
   if why <> '' then
   begin
     var code: string := 'Delete';
-    if aMap.Change = TReferenceChange.rcInsert then
+    if aChange.Inserted then
       code := 'Insert';
     RefuseChange(code, Format('%s of %s not %s: %s', [what, fName, done, why]));
   end;
@@ -3567,7 +3567,7 @@ begin
     var mine: TXlsxWalkSheet;
     var walk: TXlsxRun := WalkOf(Self, mine);
     try
-      why := walk.Run(mine, TReferenceMap.SheetDeleted(fName, names));
+      why := walk.DeleteSheet(mine, names);
     finally
       walk.Free;
     end;

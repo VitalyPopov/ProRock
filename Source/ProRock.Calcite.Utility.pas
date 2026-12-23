@@ -127,7 +127,7 @@ type
   // a table's rows (with its header and totals) and columns, its data rows among them
   TTableBody = record
     Left, Right, Top, DataTop, DataBottom, Bottom: integer;
-    Grows: boolean; // the rows inserted right under it are its new data rows (the map's Grown)
+    Grows: boolean; // the rows inserted right under it are its new data rows
   end;
 
   // a text's pieces copied into a builder made at the first change: Done gives the text itself when nothing changed
@@ -159,13 +159,6 @@ type
     GoneTables: TArray<string>;
     // the sheet's tables: a range over all of one's data rows grows as the table does
     Bodies: TArray<TTableBody>;
-    // a table's part: the row inserted under it shows its totals row, the row deleted hides it (labels and functions kept)
-    Totals: string;
-    TotalsLeft, TotalsRight: integer; // its columns: there the new row is no copy and no list by address grows over it
-    // a table's part: rows inserted right under its last row, columns at its first one or right of its last are its own
-    Grown: string;
-    // rows inserted are as the row under them, not above (format, lists by address); columns: the lists alone, as the column right
-    LikeBelow: boolean;
     class function Fill(aRows, aColumns: integer): TReferenceMap; static;
     class function Inserted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
     class function Deleted(const aSheet: string; aByRows: boolean; aFirst, aCount: integer): TReferenceMap; static;
@@ -722,12 +715,7 @@ begin
     var area: TArea;
     var text: string := item;
     if TArea.TryParse(item, area) then
-      if LikeBelow and aGrowAfter and (area.Top = First) then
-      begin // the new rows are as its first one
-        area.Bottom := Min(area.Bottom + Count, TUtility.cMaxRow);
-        text := area.CellsAddress;
-      end
-      else if MovedArea(area, aGrowAfter and not LikeBelow, aEnd) then
+      if MovedArea(area, aGrowAfter, aEnd) then
         text := area.CellsAddress
       else
         text := '';

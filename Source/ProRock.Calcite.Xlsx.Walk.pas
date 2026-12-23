@@ -5,8 +5,8 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx,
-  ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Aspects,
+  ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
 
 type
   TXlsxWalk = class;
@@ -27,7 +27,8 @@ type
   TXlsxHandler = class
   protected
     fWalk: TXlsxWalk;
-    fMap: TReferenceMap; // the walk's, the tables' part filled in
+    fChange: TSheetChange; // the walk's; empty when a sheet or tables alone are deleted
+    fMap: TReferenceMap; // made from it, the tables' part filled in
     // the sheet whose rows or columns move, or which is deleted: its book, storage and name
     fSheet: TXlsxWalkSheet;
     fBook: TXlsxBook;
@@ -49,13 +50,14 @@ type
     fBook: TXlsxBook;
     fSheets: TObjectList<TXlsxWalkSheet>;
     fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
+    fChange: TSheetChange;
     fMap: TReferenceMap;
     fHandlers: TObjectList<TXlsxHandler>; // the run's, in the order they plan
     fDropped: TList<string>; // the parts a sheet delete removes with the sheet's (pivot caches)
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
     function Planned: string;
-    // the map, the tables' part filled in, to every handler
+    // the change and the map, the tables' part filled in, to every handler
     procedure Mapped;
   public
     constructor Create(aBook: TXlsxBook);
@@ -87,7 +89,8 @@ type
       Values: TArray<TSpillValue>;
     end;
   private
-    function CopiedRow(aSource: TRowCT; aNumber: integer): TRowCT;
+    function ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
+    function NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
     procedure ShiftColumnEntries;
     procedure ShiftCells;
     function LiftSpills: TArray<TSpill>;
@@ -345,41 +348,79 @@ begin
   Result := '';
 end;
 
-// a row inserted as the row above; nil when there is nothing to copy
-function TCellsHandler.CopiedRow(aSource: TRowCT; aNumber: integer): TRowCT;
+// the style aRow (nil: none) shows in the column
+function TCellsHandler.ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
 begin
-  var totals: boolean := fMap.Totals <> '';
-  Result := TRowCT.Create;
-  Result.R := aNumber;
-  if aSource.CustomFormat and not totals then
+  var index: integer;
+  if (aRow <> nil) and FindInRow(aRow, aColumn, index) then
+    Exit(aRow.C[index].S);
+  if (aRow <> nil) and aRow.CustomFormat then
+    Exit(aRow.S);
+  Result := fStore.ColumnStyle(aColumn);
+end;
+
+// a row inserted as the row above; in the columns of the table it joins as the change says; nil when there is nothing to copy
+function TCellsHandler.NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
+var
+  made: TRowCT;
+
+  procedure Add(aColumn: integer; aStyle: cardinal);
   begin
-    Result.S := aSource.S;
-    Result.CustomFormat := True;
+    var shown: cardinal := fStore.ColumnStyle(aColumn);
+    if made.CustomFormat then
+      shown := made.S;
+    if aStyle = shown then
+      Exit;
+    var added: TCellCT := TCellCT.Create;
+    added.R := TUtility.CellName(aNumber, aColumn);
+    added.S := aStyle;
+    made.C.Add(added);
   end;
-  if aSource.CustomHeight and not totals then
+
+  // the row above's cells in aLeft..aRight
+  procedure CopyAbove(aLeft, aRight: integer);
   begin
-    Result.Ht := aSource.Ht;
-    Result.CustomHeight := True;
-  end;
-  if aSource.Present[@aSource.Spans] then
-    Result.Spans := aSource.Spans;
-  for var cell: TCellCT in aSource.C do
-  begin
-    var column: integer := TUtility.ColumnOf(cell.R);
-    if totals and (column >= fMap.TotalsLeft) and (column <= fMap.TotalsRight) then
-      Continue;
-    var shown: cardinal := fStore.ColumnStyle(column);
-    if Result.CustomFormat then
-      shown := Result.S;
-    if cell.S <> shown then
+    if aAbove = nil then
+      Exit;
+    for var cell: TCellCT in aAbove.C do
     begin
-      var added: TCellCT := TCellCT.Create;
-      added.R := TUtility.CellName(aNumber, column);
-      added.S := cell.S;
-      Result.C.Add(added);
+      var column: integer := TUtility.ColumnOf(cell.R);
+      if (column >= aLeft) and (column <= aRight) then
+        Add(column, cell.S);
     end;
   end;
-  if (Result.C.Count = 0) and not Result.CustomFormat and not Result.CustomHeight then
+
+begin
+  made := TRowCT.Create;
+  Result := made;
+  made.R := aNumber;
+  var totals: boolean := fChange.Joins = TTablePart.tpTotals;
+  if (aAbove <> nil) and aAbove.CustomFormat and not totals then
+  begin
+    made.S := aAbove.S;
+    made.CustomFormat := True;
+  end;
+  var sized: TRowCT := aAbove;
+  if fChange.LeadsBody then // the row above is the table's header
+    sized := aBelow;
+  if (sized <> nil) and sized.CustomHeight and not totals then
+  begin
+    made.Ht := sized.Ht;
+    made.CustomHeight := True;
+  end;
+  if (aAbove <> nil) and aAbove.Present[@aAbove.Spans] then
+    made.Spans := aAbove.Spans;
+  if totals or fChange.LeadsBody then
+  begin
+    CopyAbove(1, fChange.Table.Left - 1);
+    if fChange.LeadsBody then
+      for var column: integer := fChange.Table.Left to fChange.Table.Right do
+        Add(column, ShownStyle(aBelow, column));
+    CopyAbove(fChange.Table.Right + 1, TUtility.cMaxColumn);
+  end
+  else
+    CopyAbove(1, TUtility.cMaxColumn);
+  if (made.C.Count = 0) and not made.CustomFormat and not made.CustomHeight then
     FreeAndNil(Result);
 end;
 
@@ -469,18 +510,23 @@ begin
         if rows.Number(i) + fMap.Delta > TUtility.cMaxRow then // only formats there (Plan)
           rows.Delete(i);
     rows.Shift(index, fMap.Delta);
+    if fMap.Delta < 0 then
+      Exit;
     var source: integer;
-    var found: boolean := (fMap.Delta > 0) and (fMap.First > 1) and rows.Find(fMap.First - 1, source);
-    if fMap.LikeBelow then
-      found := (fMap.Delta > 0) and rows.Find(fMap.First + fMap.Delta, source);
-    if found then
+    var above: TRowCT := nil;
+    if (fMap.First > 1) and rows.Find(fMap.First - 1, source) then
+      above := rows.Row(source);
+    var below: TRowCT := nil;
+    if fChange.LeadsBody and rows.Find(fMap.First + fMap.Delta, source) then
+      below := rows.Row(source);
+    if (above <> nil) or (below <> nil) then
     begin
       var copies: TArray<TRowCT>;
       SetLength(copies, fMap.Delta);
       for var i := 0 to High(copies) do
-        copies[i] := CopiedRow(rows.Row(source), fMap.First + i);
+        copies[i] := NewRow(above, below, fMap.First + i);
       if copies[0] <> nil then // nil: all are
-        rows.Insert(source + Ord(not fMap.LikeBelow), copies);
+        rows.Insert(index, copies);
     end;
     Exit;
   end;
@@ -1044,7 +1090,10 @@ end;
 procedure TXlsxWalk.Mapped;
 begin
   for var handler: TXlsxHandler in fHandlers do
+  begin
+    handler.fChange := fChange;
     handler.fMap := fMap;
+  end;
 end;
 
 constructor TExtensionsHandler.Create(aWalk: TXlsxWalk);
