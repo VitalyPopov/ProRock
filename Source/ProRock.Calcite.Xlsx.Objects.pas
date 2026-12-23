@@ -65,7 +65,7 @@ type
     fDefault: Int64;
     fSizes: TList<TPair<integer, Int64>>; // the rows or columns (from 1) of another size, in order
   public
-    constructor Create(aSheet: TXlsxWalkSheet; aByRows: boolean);
+    constructor Create(aStore: TXlsxSheet; aByRows: boolean);
     destructor Destroy; override;
     function Start(aIndex: integer): Int64;
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
@@ -111,37 +111,6 @@ type
     fCaches: TList<string>;
     procedure PlanCaches;
     procedure DropCaches;
-  public
-    constructor Create(aWalk: TXlsxWalk); override;
-    destructor Destroy; override;
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
-  TNotesHandler = class(TXlsxHandler)
-  private
-    procedure NotesParts(out aComments, aDrawing: string);
-    function MoveComments(const aPart: string): boolean;
-    function MoveBoxes(const aPart: string): boolean;
-    function MoveBox(aShape: TShapeE; aIndex, aMoved: integer; aAxis: TAxis): boolean;
-  public
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
-  TDrawingsHandler = class(TXlsxHandler)
-  private type
-    // a drawing's object (xdr:twoCellAnchor or xdr:oneCellAnchor) and where it started and ended on the shifted axis
-    TAnchorMove = record
-      Part: string;
-      Anchor: TXmlite;
-      From, &To: Int64;
-    end;
-  private
-    fMoves: TList<TAnchorMove>;
-    procedure MoveMarker(aMarker: TMarkerCT);
-    procedure Place(aMarker: TMarkerCT; aAxis: TAxis; aPosition: Int64);
-    function Deleted(aMarker: TMarkerCT; aEnd: boolean): boolean;
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
@@ -298,7 +267,64 @@ type
     procedure Gone(aPlace: TPlace); override;
   end;
 
-  // the elements whose addresses go through ProRock.Calcite.Places (Places in cElements)
+  // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind
+  TDrawingPlaces = class(TXlsxPlaces)
+  private type
+    // an object and, when it is measured, where it started and ended on the changed axis before the change
+    TAnchored = record
+      Part: string;
+      Anchor: TXmlite;
+      From, &To: Int64;
+    end;
+  private
+    fObjects: TList<TAnchored>;
+    // the changed axis before the change and after it, nil until something is measured
+    fBefore, fAfter: TAxis;
+    procedure AddObject(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+    procedure WithCell(aMarker: TMarkerCT; aByRows, aCellGone: boolean; aLine: integer);
+    procedure AtDistance(aMarker: TMarkerCT; aByRows: boolean; aDistance: Int64);
+    procedure MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
+  protected
+    procedure List; override;
+    function Refusal(aPlace: TPlace): string; override;
+    procedure Before(aPlace: TPlace); override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  public
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    destructor Destroy; override;
+  end;
+
+  // the notes' cells; the part goes with the last one
+  TCommentPlaces = class(TXlsxPlaces)
+  private
+    fPart: string;
+    function Comments(aEdit: boolean): TCommentCTList;
+  protected
+    procedure List; override;
+    function Refusal(aPlace: TPlace): string; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // the notes' boxes in the sheet's VML drawing: each stands by its cell, its place and size are measured
+  TNoteBoxPlaces = class(TXlsxPlaces)
+  private
+    fPart: string;
+    fRemoved: boolean;
+    fAxis: TAxis; // the changed one after the change, nil until a box moves
+    procedure MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  public
+    destructor Destroy; override;
+  end;
+
+  // the elements and parts whose addresses go through ProRock.Calcite.Places (Places in cElements, cParts)
   TPlacesHandler = class(TXlsxHandler)
   private
     fRun: TPlacesRun;
@@ -349,8 +375,8 @@ const
     (Name: 'CellWatches'; Handler: nil; Why: 'watched cells'),
     (Name: 'IgnoredErrors'; Handler: TPlacesHandler; Why: ''; Places: TIgnoredErrorPlaces),
     (Name: 'SmartTags'; Handler: nil; Why: 'smart tags'),
-    (Name: 'Drawing'; Handler: TDrawingsHandler; Why: ''),
-    (Name: 'LegacyDrawing'; Handler: TNotesHandler; Why: ''),
+    (Name: 'Drawing'; Handler: TPlacesHandler; Why: ''; Places: TDrawingPlaces),
+    (Name: 'LegacyDrawing'; Handler: TPlacesHandler; Why: ''; Places: TNoteBoxPlaces),
     (Name: 'LegacyDrawingHF'; Handler: nil; Why: ''),
     (Name: 'DrawingHF'; Handler: nil; Why: ''),
     (Name: 'Picture'; Handler: nil; Why: ''),
@@ -405,11 +431,11 @@ const
     (Name: 'slicerCache'; Handler: nil; Why: ''),
     (Name: 'timeline'; Handler: nil; Why: ''),
     (Name: 'timelineCache'; Handler: nil; Why: ''),
-    (Name: 'comments'; Handler: TNotesHandler; Why: ''),
-    (Name: 'vmlDrawing'; Handler: TNotesHandler; Why: ''),
-    (Name: 'threadedComment'; Handler: TNotesHandler; Why: ''),
+    (Name: 'comments'; Handler: TPlacesHandler; Why: ''; Places: TCommentPlaces),
+    (Name: 'vmlDrawing'; Handler: TPlacesHandler; Why: ''; Places: TNoteBoxPlaces),
+    (Name: 'threadedComment'; Handler: TPlacesHandler; Why: ''; Places: TCommentPlaces),
     (Name: 'namedSheetView'; Handler: nil; Why: 'named sheet views'),
-    (Name: 'drawing'; Handler: TDrawingsHandler; Why: ''),
+    (Name: 'drawing'; Handler: TPlacesHandler; Why: ''; Places: TDrawingPlaces),
     (Name: 'chart'; Handler: TChartsHandler; Why: ''),
     (Name: 'chartEx'; Handler: TChartsHandler; Why: ''),
     (Name: 'chartUserShapes'; Handler: nil; Why: ''),
@@ -430,9 +456,8 @@ const
   {$ENDREGION}
 
   // the plan orders: the first why is the refusal
-  cShift: array[0 .. 11] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
-    TExtensionsHandler, TPartsHandler, TNotesHandler, TDrawingsHandler, TChartsHandler, TFormulasHandler, TNamesHandler,
-    TPlacesHandler);
+  cShift: array[0 .. 9] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
+    TExtensionsHandler, TPartsHandler, TPlacesHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
     TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotsHandler, TLocalNamesHandler);
@@ -526,7 +551,7 @@ end;
 
 { TAxis }
 
-constructor TAxis.Create(aSheet: TXlsxWalkSheet; aByRows: boolean);
+constructor TAxis.Create(aStore: TXlsxSheet; aByRows: boolean);
 const
   cPoint = 12700;
   cPixel = 9525;
@@ -543,8 +568,8 @@ const
 
 begin
   fSizes := TList<TPair<integer, Int64>>.Create;
-  fDefault := Emus(aSheet.Store.AxisDefault(aByRows));
-  for var entry: TPair<integer, TAxisFormat> in aSheet.Store.AxisEntries(aByRows) do
+  fDefault := Emus(aStore.AxisDefault(aByRows));
+  for var entry: TPair<integer, TAxisFormat> in aStore.AxisEntries(aByRows) do
     fSizes.Add(TPair<integer, Int64>.Create(entry.Key, Emus(entry.Value)));
 end;
 
@@ -1175,154 +1200,6 @@ begin
     end;
 end;
 
-constructor TDrawingsHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited;
-  fMoves := TList<TAnchorMove>.Create;
-end;
-
-destructor TDrawingsHandler.Destroy;
-begin
-  fMoves.Free;
-  inherited;
-end;
-
-// the objects' starts and ends along the shifted axis before the change (fMoves); why for a drawing that does not read
-function TDrawingsHandler.Plan: string;
-begin
-  Result := '';
-  var package: TPackageOoxml := fBook.Package;
-  var axis: TAxis := nil;
-  try
-    for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-      if relationship.&Type.EndsWith(cDrawing) then
-      begin
-        var drawing: TWsDrE := package.Part<TWsDrE>(relationship.Part);
-        if drawing = nil then
-        begin
-          Result := Format('a drawing that does not read (%s)', [relationship.Part]);
-          Exit;
-        end;
-        if axis = nil then
-          axis := TAxis.Create(fSheet, fMap.ByRows);
-        for var anchor: TTwoCellAnchorCT in drawing.TwoCellAnchor do
-        begin
-          var move: TAnchorMove := Default(TAnchorMove);
-          move.Part := relationship.Part;
-          move.Anchor := anchor;
-          var fromIndex, toIndex: integer;
-          var fromOffset, toOffset: Int64;
-          if not MarkerPlace(anchor.From, fMap.ByRows, fromIndex, fromOffset) or
-            not MarkerPlace(anchor.&To, fMap.ByRows, toIndex, toOffset) then
-          begin
-            Result := Format('a drawing''s object whose place does not read (%s)', [relationship.Part]);
-            Exit;
-          end;
-          move.From := axis.Start(fromIndex) + fromOffset;
-          move.&To := axis.Start(toIndex) + toOffset;
-          fMoves.Add(move);
-        end;
-        for var anchor: TOneCellAnchorCT in drawing.OneCellAnchor do
-        begin
-          var move: TAnchorMove := Default(TAnchorMove);
-          move.Part := relationship.Part;
-          move.Anchor := anchor;
-          var index: integer;
-          var offset: Int64;
-          if not MarkerPlace(anchor.From, fMap.ByRows, index, offset) then
-          begin
-            Result := Format('a drawing''s object whose place does not read (%s)', [relationship.Part]);
-            Exit;
-          end;
-          fMoves.Add(move);
-        end;
-      end;
-  finally
-    axis.Free;
-  end;
-end;
-
-// the drawings' objects moved, each by its anchor's kind
-procedure TDrawingsHandler.Apply;
-begin
-  if fMoves.Count = 0 then
-    Exit;
-  var package: TPackageOoxml := fBook.Package;
-  var axis: TAxis := TAxis.Create(fSheet, fMap.ByRows);
-  try
-    for var move: TAnchorMove in fMoves do
-    begin
-      var drawing: TWsDrE := package.EditPart<TWsDrE>(move.Part);
-      if move.Anchor is TOneCellAnchorCT then
-      begin
-        MoveMarker(TOneCellAnchorCT(move.Anchor).From);
-        Continue;
-      end;
-      var anchor: TTwoCellAnchorCT := TTwoCellAnchorCT(move.Anchor);
-      case anchor.EditAs of
-        steaTwoCell:
-          if Deleted(anchor.From, False) and Deleted(anchor.&To, True) then
-            drawing.TwoCellAnchor.Remove(anchor)
-          else
-          begin
-            MoveMarker(anchor.From);
-            MoveMarker(anchor.&To);
-          end;
-        steaOneCell:
-          begin
-            MoveMarker(anchor.From);
-            var index: integer;
-            var offset: Int64;
-            MarkerPlace(anchor.From, fMap.ByRows, index, offset);
-            Place(anchor.&To, axis, axis.Start(index) + offset + move.&To - move.From);
-          end;
-        steaAbsolute:
-          begin
-            Place(anchor.From, axis, move.From);
-            Place(anchor.&To, axis, move.&To);
-          end;
-      end;
-    end;
-  finally
-    axis.Free;
-  end;
-end;
-
-// a marker with its cell: one deleted goes to the start of what follows (its offset as written otherwise)
-procedure TDrawingsHandler.MoveMarker(aMarker: TMarkerCT);
-begin
-  var index: integer;
-  var offset: Int64;
-  MarkerPlace(aMarker, fMap.ByRows, index, offset);
-  var moved: integer := fMap.MovedIndex(index + 1);
-  if (moved = 0) and (fMap.Delta < 0) then
-    PlaceMarker(aMarker, fMap.ByRows, fMap.First - 1, 0)
-  else if fMap.ByRows then
-    aMarker.Row := IfThen(moved = 0, fMap.Limit, moved) - 1
-  else
-    aMarker.Col := IfThen(moved = 0, fMap.Limit, moved) - 1;
-end;
-
-// a marker at a distance from the sheet's top or left
-procedure TDrawingsHandler.Place(aMarker: TMarkerCT; aAxis: TAxis; aPosition: Int64);
-begin
-  var index: integer;
-  var offset: Int64;
-  aAxis.Find(aPosition, index, offset);
-  PlaceMarker(aMarker, fMap.ByRows, index, offset);
-end;
-
-// the marker's row or column among the deleted ones (an end: at the start of the one after them too)
-function TDrawingsHandler.Deleted(aMarker: TMarkerCT; aEnd: boolean): boolean;
-begin
-  var index: integer;
-  var offset: Int64;
-  MarkerPlace(aMarker, fMap.ByRows, index, offset);
-  Inc(index);
-  var last: integer := fMap.Last;
-  Result := (fMap.Delta < 0) and ((index >= fMap.First) and (index <= last) or aEnd and (index = last + 1) and (offset = 0));
-end;
-
 type
   // a cell a chart's reference names: its cached points are its cells in order
   TChartCell = record
@@ -1615,24 +1492,15 @@ begin
     aTo.Append(move.After).Append(#10);
 end;
 
-// the sheet's notes: its comments part and the VML drawing its legacyDrawing names ('' - none)
-procedure TNotesHandler.NotesParts(out aComments, aDrawing: string);
-begin
-  aComments := '';
-  aDrawing := '';
-  var sheet: TWorksheetE := fStore.Objects(False);
-  var id: string := '';
-  if sheet.IsPresent('LegacyDrawing') then
-    id := sheet.LegacyDrawing.Id;
-  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cComments) then
-      aComments := relationship.Part
-    else if (id <> '') and (relationship.Id = id) then
-      aDrawing := relationship.Part;
-end;
+const
+  // a VML note box's x:Anchor: LeftColumn, LeftOffset, TopRow, TopOffset, RightColumn, RightOffset, BottomRow, BottomOffset (pixels)
+  cBoxLeft = 0;
+  cBoxTop = 2;
+  cBoxRight = 4;
+  cBoxBottom = 6;
 
-// a VML note's cell (from 1); False for a shape that is no note
-function NoteCell(aItem: TBasite; out aRow, aColumn: integer): boolean;
+// a VML note's cells: from its own one to its box's last row and column; False for a shape that is no note
+function NoteCells(aItem: TBasite; out aCells: TArea): boolean;
 begin
   Result := False;
   if not (aItem is TShapeE) or (TShapeE(aItem).ClientData.Count <> 1) then
@@ -1640,53 +1508,14 @@ begin
   var data: TClientDataE := TShapeE(aItem).ClientData[0];
   if (data.ObjectType <> stotNote) or (data.Row.Count <> 1) or (data.Column.Count <> 1) or (data.Anchor.Count <> 1) then
     Exit;
-  var anchor: string := data.Anchor[0];
-  if Length(anchor.Split([','])) <> 8 then
+  var box: TArray<string> := string(data.Anchor[0]).Split([',']);
+  if Length(box) <> 8 then
     Exit;
-  aRow := data.Row[0] + 1;
-  aColumn := data.Column[0] + 1;
+  aCells.Top := data.Row[0] + 1;
+  aCells.Left := data.Column[0] + 1;
+  aCells.Bottom := Max(aCells.Top, StrToIntDef(box[cBoxBottom].Trim, 0) + 1);
+  aCells.Right := Max(aCells.Left, StrToIntDef(box[cBoxRight].Trim, 0) + 1);
   Result := True;
-end;
-
-// why the sheet's notes do not move, '' when nothing stands in the way
-function TNotesHandler.Plan: string;
-const
-  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
-    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
-    'enough rows or columns to make room for what you want to insert and then try again.';
-begin
-  Result := '';
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cThreadedComment) then
-      Exit('threaded comments, which Calcite does not move yet');
-  var commentsPart, drawingPart: string;
-  NotesParts(commentsPart, drawingPart);
-  var limit: integer := fMap.Limit;
-  if commentsPart <> '' then
-  begin
-    var comments: TCommentsE := package.Part<TCommentsE>(commentsPart);
-    if comments = nil then
-      Exit(Format('notes that do not read (%s)', [commentsPart]));
-    if fMap.Delta > 0 then
-      for var comment: TCommentCT in comments.CommentList.Comment do
-      begin
-        var at: TArea;
-        if TArea.TryParse(comment.Ref, at) and (IfThen(fMap.ByRows, at.Top, at.Left) > limit - fMap.Delta) then
-          Exit(cPushedOff);
-      end;
-  end;
-  if drawingPart = '' then
-    Exit;
-  var drawing: TVmlDrawing := package.Part<TVmlDrawing>(drawingPart);
-  if (drawing = nil) or (drawing.XmlUnknown.Count > 0) then
-    Exit(Format('notes whose drawing does not read (%s)', [drawingPart]));
-  for var item: TBasite in drawing.XmlAny do
-  begin
-    var row, column: integer;
-    if not (item is TShapelayoutE) and not (item is TShapetypeE) and not NoteCell(item, row, column) then
-      Exit('shapes other than notes in the sheet''s VML drawing (Forms controls), which Calcite does not move yet');
-  end;
 end;
 
 // a CSS length as Excel writes a VML box's: whole inches in in, else points
@@ -1729,133 +1558,6 @@ begin
       Inc(z);
       TShapeE(item).Style := StyleWith(TShapeE(item).Style, 'z-index', IntToStr(z));
     end;
-end;
-
-// the notes' boxes moved with their cells; a part is edited only when it changes: one that did not read back exactly still saves
-procedure TNotesHandler.Apply;
-begin
-  var commentsPart, drawingPart: string;
-  NotesParts(commentsPart, drawingPart);
-  if (commentsPart = '') and (drawingPart = '') then
-    Exit;
-  var notesLeft: boolean := False;
-  if commentsPart <> '' then
-    notesLeft := MoveComments(commentsPart);
-  if drawingPart <> '' then
-    notesLeft := MoveBoxes(drawingPart) or notesLeft;
-  if notesLeft then
-    Exit;
-  var package: TPackageOoxml := fBook.Package;
-  if commentsPart <> '' then
-    package.RemovePart(fStore.Part, commentsPart);
-  if drawingPart <> '' then
-  begin
-    package.RemovePart(fStore.Part, drawingPart);
-    fStore.Objects(True).Clear('LegacyDrawing');
-  end;
-end;
-
-// the notes' cells moved, those deleted gone; whether any is left
-function TNotesHandler.MoveComments(const aPart: string): boolean;
-begin
-  var package: TPackageOoxml := fBook.Package;
-  var comments: TCommentsE := package.Part<TCommentsE>(aPart);
-  var edited: boolean := False;
-  for var i := comments.CommentList.Comment.Count - 1 downto 0 do
-  begin
-    var comment: TCommentCT := comments.CommentList.Comment[i];
-    var at: TArea;
-    if not TArea.TryParse(comment.Ref, at) then
-      Continue;
-    var index: integer := IfThen(fMap.ByRows, at.Top, at.Left);
-    var moved: integer := fMap.MovedIndex(index);
-    if moved = index then
-      Continue;
-    if not edited then
-      package.EditPart<TCommentsE>(aPart);
-    edited := True;
-    if moved = 0 then
-      comments.CommentList.Comment.Remove(comment)
-    else if fMap.ByRows then
-      comment.Ref := TUtility.CellName(moved, at.Left)
-    else
-      comment.Ref := TUtility.CellName(at.Top, moved);
-  end;
-  Result := comments.CommentList.Comment.Count > 0;
-end;
-
-// the notes' boxes moved, those of deleted cells gone; whether any is left
-function TNotesHandler.MoveBoxes(const aPart: string): boolean;
-begin
-  Result := False;
-  var package: TPackageOoxml := fBook.Package;
-  var drawing: TVmlDrawing := package.Part<TVmlDrawing>(aPart);
-  var axis: TAxis := TAxis.Create(fSheet, fMap.ByRows);
-  try
-    var edited: boolean := False;
-    var removed: boolean := False;
-    for var i := drawing.XmlAny.Count - 1 downto 0 do
-    begin
-      var row, column: integer;
-      if not NoteCell(drawing.XmlAny[i], row, column) then
-        Continue;
-      var shape: TShapeE := TShapeE(drawing.XmlAny[i]);
-      var index: integer := IfThen(fMap.ByRows, row, column);
-      var moved: integer := fMap.MovedIndex(index);
-      Result := Result or (moved <> 0);
-      if moved = 0 then
-      begin
-        drawing.XmlAny.Remove(shape);
-        removed := True;
-      end
-      else if not MoveBox(shape, index, moved, axis) then
-        Continue;
-      if not edited then
-        package.EditPart<TVmlDrawing>(aPart);
-      edited := True;
-    end;
-    if removed then
-      NumberBoxes(drawing);
-  finally
-    axis.Free;
-  end;
-end;
-
-// a note's box with its cell, aIndex moved to aMoved: False when it lies wholly before the change, as it was
-function TNotesHandler.MoveBox(aShape: TShapeE; aIndex, aMoved: integer; aAxis: TAxis): boolean;
-var
-  anchor: array[0 .. 7] of integer; // not an inline var: Delphi 10.3 takes no structured type there
-begin
-  var data: TClientDataE := aShape.ClientData[0];
-  // LeftColumn, LeftOffset, TopRow, TopOffset, RightColumn, RightOffset, BottomRow, BottomOffset (pixels)
-  var text: string := string(data.Anchor[0]);
-  var numbers: TArray<string> := text.Split([',']);
-  for var k := 0 to 7 do
-    anchor[k] := StrToIntDef(numbers[k].Trim, 0);
-  var first: integer := IfThen(fMap.ByRows, 2, 0); // the start's index; its offset next, the end's 4 on
-  if (aMoved = aIndex) and (anchor[first + 4] < fMap.First - 1) then
-    Exit(False);
-  Result := True;
-  if fMap.ByRows then
-    data.Row[0] := aMoved - 1
-  else
-    data.Column[0] := aMoved - 1;
-  var by: integer := Max(aMoved - aIndex, -anchor[first]); // never above the first row or column
-  Inc(anchor[first], by);
-  Inc(anchor[first + 4], by);
-  var spaces: string := text.Substring(0, text.Length - text.TrimLeft.Length);
-  text := spaces + IntToStr(anchor[0]);
-  for var k := 1 to 7 do
-    text := text + ', ' + IntToStr(anchor[k]);
-  data.Anchor[0] := text;
-  var boxStart: Int64 := BoxEdge(aAxis, anchor[first], anchor[first + 1]);
-  var boxEnd: Int64 := BoxEdge(aAxis, anchor[first + 4], anchor[first + 5]);
-  if fMap.ByRows then
-    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-top', VmlLength(boxStart)), 'height',
-      VmlLength(Max(boxEnd - boxStart, 0)))
-  else
-    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-left', VmlLength(boxStart)), 'width',
-      VmlLength(Max(boxEnd - boxStart, 0)));
 end;
 
 constructor TChartsHandler.Create(aWalk: TXlsxWalk);
@@ -2302,6 +2004,306 @@ begin
     workbook.Clear('DefinedNames');
 end;
 
+constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+begin
+  inherited;
+  fObjects := TList<TAnchored>.Create;
+end;
+
+destructor TDrawingPlaces.Destroy;
+begin
+  fBefore.Free;
+  fAfter.Free;
+  fObjects.Free;
+  inherited;
+end;
+
+procedure TDrawingPlaces.AddObject(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+begin
+  var item: TAnchored := Default(TAnchored);
+  item.Part := aPart;
+  item.Anchor := aAnchor;
+  var cells: TArea;
+  cells.Top := aFrom.Row + 1;
+  cells.Left := aFrom.Col + 1;
+  cells.Bottom := aTo.Row + 1;
+  cells.Right := aTo.Col + 1;
+  Add(fObjects.Add(item), cells, TAreaRule.arAnchor);
+end;
+
+procedure TDrawingPlaces.List;
+begin
+  var package: TPackageOoxml := fBook.Package;
+  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
+    if relationship.&Type.EndsWith(cDrawing) then
+    begin
+      var drawing: TWsDrE := package.Part<TWsDrE>(relationship.Part);
+      if drawing = nil then
+      begin
+        Refuse(Format('a drawing that does not read (%s)', [relationship.Part]));
+        Exit;
+      end;
+      for var anchor: TTwoCellAnchorCT in drawing.TwoCellAnchor do
+        AddObject(relationship.Part, anchor, anchor.From, anchor.&To);
+      for var anchor: TOneCellAnchorCT in drawing.OneCellAnchor do
+        AddObject(relationship.Part, anchor, anchor.From, anchor.From);
+    end;
+end;
+
+function TDrawingPlaces.Refusal(aPlace: TPlace): string;
+begin
+  Result := '';
+  var item: TAnchored := fObjects[aPlace.Item];
+  var index: integer;
+  var offset: Int64;
+  var reads: boolean;
+  if item.Anchor is TOneCellAnchorCT then
+    reads := MarkerPlace(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset)
+  else
+    reads := MarkerPlace(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset) and
+      MarkerPlace(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, index, offset);
+  if not reads then
+    Result := Format('a drawing''s object whose place does not read (%s)', [item.Part]);
+end;
+
+// an object that keeps its size, or its place on the sheet, is measured
+procedure TDrawingPlaces.Before(aPlace: TPlace);
+begin
+  var item: TAnchored := fObjects[aPlace.Item];
+  if (item.Anchor is TOneCellAnchorCT) or (TTwoCellAnchorCT(item.Anchor).EditAs = steaTwoCell) then
+    Exit;
+  if fBefore = nil then
+    fBefore := TAxis.Create(fStore, aPlace.ByRows);
+  var index: integer;
+  var offset: Int64;
+  MarkerPlace(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset);
+  item.From := fBefore.Start(index) + offset;
+  MarkerPlace(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, index, offset);
+  item.&To := fBefore.Start(index) + offset;
+  fObjects[aPlace.Item] := item;
+end;
+
+// its offset stays as written; a deleted cell's marker is at the start of what follows
+procedure TDrawingPlaces.WithCell(aMarker: TMarkerCT; aByRows, aCellGone: boolean; aLine: integer);
+begin
+  if aCellGone then
+    PlaceMarker(aMarker, aByRows, aLine - 1, 0)
+  else if aByRows then
+    aMarker.Row := aLine - 1
+  else
+    aMarker.Col := aLine - 1;
+end;
+
+// aDistance: from the sheet's top or left
+procedure TDrawingPlaces.AtDistance(aMarker: TMarkerCT; aByRows: boolean; aDistance: Int64);
+begin
+  var index: integer;
+  var offset: Int64;
+  fAfter.Find(aDistance, index, offset);
+  PlaceMarker(aMarker, aByRows, index, offset);
+end;
+
+procedure TDrawingPlaces.Moved(aPlace: TPlace);
+begin
+  var item: TAnchored := fObjects[aPlace.Item];
+  fBook.Package.EditPart<TWsDrE>(item.Part);
+  if item.Anchor is TOneCellAnchorCT then
+    WithCell(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, aPlace.StartGone,
+      IfThen(aPlace.ByRows, aPlace.Now.Top, aPlace.Now.Left))
+  else
+    MoveObject(aPlace, TTwoCellAnchorCT(item.Anchor), item);
+end;
+
+procedure TDrawingPlaces.MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
+begin
+  var byRows: boolean := aPlace.ByRows;
+  if (aAnchor.EditAs <> steaTwoCell) and (fAfter = nil) then
+    fAfter := TAxis.Create(fStore, byRows);
+  if aAnchor.EditAs = steaAbsolute then
+  begin
+    AtDistance(aAnchor.From, byRows, aObject.From);
+    AtDistance(aAnchor.&To, byRows, aObject.&To);
+    Exit;
+  end;
+  var first: integer := IfThen(byRows, aPlace.Now.Top, aPlace.Now.Left);
+  var last: integer := IfThen(byRows, aPlace.Now.Bottom, aPlace.Now.Right);
+  WithCell(aAnchor.From, byRows, aPlace.StartGone, first);
+  var index: integer;
+  var offset: Int64;
+  if aAnchor.EditAs = steaOneCell then
+  begin
+    MarkerPlace(aAnchor.From, byRows, index, offset);
+    AtDistance(aAnchor.&To, byRows, fAfter.Start(index) + offset + aObject.&To - aObject.From);
+    Exit;
+  end;
+  WithCell(aAnchor.&To, byRows, aPlace.EndGone, last);
+  MarkerPlace(aAnchor.&To, byRows, index, offset);
+  if aPlace.StartGone and (first = last) and (offset = 0) then
+    Gone(aPlace);
+end;
+
+procedure TDrawingPlaces.Gone(aPlace: TPlace);
+begin
+  var item: TAnchored := fObjects[aPlace.Item];
+  fBook.Package.EditPart<TWsDrE>(item.Part).TwoCellAnchor.Remove(TTwoCellAnchorCT(item.Anchor));
+end;
+
+function TCommentPlaces.Comments(aEdit: boolean): TCommentCTList;
+begin
+  if aEdit then
+    Result := fBook.Package.EditPart<TCommentsE>(fPart).CommentList.Comment
+  else
+    Result := fBook.Package.Part<TCommentsE>(fPart).CommentList.Comment;
+end;
+
+procedure TCommentPlaces.List;
+begin
+  var package: TPackageOoxml := fBook.Package;
+  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
+    if relationship.&Type.EndsWith(cThreadedComment) then
+      Refuse('threaded comments' + cNotYet)
+    else if relationship.&Type.EndsWith(cComments) then
+      fPart := relationship.Part;
+  if fPart = '' then
+    Exit;
+  if package.Part<TCommentsE>(fPart) = nil then
+  begin
+    Refuse(Format('notes that do not read (%s)', [fPart]));
+    Exit;
+  end;
+  var notes: TCommentCTList := Comments(False);
+  for var index: integer := 0 to notes.Count - 1 do
+    Add(index, notes[index].Ref, TAreaRule.arMerged); // TRAP: a cell: arPlain keeps one on the last row reaching it
+end;
+
+function TCommentPlaces.Refusal(aPlace: TPlace): string;
+const
+  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
+    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
+    'enough rows or columns to make room for what you want to insert and then try again.';
+begin
+  Result := '';
+  if aPlace.PushedOff then
+    Result := cPushedOff;
+end;
+
+procedure TCommentPlaces.Moved(aPlace: TPlace);
+begin
+  Comments(True)[aPlace.Item].Ref := aPlace.Address;
+end;
+
+procedure TCommentPlaces.Gone(aPlace: TPlace);
+begin
+  Comments(True).Delete(aPlace.Item);
+end;
+
+procedure TCommentPlaces.Written;
+begin
+  if Comments(False).Count = 0 then
+    fBook.Package.RemovePart(fStore.Part, fPart);
+end;
+
+destructor TNoteBoxPlaces.Destroy;
+begin
+  fAxis.Free;
+  inherited;
+end;
+
+// told when any row or column from the note's cell to its box's end changes
+procedure TNoteBoxPlaces.List;
+begin
+  var package: TPackageOoxml := fBook.Package;
+  var sheet: TWorksheetE := fStore.Objects(False);
+  if not sheet.IsPresent('LegacyDrawing') then
+    Exit;
+  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
+    if (relationship.Id = sheet.LegacyDrawing.Id) and (relationship.Id <> '') then
+      fPart := relationship.Part;
+  if fPart = '' then
+    Exit;
+  var drawing: TVmlDrawing := package.Part<TVmlDrawing>(fPart);
+  if (drawing = nil) or (drawing.XmlUnknown.Count > 0) then
+  begin
+    Refuse(Format('notes whose drawing does not read (%s)', [fPart]));
+    Exit;
+  end;
+  for var index: integer := 0 to drawing.XmlAny.Count - 1 do
+  begin
+    var item: TBasite := drawing.XmlAny[index];
+    var cells: TArea;
+    if NoteCells(item, cells) then
+      AddWithLines(index, cells, TAreaRule.arPlain)
+    else if not (item is TShapelayoutE) and not (item is TShapetypeE) then
+      Refuse('shapes other than notes in the sheet''s VML drawing (Forms controls)' + cNotYet);
+  end;
+end;
+
+// a part is edited only when it changes: one that did not read back exactly still saves
+procedure TNoteBoxPlaces.Moved(aPlace: TPlace);
+begin
+  if aPlace.StartGone then // the note's cell
+    Gone(aPlace)
+  else
+  begin
+    if fAxis = nil then
+      fAxis := TAxis.Create(fStore, aPlace.ByRows);
+    MoveBox(TShapeE(fBook.Package.EditPart<TVmlDrawing>(fPart).XmlAny[aPlace.Item]), aPlace.ByRows,
+      IfThen(aPlace.ByRows, aPlace.Now.Top - aPlace.Was.Top, aPlace.Now.Left - aPlace.Was.Left));
+  end;
+end;
+
+procedure TNoteBoxPlaces.Gone(aPlace: TPlace);
+begin
+  fBook.Package.EditPart<TVmlDrawing>(fPart).XmlAny.Delete(aPlace.Item);
+  fRemoved := True;
+end;
+
+// a note's box with its cell, aBy rows or columns on, and measured again
+procedure TNoteBoxPlaces.MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
+var
+  anchor: array[0 .. 7] of integer; // not an inline var: Delphi 10.3 takes no structured type there
+begin
+  var data: TClientDataE := aShape.ClientData[0];
+  var text: string := string(data.Anchor[0]);
+  var numbers: TArray<string> := text.Split([',']);
+  for var k := 0 to High(anchor) do
+    anchor[k] := StrToIntDef(numbers[k].Trim, 0);
+  if aByRows then
+    data.Row[0] := data.Row[0] + aBy
+  else
+    data.Column[0] := data.Column[0] + aBy;
+  var first: integer := IfThen(aByRows, cBoxTop, cBoxLeft); // each edge's offset is next to it
+  var last: integer := IfThen(aByRows, cBoxBottom, cBoxRight);
+  var by: integer := Max(aBy, -anchor[first]); // never above the first row or column
+  Inc(anchor[first], by);
+  Inc(anchor[last], by);
+  var spaces: string := text.Substring(0, text.Length - text.TrimLeft.Length);
+  text := spaces + IntToStr(anchor[0]);
+  for var k := 1 to High(anchor) do
+    text := text + ', ' + IntToStr(anchor[k]);
+  data.Anchor[0] := text;
+  var boxStart: Int64 := BoxEdge(fAxis, anchor[first], anchor[first + 1]);
+  var boxEnd: Int64 := BoxEdge(fAxis, anchor[last], anchor[last + 1]);
+  var size: string := VmlLength(Max(boxEnd - boxStart, 0));
+  if aByRows then
+    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-top', VmlLength(boxStart)), 'height', size)
+  else
+    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-left', VmlLength(boxStart)), 'width', size);
+end;
+
+procedure TNoteBoxPlaces.Written;
+begin
+  if not fRemoved then
+    Exit;
+  var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
+  NumberBoxes(drawing);
+  for var item: TBasite in drawing.XmlAny do
+    if item is TShapeE then
+      Exit;
+  fBook.Package.RemovePart(fStore.Part, fPart);
+  fStore.Objects(True).Clear('LegacyDrawing');
+end;
+
 destructor TPlacesHandler.Destroy;
 begin
   fRun.Free;
@@ -2343,13 +2345,26 @@ begin
       end;
 end;
 
+// the parts first, in the order of their refusals; a kind known by an element and a part is listed once
 function TPlacesHandler.Plan: string;
 begin
   fRun := TPlacesRun.Create(Change);
   var sheet: TWorksheetE := fStore.Objects(False);
-  for var known: TKnownKind in cElements do
-    if (known.Places <> nil) and sheet.IsPresent(known.Name) then
-      fRun.Add(known.Places.Create(fBook, fSheet));
+  var kinds: TList<TXlsxPlacesClass> := TList<TXlsxPlacesClass>.Create;
+  try
+    for var known: TKnownKind in cParts do
+      if known.Places <> nil then
+        for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
+          if relationship.&Type.EndsWith('/' + known.Name) and not kinds.Contains(known.Places) then
+            kinds.Add(known.Places);
+    for var known: TKnownKind in cElements do
+      if (known.Places <> nil) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
+        kinds.Add(known.Places);
+    for var kind: TXlsxPlacesClass in kinds do
+      fRun.Add(kind.Create(fBook, fSheet));
+  finally
+    kinds.Free;
+  end;
   Result := fRun.Refusal;
 end;
 
@@ -2460,8 +2475,6 @@ begin
   var cells: TCellsHandler := Handler<TCellsHandler>;
   var pivots: TPivotsHandler := Handler<TPivotsHandler>;
   var tables: TTablesHandler := Handler<TTablesHandler>;
-  var notes: TNotesHandler := Handler<TNotesHandler>;
-  var drawings: TDrawingsHandler := Handler<TDrawingsHandler>;
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var names: TNamesHandler := Handler<TNamesHandler>;
@@ -2485,9 +2498,7 @@ begin
   if fMap.Count <> 0 then
   begin
     pivots.Apply;
-    drawings.Apply;
     charts.Apply;
-    notes.Apply;
   end;
   for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now
     sheet.Store.Forget;

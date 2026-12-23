@@ -13,7 +13,9 @@ type
     arFormat, // a conditional format's, validation's: new rows right after its end join it
     arPlain, // a link's, ignored errors', a protected range's
     arMerged, // a merged area, a sort, a pivot table: at the sheet's end it leaves the end when it moves up whole
-    arTable // a table, its sort: the sheet's end is a row as any other
+    arTable, // a table, its sort: the sheet's end is a row as any other
+    // a drawing's object, never gone: each end goes with its own cell, a deleted one's to what follows, one pushed off to the last
+    arAnchor
   );
 
   // an area's four ends: its first and last line along the axis, and across it
@@ -102,6 +104,8 @@ type
     procedure Delete(aFirst, aCount: integer);
     // where the file's line stands now, 0: deleted or pushed off the sheet
     function Now(aFile: integer): integer;
+    // where the file's line stands now; a deleted one's: what follows it, one pushed off the sheet: the last line
+    function Follows(aFile: integer): integer;
     // the file's line that stands at aLine now, 0: a new one
     function InFile(aLine: integer): integer;
     // the file's line whose look the line at aLine has: its own, a new one's the line before it; 0: none
@@ -163,6 +167,7 @@ type
     fRule: TAreaRule;
     fWas, fNow: TArea;
     fGone: boolean;
+    fByRows, fInserted: boolean;
     // told of its lines too, though its address stays
     fByLines: boolean;
     fRowsCut, fColumnsCut: boolean;
@@ -170,6 +175,11 @@ type
     procedure Move(aMap: TSheetMap); virtual;
     function Changed: boolean; virtual;
     function GetAddress: string; virtual;
+    function GetPushedOff: boolean;
+    // the line of the change's axis is deleted: aRow, or aColumn
+    function Deleted(aRow, aColumn: integer): boolean;
+    function GetStartGone: boolean;
+    function GetEndGone: boolean;
   public
     // the feature's own number for it
     property Item: integer read fItem;
@@ -181,6 +191,13 @@ type
     // rows (columns) of it deleted, or new ones between them
     property RowsCut: boolean read fRowsCut;
     property ColumnsCut: boolean read fColumnsCut;
+    // rows change, not columns
+    property ByRows: boolean read fByRows;
+    // gone, and nothing was deleted: an insert pushes it off the sheet
+    property PushedOff: boolean read GetPushedOff;
+    // its first (last) row or column was deleted
+    property StartGone: boolean read GetStartGone;
+    property EndGone: boolean read GetEndGone;
     // where its row (column) aIndex stands in it now, both from 0; -1: gone
     function RowNow(aIndex: integer): integer;
     function ColumnNow(aIndex: integer): integer;
@@ -207,14 +224,20 @@ type
   TPlaces = class
   private
     fItems: TObjectList<TPlace>;
+    fWhy: string;
   protected
     // one area or several with spaces between; one that does not read as an address is left as it is
     procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
     procedure Add(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
     // a filter's, a table's: told also when lines of it move or go and its address stays (one to the sheet's end)
-    procedure AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule);
+    procedure AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
+    procedure AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
+    // in List: the change cannot be made whatever it is (a part that does not read); the first why stays
+    procedure Refuse(const aWhy: string);
     // Add for each address, the items in their order
     procedure List; virtual; abstract;
+    // before anything moves, for a place that will change: what Moved needs of the sheet as it was
+    procedure Before(aPlace: TPlace); virtual;
     // why the change cannot be made, '' when it can: asked of every place before anything is written
     function Refusal(aPlace: TPlace): string; virtual;
     // told from the last item to the first, only of those that changed
@@ -579,6 +602,20 @@ begin
   end;
 end;
 
+function TBandMap.Follows(aFile: integer): integer;
+begin
+  Result := 1;
+  if fBands.Count = 0 then
+    Exit;
+  var index: integer := IndexOfFile(aFile);
+  if index = fBands.Count then
+    Exit(Min(fBands.List[index - 1].Next, fLimit));
+  var band: TBand := fBands.List[index];
+  Result := band.First;
+  if band.FileFirst > 0 then
+    Inc(Result, Max(aFile - band.FileFirst, 0));
+end;
+
 function TBandMap.InFile(aLine: integer): integer;
 begin
   Result := 0;
@@ -781,6 +818,14 @@ end;
 
 function TSheetMap.Moved(var aArea: TArea; aRule: TAreaRule): boolean;
 begin
+  if aRule = TAreaRule.arAnchor then
+  begin
+    aArea.Top := fRows.Follows(aArea.Top);
+    aArea.Bottom := fRows.Follows(aArea.Bottom);
+    aArea.Left := fColumns.Follows(aArea.Left);
+    aArea.Right := fColumns.Follows(aArea.Right);
+    Exit(True);
+  end;
   var now: TArea := aArea;
   Result := fRows.Moved(now.Top, now.Bottom, aRule, aArea.Left, aArea.Right) and
     fColumns.Moved(now.Left, now.Right, aRule, aArea.Top, aArea.Bottom);
@@ -809,7 +854,33 @@ end;
 function TPlace.Changed: boolean;
 begin
   Result := fGone or (fNow.Top <> fWas.Top) or (fNow.Left <> fWas.Left) or (fNow.Bottom <> fWas.Bottom) or
-    (fNow.Right <> fWas.Right) or fByLines and (fRowsCut or fColumnsCut or (RowNow(0) <> 0) or (ColumnNow(0) <> 0));
+    (fNow.Right <> fWas.Right) or fByLines and (fRowsCut or fColumnsCut or (RowNow(0) <> 0) or (ColumnNow(0) <> 0)) or
+    (fRule = TAreaRule.arAnchor) and (StartGone or EndGone);
+end;
+
+function TPlace.GetPushedOff: boolean;
+begin
+  Result := fGone and fInserted;
+end;
+
+function TPlace.Deleted(aRow, aColumn: integer): boolean;
+begin
+  if fInserted then
+    Result := False
+  else if fByRows then
+    Result := fMap.Rows.Now(aRow) = 0
+  else
+    Result := fMap.Columns.Now(aColumn) = 0;
+end;
+
+function TPlace.GetStartGone: boolean;
+begin
+  Result := Deleted(fWas.Top, fWas.Left);
+end;
+
+function TPlace.GetEndGone: boolean;
+begin
+  Result := Deleted(fWas.Bottom, fWas.Right);
 end;
 
 function TPlace.GetAddress: string;
@@ -945,6 +1016,22 @@ begin
     fItems[next].fByLines := True;
 end;
 
+procedure TPlaces.AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule);
+begin
+  Add(aItem, aArea, aRule);
+  fItems.Last.fByLines := True;
+end;
+
+procedure TPlaces.Refuse(const aWhy: string);
+begin
+  if fWhy = '' then
+    fWhy := aWhy;
+end;
+
+procedure TPlaces.Before(aPlace: TPlace);
+begin
+end;
+
 function TPlaces.Refusal(aPlace: TPlace): string;
 begin
   Result := '';
@@ -978,9 +1065,13 @@ begin
   aPlaces.List;
   for var place: TPlace in aPlaces.fItems do
   begin
+    place.fByRows := fChange.ByRows;
+    place.fInserted := fChange.Inserted;
     place.Move(fMap);
     place.fRowsCut := fChange.ByRows and fChange.Cuts(place.fWas.Top, place.fWas.Bottom);
     place.fColumnsCut := not fChange.ByRows and fChange.Cuts(place.fWas.Left, place.fWas.Right);
+    if place.Changed then
+      aPlaces.Before(place);
   end;
 end;
 
@@ -988,12 +1079,16 @@ function TPlacesRun.Refusal: string;
 begin
   Result := '';
   for var feature: TPlaces in fFeatures do
+  begin
+    if feature.fWhy <> '' then
+      Exit(feature.fWhy);
     for var place: TPlace in feature.fItems do
     begin
       Result := feature.Refusal(place);
       if Result <> '' then
         Exit;
     end;
+  end;
 end;
 
 procedure TPlacesRun.Apply;
