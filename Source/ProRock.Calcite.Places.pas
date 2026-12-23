@@ -120,7 +120,7 @@ type
     function Count: integer;
   end;
 
-  // a table that new rows or columns join: its rows (Top its header, Bottom its totals, if shown) and columns before the insert, as now
+  // a table's rows (Top its header, Bottom its totals, if shown) and columns before the change
   TJoinedPart = record
     Top, DataTop, DataBottom, Bottom, Left, Right: integer;
   end;
@@ -151,6 +151,7 @@ type
   TSheetMap = class
   private
     fRows, fColumns: TBandMap;
+    fChange: TSheetChange;
     // the areas that grow with the part: in its columns, over all its data rows and nothing beyond it
     function GrownWith(const aPart: TJoinedPart): TAreaSet;
     function LookOf(const aChange: TSheetChange): TBandLook;
@@ -175,15 +176,18 @@ type
     fRule: TAreaRule;
     fWas, fNow: TArea;
     fGone: boolean;
-    fByRows, fInserted: boolean;
     // told of its lines too, though its address stays
     fByLines: boolean;
     fRowsCut, fColumnsCut: boolean;
     fMap: TSheetMap;
+    // the change deletes all of it, but its first row stays
+    function KeepsFirst(const aChange: TSheetChange): boolean; virtual;
     procedure Move(aMap: TSheetMap); virtual;
     function Changed: boolean; virtual;
     function GetAddress: string; virtual;
+    function GetByRows: boolean;
     function GetPushedOff: boolean;
+    function GetStays: boolean;
     // the line of the change's axis is deleted: aRow, or aColumn
     function Deleted(aRow, aColumn: integer): boolean;
     function GetStartGone: boolean;
@@ -200,7 +204,9 @@ type
     property RowsCut: boolean read fRowsCut;
     property ColumnsCut: boolean read fColumnsCut;
     // rows change, not columns
-    property ByRows: boolean read fByRows;
+    property ByRows: boolean read GetByRows;
+    // its last row and column stand where they did: the change is wholly after it
+    property Stays: boolean read GetStays;
     // gone, and nothing was deleted: an insert pushes it off the sheet
     property PushedOff: boolean read GetPushedOff;
     // its first (last) row or column was deleted
@@ -228,11 +234,54 @@ type
     destructor Destroy; override;
   end;
 
+  // a table through the change, with its parts: it takes in what joins it, at its edge too
+  TTablePlace = class(TPlace)
+  private
+    fParts: TJoinedPart;
+    fJoined: TTablePart;
+    // new lines joined right after it, or before its first column
+    fAtEdge: boolean;
+    fEmptied: boolean;
+    function KeepsFirst(const aChange: TSheetChange): boolean; override;
+    procedure Move(aMap: TSheetMap); override;
+    function Changed: boolean; override;
+    function GetBody: TArea;
+    function GetAdded: TArea;
+    function GetGrown: boolean;
+    function GetHeaderGone: boolean;
+    function GetTotalsGone: boolean;
+  public
+    // what of it the change is, tpTotals: its totals row is shown or hidden
+    property Joined: TTablePart read fJoined;
+    // its data rows now
+    property Body: TArea read GetBody;
+    // new rows or columns stand in it, and which
+    property Grown: boolean read GetGrown;
+    property Added: TArea read GetAdded;
+    // every data row is deleted but the first, whose values go
+    property Emptied: boolean read fEmptied;
+    property HeaderGone: boolean read GetHeaderGone;
+    property TotalsGone: boolean read GetTotalsGone;
+  end;
+
+  // a range over a table's data (its sort's): it grows with the table's rows
+  TInTablePlace = class(TPlace)
+  private
+    fTable: TTablePlace;
+    // as wide as the table: a column at the table's side is its too
+    fWide: boolean;
+    procedure Move(aMap: TSheetMap); override;
+  public
+    destructor Destroy; override;
+  end;
+
   // a feature's addresses on the changed sheet: it lists them and writes what it is told, it works out none itself
   TPlaces = class
   private
     fItems: TObjectList<TPlace>;
     fWhy: string;
+    // Moved and Gone for what changed, False: nothing did
+    function Told: boolean;
   protected
     // one area or several with spaces between; one that does not read as an address is left as it is
     procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
@@ -240,6 +289,9 @@ type
     // a filter's, a table's: told also when lines of it move or go and its address stays (one to the sheet's end)
     procedure AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
     procedure AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
+    procedure AddTable(aItem: integer; const aTable: TJoinedPart);
+    // a range over aTable's data; aWide: over all its columns
+    procedure AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
     // in List: the change cannot be made whatever it is (a part that does not read); the first why stays
     procedure Refuse(const aWhy: string);
     // Add for each address, the items in their order
@@ -248,18 +300,18 @@ type
     procedure Before(aPlace: TPlace); virtual;
     // why the change cannot be made, '' when it can: asked of every place before anything is written
     function Refusal(aPlace: TPlace): string; virtual;
-    // told from the last item to the first, only of those that changed
+    // told from the last item to the first, only of those that changed; TRAP: other features' addresses may still be the old ones
     procedure Moved(aPlace: TPlace); virtual; abstract;
     // nothing of it is left
     procedure Gone(aPlace: TPlace); virtual; abstract;
-    // after them, when there was any
+    // after them, when there was any, and after every other feature's: what needs the sheet as it is now, cells
     procedure Written; virtual;
   public
     constructor Create;
     destructor Destroy; override;
   end;
 
-  // one change through the sheet's features: Add lists a feature's addresses, nothing is written before Apply
+  // one change through the sheet's features: Add lists a feature's addresses, Start finds where they will stand, Apply writes
   TPlacesRun = class
   private
     fChange: TSheetChange;
@@ -270,8 +322,11 @@ type
     destructor Destroy; override;
     // aPlaces is the run's from here on
     procedure Add(aPlaces: TPlaces);
+    // after the last Add: the change as it will be made, one row shorter when a table keeps its first data row
+    function Start: TSheetChange;
     // the first why of the features in their order, '' when none refuses
     function Refusal: string;
+    // every feature's addresses, then every feature's Written from the last to the first
     procedure Apply;
   end;
 
@@ -814,6 +869,7 @@ end;
 
 procedure TSheetMap.Take(const aChange: TSheetChange);
 begin
+  fChange := aChange;
   if not aChange.Inserted then
     Delete(aChange.ByRows, aChange.First, aChange.Count)
   else if aChange.ByRows then
@@ -878,7 +934,9 @@ end;
 
 function TSheetChange.Cuts(aFirst, aLast: integer): boolean;
 begin
-  if Inserted then
+  if Count = 0 then
+    Result := False
+  else if Inserted then
     Result := (First > aFirst) and (First <= aLast)
   else
     Result := (First <= aLast) and (First + Count > aFirst);
@@ -886,10 +944,17 @@ end;
 
 { TPlace }
 
+function TPlace.KeepsFirst(const aChange: TSheetChange): boolean;
+begin
+  Result := False;
+end;
+
 procedure TPlace.Move(aMap: TSheetMap);
 begin
   fMap := aMap;
   fGone := not aMap.Moved(fNow, fRule);
+  fRowsCut := ByRows and aMap.fChange.Cuts(fWas.Top, fWas.Bottom);
+  fColumnsCut := not ByRows and aMap.fChange.Cuts(fWas.Left, fWas.Right);
 end;
 
 function TPlace.Changed: boolean;
@@ -899,16 +964,26 @@ begin
     (fRule = TAreaRule.arAnchor) and (StartGone or EndGone);
 end;
 
+function TPlace.GetByRows: boolean;
+begin
+  Result := fMap.fChange.ByRows;
+end;
+
 function TPlace.GetPushedOff: boolean;
 begin
-  Result := fGone and fInserted;
+  Result := fGone and fMap.fChange.Inserted;
+end;
+
+function TPlace.GetStays: boolean;
+begin
+  Result := (fMap.Rows.Now(fWas.Bottom) = fWas.Bottom) and (fMap.Columns.Now(fWas.Right) = fWas.Right);
 end;
 
 function TPlace.Deleted(aRow, aColumn: integer): boolean;
 begin
-  if fInserted then
+  if fMap.fChange.Inserted then
     Result := False
-  else if fByRows then
+  else if ByRows then
     Result := fMap.Rows.Now(aRow) = 0
   else
     Result := fMap.Columns.Now(aColumn) = 0;
@@ -956,6 +1031,7 @@ end;
 
 procedure TAreasPlace.Move(aMap: TSheetMap);
 begin
+  fMap := aMap;
   fGone := True;
   for var piece: TAddressPiece in fPieces do
   begin
@@ -988,6 +1064,110 @@ begin
   end;
 end;
 
+{ TTablePlace }
+
+// under a shown header alone: Excel keeps a row there, deletes a table without one
+function TTablePlace.KeepsFirst(const aChange: TSheetChange): boolean;
+begin
+  Result := aChange.ByRows and not aChange.Inserted and (fParts.DataTop > fParts.Top) and (fParts.DataTop <= fParts.DataBottom) and
+    (aChange.First = fParts.DataTop) and (aChange.Last >= fParts.DataBottom);
+  fEmptied := Result;
+end;
+
+procedure TTablePlace.Move(aMap: TSheetMap);
+begin
+  inherited;
+  var change: TSheetChange := aMap.fChange;
+  fJoined := change.PartOf(fWas);
+  if fGone or not change.Inserted or (fJoined = TTablePart.tpNone) then
+    Exit;
+  if change.ByRows then
+    fAtEdge := change.First = fWas.Bottom + 1
+  else
+    fAtEdge := (change.First = fWas.Left) or (change.First = fWas.Right + 1);
+  if not fAtEdge then
+    Exit;
+  if change.ByRows then
+    Inc(fNow.Bottom, change.Count)
+  else if change.First = fWas.Left then
+    fNow.Left := fWas.Left
+  else
+    Inc(fNow.Right, change.Count);
+end;
+
+function TTablePlace.Changed: boolean;
+begin
+  Result := inherited or fEmptied;
+end;
+
+function TTablePlace.GetBody: TArea;
+begin
+  Result := fNow;
+  Inc(Result.Top, fParts.DataTop - fParts.Top);
+  if TotalsGone then
+    Exit;
+  Dec(Result.Bottom, fParts.Bottom - fParts.DataBottom);
+  if (fJoined = TTablePart.tpTotals) and fMap.fChange.Inserted then
+    Dec(Result.Bottom, fMap.fChange.Count);
+end;
+
+function TTablePlace.GetAdded: TArea;
+begin
+  Result := fNow;
+  var change: TSheetChange := fMap.fChange;
+  if change.ByRows then
+  begin
+    Result.Top := change.First;
+    Result.Bottom := Min(change.Last, fNow.Bottom);
+  end
+  else
+  begin
+    Result.Left := change.First;
+    Result.Right := Min(change.Last, fNow.Right);
+  end;
+end;
+
+function TTablePlace.GetGrown: boolean;
+begin
+  var change: TSheetChange := fMap.fChange;
+  if fGone or not change.Inserted then
+    Result := False
+  else if change.ByRows then
+    Result := (change.First >= fNow.Top) and (change.First <= fNow.Bottom)
+  else
+    Result := (change.First >= fNow.Left) and (change.First <= fNow.Right);
+end;
+
+function TTablePlace.GetHeaderGone: boolean;
+begin
+  Result := not fGone and ByRows and (fParts.DataTop > fParts.Top) and StartGone;
+end;
+
+function TTablePlace.GetTotalsGone: boolean;
+begin
+  Result := not fGone and ByRows and (fParts.Bottom > fParts.DataBottom) and EndGone;
+end;
+
+{ TInTablePlace }
+
+destructor TInTablePlace.Destroy;
+begin
+  fTable.Free;
+  inherited;
+end;
+
+procedure TInTablePlace.Move(aMap: TSheetMap);
+begin
+  fTable.Move(aMap);
+  if fTable.Grown and aMap.fChange.ByRows then // a totals row is as no line: no range takes it in
+    fRule := TAreaRule.arFormat;
+  inherited;
+  if not fWide or fGone or aMap.fChange.ByRows or not fTable.fAtEdge then
+    Exit;
+  fNow.Left := fTable.fNow.Left;
+  fNow.Right := fTable.fNow.Right;
+end;
+
 { TPlaces }
 
 constructor TPlaces.Create;
@@ -1002,12 +1182,25 @@ begin
   inherited;
 end;
 
+procedure Put(aPlace: TPlace; const aArea: TArea; aRule: TAreaRule);
+begin
+  aPlace.fRule := aRule;
+  aPlace.fWas := aArea;
+  aPlace.fNow := aArea;
+end;
+
 function PlaceAt(const aArea: TArea; aRule: TAreaRule): TPlace;
 begin
   Result := TPlace.Create;
-  Result.fRule := aRule;
-  Result.fWas := aArea;
-  Result.fNow := aArea;
+  Put(Result, aArea, aRule);
+end;
+
+function TableAt(const aTable: TJoinedPart): TTablePlace;
+begin
+  Result := TTablePlace.Create;
+  Result.fParts := aTable;
+  Result.fByLines := True;
+  Put(Result, TArea.Make(aTable.Top, aTable.Left, aTable.Bottom, aTable.Right), TAreaRule.arTable);
 end;
 
 // nil: aAddress does not read
@@ -1063,6 +1256,26 @@ begin
   fItems.Last.fByLines := True;
 end;
 
+procedure TPlaces.AddTable(aItem: integer; const aTable: TJoinedPart);
+begin
+  var place: TTablePlace := TableAt(aTable);
+  place.fItem := aItem;
+  fItems.Add(place);
+end;
+
+procedure TPlaces.AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
+begin
+  var area: TArea;
+  if not TArea.TryParse(aAddress, area) then
+    Exit;
+  var place: TInTablePlace := TInTablePlace.Create;
+  Put(place, area, TAreaRule.arTable);
+  place.fTable := TableAt(aTable);
+  place.fWide := aWide;
+  place.fItem := aItem;
+  fItems.Add(place);
+end;
+
 procedure TPlaces.Refuse(const aWhy: string);
 begin
   if fWhy = '' then
@@ -1082,6 +1295,22 @@ procedure TPlaces.Written;
 begin
 end;
 
+function TPlaces.Told: boolean;
+begin
+  Result := False;
+  for var index: integer := fItems.Count - 1 downto 0 do
+  begin
+    var place: TPlace := fItems[index];
+    if not place.Changed then
+      Continue;
+    Result := True;
+    if place.fGone then
+      Gone(place)
+    else
+      Moved(place);
+  end;
+end;
+
 { TPlacesRun }
 
 constructor TPlacesRun.Create(const aChange: TSheetChange);
@@ -1090,7 +1319,6 @@ begin
   fFeatures := TObjectList<TPlaces>.Create;
   fChange := aChange;
   fMap := TSheetMap.Create;
-  fMap.Take(aChange);
 end;
 
 destructor TPlacesRun.Destroy;
@@ -1104,16 +1332,29 @@ procedure TPlacesRun.Add(aPlaces: TPlaces);
 begin
   fFeatures.Add(aPlaces);
   aPlaces.List;
-  for var place: TPlace in aPlaces.fItems do
+end;
+
+function TPlacesRun.Start: TSheetChange;
+begin
+  var keeps: boolean := False;
+  for var feature: TPlaces in fFeatures do
+    for var place: TPlace in feature.fItems do
+      if place.KeepsFirst(fChange) then // TRAP: every place is asked, each remembers its answer
+        keeps := True;
+  if keeps then
   begin
-    place.fByRows := fChange.ByRows;
-    place.fInserted := fChange.Inserted;
-    place.Move(fMap);
-    place.fRowsCut := fChange.ByRows and fChange.Cuts(place.fWas.Top, place.fWas.Bottom);
-    place.fColumnsCut := not fChange.ByRows and fChange.Cuts(place.fWas.Left, place.fWas.Right);
-    if place.Changed then
-      aPlaces.Before(place);
+    Inc(fChange.First);
+    Dec(fChange.Count);
   end;
+  fMap.Take(fChange);
+  for var feature: TPlaces in fFeatures do
+    for var place: TPlace in feature.fItems do
+    begin
+      place.Move(fMap);
+      if place.Changed then
+        feature.Before(place);
+    end;
+  Result := fChange;
 end;
 
 function TPlacesRun.Refusal: string;
@@ -1134,22 +1375,16 @@ end;
 
 procedure TPlacesRun.Apply;
 begin
-  for var feature: TPlaces in fFeatures do
-  begin
-    var any: boolean := False;
-    for var index: integer := feature.fItems.Count - 1 downto 0 do
-    begin
-      var place: TPlace := feature.fItems[index];
-      if not place.Changed then
-        Continue;
-      any := True;
-      if place.fGone then
-        feature.Gone(place)
-      else
-        feature.Moved(place);
-    end;
-    if any then
-      feature.Written;
+  var written: TList<TPlaces> := TList<TPlaces>.Create;
+  try
+    for var feature: TPlaces in fFeatures do
+      if feature.Told then
+        written.Add(feature);
+    // from the last to the first, as the items: a table's part goes after its filter and its sort
+    for var index: integer := written.Count - 1 downto 0 do
+      written[index].Written;
+  finally
+    written.Free;
   end;
 end;
 

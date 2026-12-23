@@ -621,12 +621,7 @@ function OfTable(const aTable: TXlsxTable; aPart: TTablePart; const aChange: TSh
 begin
   Result := aChange;
   Result.Joins := aPart;
-  Result.Table.Top := aTable.Area.Top;
-  Result.Table.DataTop := aTable.DataTop;
-  Result.Table.DataBottom := aTable.DataBottom;
-  Result.Table.Bottom := aTable.Area.Bottom;
-  Result.Table.Left := aTable.Area.Left;
-  Result.Table.Right := aTable.Area.Right;
+  Result.Table := TableParts(aTable);
 end;
 
 class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
@@ -709,19 +704,6 @@ begin
   book.FormulaChanged;
 end;
 
-// the calculated columns' formulas into data row aRow, as the run fills the rows it inserts
-procedure FillRow(aStore: TXlsxSheet; const aTable: TXlsxTable; aRow: integer);
-begin
-  for var index := 0 to aTable.ColumnCount - 1 do
-  begin
-    var column: TTableColumnCT := aTable.Table.TableColumns.TableColumn[index];
-    var filled, why: string;
-    if column.IsPresent('CalculatedColumnFormula') and not column.CalculatedColumnFormula.&Array and
-      ShiftFormula(DecodeText(column.CalculatedColumnFormula.XmlValue), TReferenceMap.Fill(aRow - aTable.DataTop, 0), filled, why) then
-      aStore.PutFormula(aRow, aTable.Area.Left + index, filled);
-  end;
-end;
-
 class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
   out aBeside: string): string;
 begin
@@ -755,7 +737,8 @@ begin
     Exit;
   store.FindTable(aId, True, found);
   found.Table.Clear(@found.Table.InsertRow);
-  FillRow(store, found, found.DataTop);
+  FillTableRows(store, found, TArea.Make(found.DataTop, found.Area.Left, found.DataBottom, found.Area.Right), found.DataTop,
+    found.DataTop);
   store.Forget;
   aRun.Book.ValueChanged;
   aRun.Book.FormulaChanged;

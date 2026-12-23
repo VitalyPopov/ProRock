@@ -13,8 +13,12 @@ type
     fBook: TXlsxBook;
     fStore: TXlsxSheet;
     fName: string; // the sheet's
+    fTable: TXlsxTable; // whose addresses they are; Table nil: the sheet's own
   public
     constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); virtual;
+    constructor CreateFor(aBook: TXlsxBook; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable);
+    // the features of its kind on the sheet: one, but for the tables
+    class function All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>; virtual;
   end;
 
   TXlsxPlacesClass = class of TXlsxPlaces;
@@ -49,6 +53,11 @@ type
     class function Parts: TArray<TKnownKind>;
   end;
 
+// where a table's rows and columns stand
+function TableParts(const aTable: TXlsxTable): TJoinedPart;
+// the calculated columns' formulas into rows aFirst..aLast of the table's data rows aBody
+procedure FillTableRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aBody: TArea; aFirst, aLast: integer);
+
 implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
@@ -76,8 +85,8 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
-  // the sheet's tables; before the plan they keep rows of the change and fill the map
-  TTablesHandler = class(TXlsxHandler)
+  // the tables' calculated columns' and totals rows' formulas, on every sheet; before the plan they fill the map
+  TTableFormulasHandler = class(TXlsxHandler)
   private type
     // a formula of a table on another sheet, changed
     TKeptFormula = record
@@ -86,26 +95,13 @@ type
       Text: string;
     end;
   private
-    fCleared: TList<TArea>; // the data rows kept, emptied after the move
-    fEmptied: TList<string>; // their tables' parts: the row is Excel's insert row from then on
     fKept: TList<TKeptFormula>;
-    procedure ShiftTables;
-    function MoveColumns(aTable: TTableE; const aOld: TArea; aGrown: boolean): TArray<integer>;
-    procedure DropTotals(aTable: TTableE; const aOld: TArea);
-    function QueryOf(const aPart: string; aEdit: boolean; out aQuery: TQueryTableE): boolean;
-    procedure ShiftQueryFields(aTable: TTableE; const aPart: string);
-    procedure ShiftColumnFormula(aFormula: TTableFormulaCT);
-    function DataRows(aTable: TTableE; const aArea: TArea): TArea;
-    procedure FillRows(aTable: TTableE; const aOld, aArea: TArea);
-    procedure ShiftFilter(aTable: TTableE; const aOld, aArea: TArea);
-    procedure ShiftSort(aTable: TTableE; aGrown, aAtTop: boolean);
+    procedure ShiftOwn(const aPart: string; aFormula: TTableFormulaCT);
     function PlanOthers(aOwn: boolean): string;
     function PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
-    // a table with every data row deleted keeps the first: the change begins one row later
-    procedure KeepRows(var aChange: TSheetChange);
     // the tables and columns gone, the tables' rows for the formulas that grow with them
     procedure Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
     function Plan: string; override;
@@ -246,9 +242,13 @@ type
     procedure Gone(aPlace: TPlace); override;
   end;
 
-  // a sort's range and its conditions' ranges; gone with its range or its last condition
+  // a sort's range and its conditions' ranges, the sheet's or a table's; gone with its range or its last condition
   TSortPlaces = class(TXlsxPlaces)
+  private
+    procedure AddRange(aItem: integer; const aAddress: string);
   protected
+    // what holds it: the worksheet, the table
+    function Owner(aEdit: boolean): TXmlite;
     function HasSort: boolean; virtual;
     function Sort(aEdit: boolean): TSortStateCT; virtual;
     procedure DropSort; virtual;
@@ -258,10 +258,12 @@ type
     procedure Written; override;
   end;
 
-  // the sheet's autofilter with its columns and its own sort; gone with its header row, and its hidden name with it
+  // the sheet's or a table's autofilter with its columns and its own sort; the sheet's goes with its header row, its hidden name too
   TFilterPlaces = class(TSortPlaces)
   private
-    procedure MoveColumns(aPlace: TPlace);
+    function Filter(aEdit: boolean): TAutoFilterCT;
+    // aRows: those it filters, now
+    procedure MoveColumns(aPlace: TPlace; const aRows: TArea);
     procedure DropHiddenName;
   protected
     function HasSort: boolean; override;
@@ -271,6 +273,24 @@ type
     function Refusal(aPlace: TPlace): string; override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
+  end;
+
+  // one of the sheet's tables: its part, the cells it writes
+  TTablePlaces = class(TXlsxPlaces)
+  private
+    fPlace: TTablePlace; // nil: gone
+    procedure MoveColumns;
+    function QueryOf(aEdit: boolean; out aQuery: TQueryTableE): boolean;
+    procedure MoveQueryFields;
+    procedure DropTotals;
+  protected
+    procedure List; override;
+    function Refusal(aPlace: TPlace): string; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  public
+    class function All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>; override;
   end;
 
   // the sheet's pivot tables, each with its page fields; the part goes with it
@@ -368,12 +388,10 @@ type
     fRun: TPlacesRun;
   public
     destructor Destroy; override;
+    // lists them, before the plan; the change as it will be made (a table keeps a row)
+    function Start(const aChange: TSheetChange): TSheetChange;
     function Plan: string; override;
     procedure Apply; override;
-  end;
-
-  // the pivot tables and their sources: they refuse before the tables, as in Excel
-  TPivotPlacesHandler = class(TPlacesHandler)
   end;
 
 const
@@ -424,7 +442,7 @@ const
     (Name: 'OleObjects'; Handler: nil; Why: 'embedded objects'),
     (Name: 'Controls'; Handler: nil; Why: 'controls'),
     (Name: 'WebPublishItems'; Handler: nil; Why: 'items published to the web'),
-    (Name: 'TableParts'; Handler: TTablesHandler; Why: ''),
+    (Name: 'TableParts'; Handler: TPlacesHandler; Why: ''; Places: TTablePlaces),
     (Name: 'ExtLst'; Handler: TExtensionsHandler; Why: ''));
 
   // the relationship types from the workbook down; a type not here refuses
@@ -438,7 +456,7 @@ const
     (Name: 'calcChain'; Handler: nil; Why: ''), // the book drops it with any formula changed
     (Name: 'sheetMetadata'; Handler: nil; Why: ''),
     (Name: 'connections'; Handler: nil; Why: ''),
-    (Name: 'queryTable'; Handler: TTablesHandler; Why: ''),
+    (Name: 'queryTable'; Handler: TPlacesHandler; Why: ''),
     (Name: 'customXml'; Handler: nil; Why: ''),
     (Name: 'customXmlProps'; Handler: nil; Why: ''),
     (Name: 'xmlMaps'; Handler: nil; Why: ''),
@@ -464,9 +482,9 @@ const
     (Name: 'control'; Handler: nil; Why: ''),
     (Name: 'ctrlProp'; Handler: nil; Why: ''),
     (Name: 'activeXControlBinary'; Handler: nil; Why: ''),
-    (Name: 'table'; Handler: TTablesHandler; Why: ''),
-    (Name: 'pivotTable'; Handler: TPivotPlacesHandler; Why: ''; Places: TPivotPlaces),
-    (Name: 'pivotCacheDefinition'; Handler: TPivotPlacesHandler; Why: ''; Places: TPivotSourcePlaces),
+    (Name: 'pivotTable'; Handler: TPlacesHandler; Why: ''; Places: TPivotPlaces),
+    (Name: 'pivotCacheDefinition'; Handler: TPlacesHandler; Why: ''; Places: TPivotSourcePlaces),
+    (Name: 'table'; Handler: TPlacesHandler; Why: ''; Places: TTablePlaces), // after the pivots: they refuse first, as in Excel
     (Name: 'pivotCacheRecords'; Handler: nil; Why: ''),
     (Name: 'slicer'; Handler: nil; Why: ''),
     (Name: 'slicerCache'; Handler: nil; Why: ''),
@@ -497,48 +515,37 @@ const
   {$ENDREGION}
 
   // the plan orders: the first why is the refusal
-  cShift: array[0 .. 9] of TXlsxHandlerClass = (TCellsHandler, TPivotPlacesHandler, TTablesHandler,
-    TRefusedElementsHandler, TExtensionsHandler, TPartsHandler, TPlacesHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
+  cShift: array[0 .. 8] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TTableFormulasHandler,
+    TRefusedElementsHandler, TExtensionsHandler, TPartsHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
-    TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotCachesHandler, TLocalNamesHandler);
-  cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTablesHandler);
+    TNamesHandler, TExtensionsHandler, TTableFormulasHandler, TPivotCachesHandler, TLocalNamesHandler);
+  cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTableFormulasHandler);
 
-// a table's autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft); True: the last filter went
-function ShiftFilterColumns(aFilter: TAutoFilterCT; aOldLeft, aLeft: integer; const aMap: TReferenceMap): boolean;
+function TableParts(const aTable: TXlsxTable): TJoinedPart;
 begin
-  var filtered: boolean := aFilter.FilterColumn.Count > 0;
-  for var i := aFilter.FilterColumn.Count - 1 downto 0 do
-  begin
-    var column: integer := aMap.MovedIndex(aOldLeft + integer(aFilter.FilterColumn[i].ColId));
-    if column = 0 then
-      aFilter.FilterColumn.Delete(i)
-    else
-    begin
-      aFilter.FilterColumn[i].ColId := column - aLeft;
-      aFilter.FilterColumn[i].SetPresent(@aFilter.FilterColumn[i].ColId);
-    end;
-  end;
-  Result := filtered and (aFilter.FilterColumn.Count = 0);
+  Result.Top := aTable.Area.Top;
+  Result.DataTop := aTable.DataTop;
+  Result.DataBottom := aTable.DataBottom;
+  Result.Bottom := aTable.Area.Bottom;
+  Result.Left := aTable.Area.Left;
+  Result.Right := aTable.Area.Right;
 end;
 
-// why a table's autofilter over aArea does not move through aMap, '' when it does
-function FilterRefusal(aFilter: TAutoFilterCT; const aArea: TArea; const aName: string; const aMap: TReferenceMap): string;
+procedure FillTableRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aBody: TArea; aFirst, aLast: integer);
 begin
-  Result := '';
-  if aFilter.FilterColumn.Count = 0 then
-    Exit;
-  if aMap.ByRows and ((aMap.Delta > 0) and (aMap.First > aArea.Top) and (aMap.First <= aArea.Bottom) or
-    (aMap.Delta < 0) and (aMap.First <= aArea.Bottom) and (aMap.Last >= aArea.Top)) then
-    Exit(Format(cRowsThroughFilter, ['table', aName]));
-  if aMap.ByRows or (aMap.Delta >= 0) then
-    Exit;
-  var deleted: integer := 0;
-  for var column: TFilterColumnCT in aFilter.FilterColumn do
-    if (aArea.Left + integer(column.ColId) >= aMap.First) and (aArea.Left + integer(column.ColId) <= aMap.Last) then
-      Inc(deleted);
-  if (deleted > 0) and (deleted < aFilter.FilterColumn.Count) then
-    Result := Format(cFilterColumnGone, ['table', aName]);
+  var columns: TTableColumnCTList := aTable.Table.TableColumns.TableColumn;
+  for var index: integer := 0 to columns.Count - 1 do
+    if columns[index].IsPresent('CalculatedColumnFormula') and not columns[index].CalculatedColumnFormula.&Array then
+    begin
+      var text: string := DecodeText(columns[index].CalculatedColumnFormula.XmlValue);
+      for var row: integer := aFirst to aLast do
+      begin
+        var filled, why: string;
+        if ShiftFormula(text, TReferenceMap.Fill(row - aBody.Top, 0), filled, why) then
+          aStore.PutFormula(row, aBody.Left + index, filled);
+      end;
+    end;
 end;
 
 // a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
@@ -659,41 +666,6 @@ begin
   aOffset := (aPosition - start) mod fDefault;
 end;
 
-// why Excel or Calcite does not move the sheet's tables so, '' when nothing stands in the way
-function TTablesHandler.Plan: string;
-begin
-  if fMap.Change = TReferenceChange.rcSheetDelete then
-    Exit(PlanOthers(False));
-  if fMap.Count = 0 then // tables deleted alone
-    Exit(PlanOthers(True));
-  var last: integer := fMap.Last;
-  for var item: TXlsxTable in fStore.Tables do
-  begin
-    if not item.Reads then
-      Exit(Format('a table that does not read (%s)', [item.Part]));
-    var table: TTableE := item.Table;
-    var area: TArea := item.Area;
-    if IfThen(fMap.ByRows, area.Bottom, area.Right) < fMap.First then
-      Continue;
-    if table.TableType = stttXml then
-      Exit(Format('a table from an XML map (%s, %s), which Calcite does not move yet', [table.Name, area.CellsAddress]));
-    var query: TQueryTableE;
-    if (table.TableType = stttQueryTable) and not QueryOf(item.Part, False, query) then
-      Exit(Format('a table''s query that does not read (%s)', [table.Name]));
-    if fMap.ByRows and (fMap.Delta < 0) and (table.HeaderRowCount > 0) and (fMap.First < area.Top + integer(table.HeaderRowCount)) and
-      (last >= area.Top) and ((fMap.First > area.Top) or (last < area.Bottom)) then
-      Exit(Format('the header row of a table (%s, %s): Excel deletes it only with the whole table', [table.Name,
-        area.CellsAddress]));
-    if table.IsPresent('AutoFilter') then
-    begin
-      var why: string := FilterRefusal(table.AutoFilter, area, table.Name, fMap);
-      if why <> '' then
-        Exit(why);
-    end;
-  end;
-  Result := PlanOthers(False);
-end;
-
 constructor TPivotCachesHandler.Create(aWalk: TXlsxWalk);
 begin
   inherited;
@@ -744,24 +716,26 @@ begin
   fWalk.Dropped.AddRange(fCaches);
 end;
 
-constructor TTablesHandler.Create(aWalk: TXlsxWalk);
+constructor TTableFormulasHandler.Create(aWalk: TXlsxWalk);
 begin
   inherited;
-  fCleared := TList<TArea>.Create;
-  fEmptied := TList<string>.Create;
   fKept := TList<TKeptFormula>.Create;
 end;
 
-destructor TTablesHandler.Destroy;
+destructor TTableFormulasHandler.Destroy;
 begin
   fKept.Free;
-  fEmptied.Free;
-  fCleared.Free;
   inherited;
 end;
 
+function TTableFormulasHandler.Plan: string;
+begin
+  // tables deleted alone move nothing: the sheet's own are changed as the others
+  Result := PlanOthers((fMap.Change <> TReferenceChange.rcSheetDelete) and (fMap.Count = 0));
+end;
+
 // the other sheets' tables' formulas naming the sheet, in fKept; why one does not read, '' when all do
-function TTablesHandler.PlanOthers(aOwn: boolean): string;
+function TTableFormulasHandler.PlanOthers(aOwn: boolean): string;
 begin
   for var sheet: TXlsxWalkSheet in fWalk.Sheets do
     if aOwn or (sheet <> fSheet) then
@@ -780,7 +754,7 @@ begin
   Result := '';
 end;
 
-function TTablesHandler.PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
+function TTableFormulasHandler.PlanFormula(const aPart: string; aFormula: TTableFormulaCT): string;
 begin
   Result := '';
   var text: string := DecodeText(aFormula.XmlValue);
@@ -802,34 +776,13 @@ begin
   fKept.Add(kept);
 end;
 
-procedure TTablesHandler.Written(aTo: TStringBuilder);
+procedure TTableFormulasHandler.Written(aTo: TStringBuilder);
 begin
   for var kept: TKeptFormula in fKept do
     aTo.Append(kept.Text).Append(#10);
 end;
 
-procedure TTablesHandler.KeepRows(var aChange: TSheetChange);
-begin
-  if not aChange.ByRows or aChange.Inserted then
-    Exit;
-  var last: integer := aChange.Last;
-  for var item: TXlsxTable in fStore.Tables do
-    if item.Reads and (item.DataTop > item.Area.Top) and (item.DataTop <= item.DataBottom) and (aChange.First = item.DataTop) and
-      (last >= item.DataBottom) then
-    begin
-      var area: TArea := item.Area;
-      area.Top := item.DataTop;
-      area.Bottom := item.DataTop;
-      fCleared.Add(area);
-      fEmptied.Add(item.Part);
-    end;
-  if fCleared.Count = 0 then
-    Exit;
-  Inc(aChange.First);
-  Dec(aChange.Count);
-end;
-
-procedure TTablesHandler.Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
+procedure TTableFormulasHandler.Complete(const aChange: TSheetChange; var aMap: TReferenceMap);
 begin
   var tables: TArray<TXlsxTable> := fStore.Tables;
   if aMap.Change = TReferenceChange.rcSheetDelete then
@@ -864,321 +817,38 @@ begin
   aMap.Bodies := bodies;
 end;
 
-// the sheet's tables moved, grown, shrunk or gone; the autofilter, its columns and sort follow
-procedure TTablesHandler.ShiftTables;
-begin
-  fStore.Objects(True);
-  for var item: TXlsxTable in fStore.Tables(True) do
-  begin
-    if not item.Reads then
-      Continue;
-    var table: TTableE := item.Table;
-    var old: TArea := item.Area;
-    var area: TArea := old;
-    if not fMap.MovedArea(area, False, TSheetEnd.seMoves) then
-    begin
-      fStore.RemoveTable(item);
-      Continue;
-    end;
-    var joined: TTablePart := fChange.PartOf(old);
-    var atEdge: boolean := (fMap.First = old.Left) or (fMap.First = old.Right + 1);
-    if fMap.ByRows then
-      atEdge := fMap.First = old.Bottom + 1;
-    var grown: boolean := (joined = TTablePart.tpBody) and atEdge; // else the area took them in as it moved
-    var added: TArray<integer> := MoveColumns(table, old, grown);
-    if not fMap.ByRows and (table.TableType = stttQueryTable) then
-      ShiftQueryFields(table, item.Part);
-    if grown and fMap.ByRows then
-      Inc(area.Bottom, fMap.Delta)
-    else if grown and (fMap.First = old.Left) then
-      area.Left := old.Left
-    else if grown then
-      Inc(area.Right, fMap.Delta);
-    var rows: boolean := fMap.ByRows and (fMap.Delta > 0) and (area.Bottom - area.Top > old.Bottom - old.Top);
-    if rows then
-      table.Clear(@table.InsertRow);
-    if joined = TTablePart.tpTotals then
-    begin
-      if fMap.Delta > 0 then
-      begin
-        Inc(area.Bottom);
-        table.TotalsRowCount := 1;
-        table.SetPresent(@table.TotalsRowCount);
-      end
-      else
-        table.Clear(@table.TotalsRowCount);
-      table.Clear(@table.TotalsRowShown);
-    end
-    else
-      DropTotals(table, old);
-    for var column: TTableColumnCT in table.TableColumns.TableColumn do
-    begin
-      if column.IsPresent('CalculatedColumnFormula') then
-        ShiftColumnFormula(column.CalculatedColumnFormula);
-      if column.IsPresent('TotalsRowFormula') then
-        ShiftColumnFormula(column.TotalsRowFormula);
-    end;
-    table.Ref := area.CellsAddress;
-    if table.HeaderRowCount > 0 then
-      for var column: integer in added do
-        fStore.PutText(area.Top, column, table.TableColumns.TableColumn[column - area.Left].Name, True);
-    FillRows(table, old, area);
-    ShiftFilter(table, old, area);
-    ShiftSort(table, rows, rows and (joined = TTablePart.tpBody) and fChange.LeadsBody);
-    var sorted: TArea;
-    if grown and not fMap.ByRows and table.IsPresent('SortState') and TArea.TryParse(table.SortState.Ref, sorted) then
-    begin
-      sorted.Left := area.Left;
-      sorted.Right := area.Right;
-      table.SortState.Ref := sorted.CellsAddress;
-    end;
-  end;
-end;
-
-// the table's columns deleted or inserted inside it (aGrown: at its side too); the new columns' numbers on the sheet
-function TTablesHandler.MoveColumns(aTable: TTableE; const aOld: TArea; aGrown: boolean): TArray<integer>;
-begin
-  Result := nil;
-  var columns: TTableColumnCTList := aTable.TableColumns.TableColumn;
-  if not fMap.ByRows and (fMap.Delta < 0) then
-  begin
-    var last: integer := fMap.Last;
-    for var index := columns.Count - 1 downto 0 do
-      if (aOld.Left + index >= fMap.First) and (aOld.Left + index <= last) then
-        columns.Delete(index);
-  end
-  else if not fMap.ByRows and (aGrown or (fMap.First > aOld.Left) and (fMap.First <= aOld.Right)) then
-  begin // Excel's names: the first ColumnN the table does not have
-    var id: cardinal := 0;
-    var names: TStringList := TStringList.Create;
-    try
-      names.CaseSensitive := False;
-      for var column: TTableColumnCT in columns do
-      begin
-        id := Max(id, column.Id);
-        names.Add(column.Name);
-      end;
-      var number: integer := 1;
-      for var index := 0 to fMap.Delta - 1 do
-      begin
-        while names.IndexOf('Column' + IntToStr(number)) >= 0 do
-          Inc(number);
-        var column: TTableColumnCT := TTableColumnCT.Create;
-        Inc(id);
-        column.Id := id;
-        column.Name := 'Column' + IntToStr(number);
-        names.Add(column.Name);
-        columns.Insert(fMap.First - aOld.Left + index, column);
-        Result := Result + [fMap.First + index];
-      end;
-    finally
-      names.Free;
-    end;
-  end;
-  aTable.TableColumns.Count := columns.Count;
-end;
-
-// the query part of a table from a query, nil when it has none; False when one is linked but does not read
-function TTablesHandler.QueryOf(const aPart: string; aEdit: boolean; out aQuery: TQueryTableE): boolean;
-begin
-  aQuery := nil;
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(aPart, cQueryTable) do
-  begin
-    if aEdit then
-      aQuery := package.EditPart<TQueryTableE>(relationship.Part)
-    else
-      aQuery := package.Part<TQueryTableE>(relationship.Part);
-    Exit(aQuery <> nil);
-  end;
-  Result := True;
-end;
-
-// the query's fields after the table's columns moved
-procedure TTablesHandler.ShiftQueryFields(aTable: TTableE; const aPart: string);
-begin
-  var query: TQueryTableE;
-  if not QueryOf(aPart, True, query) or (query = nil) or not query.IsPresent('QueryTableRefresh') then
-    Exit;
-  var refresh: TQueryTableRefreshCT := query.QueryTableRefresh;
-  var fields: TQueryTableFieldCTList := refresh.QueryTableFields.QueryTableField;
-  var columns: TTableColumnCTList := aTable.TableColumns.TableColumn;
-  var ids: TList<cardinal> := TList<cardinal>.Create;
-  try
-    for var column: TTableColumnCT in columns do
-      ids.Add(column.Id);
-    var index: integer := 0;
-    while index < fields.Count do
-      if fields[index].Present[@fields[index].TableColumnId] and not ids.Contains(fields[index].TableColumnId) then
-      begin
-        if fields[index].Present[@fields[index].Name] then
-        begin
-          var deleted: TDeletedFieldCT := TDeletedFieldCT.Create;
-          deleted.Name := fields[index].Name;
-          refresh.QueryTableDeletedFields.DeletedField.Add(deleted);
-          refresh.QueryTableDeletedFields.Count := refresh.QueryTableDeletedFields.DeletedField.Count;
-          refresh.QueryTableDeletedFields.SetPresent(@refresh.QueryTableDeletedFields.Count);
-        end;
-        fields.Delete(index);
-      end
-      else
-        Inc(index);
-  finally
-    ids.Free;
-  end;
-  var at: integer := 0; // where the next column's field goes: after the field of the column before it
-  for var column: TTableColumnCT in columns do
-  begin
-    if column.Present[@column.QueryTableFieldId] then
-    begin
-      for var i := 0 to fields.Count - 1 do
-        if fields[i].Present[@fields[i].TableColumnId] and (fields[i].TableColumnId = column.Id) then
-          at := i + 1;
-      Continue;
-    end;
-    var field: TQueryTableFieldCT := TQueryTableFieldCT.Create;
-    field.Id := refresh.NextId;
-    field.DataBound := False;
-    field.SetPresent(@field.DataBound);
-    field.TableColumnId := column.Id;
-    field.SetPresent(@field.TableColumnId);
-    fields.Insert(at, field);
-    Inc(at);
-    column.QueryTableFieldId := field.Id;
-    column.SetPresent(@column.QueryTableFieldId);
-    refresh.NextId := refresh.NextId + 1;
-    refresh.SetPresent(@refresh.NextId);
-  end;
-  refresh.QueryTableFields.Count := fields.Count;
-  refresh.QueryTableFields.SetPresent(@refresh.QueryTableFields.Count);
-end;
-
-// the totals row deleted: the table keeps none
-procedure TTablesHandler.DropTotals(aTable: TTableE; const aOld: TArea);
-begin
-  var last: integer := fMap.Last;
-  if not fMap.ByRows or (fMap.Delta >= 0) or (aTable.TotalsRowCount = 0) or (aOld.Bottom < fMap.First) or (aOld.Bottom > last) then
-    Exit;
-  aTable.Clear(@aTable.TotalsRowCount);
-  aTable.TotalsRowShown := False;
-  aTable.SetPresent(@aTable.TotalsRowShown);
-  for var column: TTableColumnCT in aTable.TableColumns.TableColumn do
-  begin
-    column.Clear(@column.TotalsRowFunction);
-    column.Clear(@column.TotalsRowLabel);
-    column.Clear('TotalsRowFormula');
-  end;
-end;
-
 // a calculated column's or totals row's formula: on the sheet, kept as written when it does not parse
-procedure TTablesHandler.ShiftColumnFormula(aFormula: TTableFormulaCT);
+procedure TTableFormulasHandler.ShiftOwn(const aPart: string; aFormula: TTableFormulaCT);
 begin
   var text: string := DecodeText(aFormula.XmlValue);
   var map: TReferenceMap := fMap;
   map.OnSheet := True;
   map.InName := False;
   var shifted, why: string;
-  if ShiftFormula(text, map, shifted, why) and (shifted <> text) then
-    aFormula.XmlValue := EncodeText(shifted);
-end;
-
-// the table's data rows, without its header and totals rows
-function TTablesHandler.DataRows(aTable: TTableE; const aArea: TArea): TArea;
-begin
-  Result := aArea;
-  Result.Top := aArea.Top + integer(aTable.HeaderRowCount);
-  Result.Bottom := aArea.Bottom - integer(aTable.TotalsRowCount);
-end;
-
-// rows inserted inside the table or grown under it take the calculated columns' formulas
-procedure TTablesHandler.FillRows(aTable: TTableE; const aOld, aArea: TArea);
-begin
-  if not fMap.ByRows or (fMap.Delta <= 0) or (fMap.First <= aOld.Top) or (fMap.First > aArea.Bottom) then
+  if not ShiftFormula(text, map, shifted, why) or (shifted = text) then
     Exit;
-  var data: TArea := DataRows(aTable, aArea);
-  var columns: TTableColumnCTList := aTable.TableColumns.TableColumn;
-  for var index := 0 to columns.Count - 1 do
-    if columns[index].IsPresent('CalculatedColumnFormula') and not columns[index].CalculatedColumnFormula.&Array then
-    begin
-      var text: string := DecodeText(columns[index].CalculatedColumnFormula.XmlValue);
-      for var row := Max(fMap.First, data.Top) to Min(fMap.First + fMap.Delta - 1, data.Bottom) do
-      begin
-        var filled, why: string;
-        if ShiftFormula(text, TReferenceMap.Fill(row - data.Top, 0), filled, why) then
-          fStore.PutFormula(row, aArea.Left + index, filled);
-      end;
-    end;
+  fBook.Package.EditPart<TTableE>(aPart);
+  aFormula.XmlValue := EncodeText(shifted);
 end;
 
-// the autofilter over the header and data rows, its columns following; rows its gone columns hid shown
-procedure TTablesHandler.ShiftFilter(aTable: TTableE; const aOld, aArea: TArea);
-begin
-  if not aTable.IsPresent('AutoFilter') then
-    Exit;
-  var filter: TAutoFilterCT := aTable.AutoFilter;
-  var data: TArea := DataRows(aTable, aArea);
-  var shown: TArea := aArea;
-  shown.Bottom := data.Bottom;
-  filter.Ref := shown.CellsAddress;
-  if not fMap.ByRows and ShiftFilterColumns(filter, aOld.Left, aArea.Left, fMap) then
-    fStore.ShowRows(data.Top, data.Bottom);
-end;
-
-// gone with its range or its last condition; aGrown: rows at the end of its areas are theirs, aAtTop: those at their top
-procedure TTablesHandler.ShiftSort(aTable: TTableE; aGrown, aAtTop: boolean);
-
-  function Moved(const aAddress: string): string;
-  begin
-    Result := fMap.MovedSqref(aAddress, aGrown and not aAtTop, TSheetEnd.seMoves);
-    var area: TArea;
-    if not aAtTop or not TArea.TryParse(aAddress, area) or (area.Top <> fMap.First) then
-      Exit;
-    Inc(area.Bottom, fMap.Count);
-    Result := area.CellsAddress;
-  end;
-
-begin
-  if not aTable.IsPresent('SortState') then
-    Exit;
-  var sort: TSortStateCT := aTable.SortState;
-  var ref: string := Moved(sort.Ref);
-  if ref <> '' then
-  begin
-    sort.Ref := ref;
-    for var i := sort.SortCondition.Count - 1 downto 0 do
-    begin
-      var condition: string := Moved(sort.SortCondition[i].Ref);
-      if condition = '' then
-        sort.SortCondition.Delete(i)
-      else
-        sort.SortCondition[i].Ref := condition;
-    end;
-  end;
-  if (ref = '') or (sort.SortCondition.Count = 0) then
-    aTable.Clear('SortState');
-end;
-
-// the tables moved, then the data rows a delete kept emptied: each Excel's insert row of its table
-procedure TTablesHandler.Apply;
+procedure TTableFormulasHandler.Apply;
 begin
   for var kept: TKeptFormula in fKept do
   begin
     fBook.Package.EditPart<TTableE>(kept.Part);
     kept.Formula.XmlValue := EncodeText(kept.Text);
   end;
-  if fMap.Count <> 0 then
-    ShiftTables;
-  for var area: TArea in fCleared do
-    for var row: TRowCT in fStore.RowEntries(area.Top, area.Bottom) do
-      for var cell: TCellCT in row.C do
-        if (TUtility.ColumnOf(cell.R) >= area.Left) and (TUtility.ColumnOf(cell.R) <= area.Right) then
-          fStore.RemoveValue(cell);
-  for var part: string in fEmptied do
-  begin
-    var table: TTableE := fBook.Package.EditPart<TTableE>(part);
-    table.InsertRow := True;
-    table.SetPresent(@table.InsertRow);
-  end;
+  if fMap.Count = 0 then
+    Exit;
+  for var item: TXlsxTable in fStore.Tables do
+    if item.Reads then
+      for var column: TTableColumnCT in item.Table.TableColumns.TableColumn do
+      begin
+        if column.IsPresent('CalculatedColumnFormula') then
+          ShiftOwn(item.Part, column.CalculatedColumnFormula);
+        if column.IsPresent('TotalsRowFormula') then
+          ShiftOwn(item.Part, column.TotalsRowFormula);
+      end;
 end;
 
 type
@@ -1561,6 +1231,17 @@ begin
   fName := aSheet.Name;
 end;
 
+constructor TXlsxPlaces.CreateFor(aBook: TXlsxBook; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable);
+begin
+  Create(aBook, aSheet);
+  fTable := aTable;
+end;
+
+class function TXlsxPlaces.All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>;
+begin
+  Result := [Create(aBook, aSheet)];
+end;
+
 procedure TMergePlaces.List;
 begin
   var merged: TMergeCellCTList := fStore.Objects(False).MergeCells.MergeCell;
@@ -1845,27 +1526,48 @@ const
   cSortRange = 0;
   cFilterArea = -1;
 
+function TSortPlaces.Owner(aEdit: boolean): TXmlite;
+begin
+  Result := fTable.Table;
+  if Result = nil then
+    Result := fStore.Objects(aEdit)
+  else if aEdit then
+    fBook.Package.EditPart<TTableE>(fTable.Part);
+end;
+
 function TSortPlaces.HasSort: boolean;
 begin
-  Result := fStore.Objects(False).IsPresent('SortState');
+  Result := Owner(False).IsPresent('SortState');
 end;
 
 function TSortPlaces.Sort(aEdit: boolean): TSortStateCT;
 begin
-  Result := fStore.Objects(aEdit).SortState;
+  var holder: TXmlite := Owner(aEdit);
+  if holder is TTableE then
+    Result := TTableE(holder).SortState
+  else
+    Result := TWorksheetE(holder).SortState;
 end;
 
 procedure TSortPlaces.DropSort;
 begin
-  fStore.Objects(True).Clear('SortState');
+  Owner(True).Clear('SortState');
+end;
+
+procedure TSortPlaces.AddRange(aItem: integer; const aAddress: string);
+begin
+  if fTable.Table = nil then
+    Add(aItem, aAddress, TAreaRule.arMerged)
+  else
+    AddInTable(aItem, aAddress, TableParts(fTable), aItem = cSortRange);
 end;
 
 procedure TSortPlaces.List;
 begin
   var state: TSortStateCT := Sort(False);
-  Add(cSortRange, state.Ref, TAreaRule.arMerged);
+  AddRange(cSortRange, state.Ref);
   for var index: integer := 0 to state.SortCondition.Count - 1 do
-    Add(cSortRange + 1 + index, state.SortCondition[index].Ref, TAreaRule.arMerged);
+    AddRange(cSortRange + 1 + index, state.SortCondition[index].Ref);
 end;
 
 procedure TSortPlaces.Moved(aPlace: TPlace);
@@ -1890,29 +1592,40 @@ begin
     DropSort;
 end;
 
+function TFilterPlaces.Filter(aEdit: boolean): TAutoFilterCT;
+begin
+  var holder: TXmlite := Owner(aEdit);
+  if holder is TTableE then
+    Result := TTableE(holder).AutoFilter
+  else
+    Result := TWorksheetE(holder).AutoFilter;
+end;
+
 function TFilterPlaces.HasSort: boolean;
 begin
-  var sheet: TWorksheetE := fStore.Objects(False);
-  Result := sheet.IsPresent('AutoFilter') and sheet.AutoFilter.IsPresent('SortState');
+  Result := Owner(False).IsPresent('AutoFilter') and Filter(False).IsPresent('SortState');
 end;
 
 function TFilterPlaces.Sort(aEdit: boolean): TSortStateCT;
 begin
-  Result := fStore.Objects(aEdit).AutoFilter.SortState;
+  Result := Filter(aEdit).SortState;
 end;
 
 procedure TFilterPlaces.DropSort;
 begin
-  fStore.Objects(True).AutoFilter.Clear('SortState');
+  Filter(True).Clear('SortState');
 end;
 
 procedure TFilterPlaces.List;
 begin
-  var filter: TAutoFilterCT := fStore.Objects(False).AutoFilter;
+  // TRAP: listed first, so told after its sort
   var area: TArea;
-  if not TArea.TryParse(filter.Ref, area) then
+  if fTable.Table <> nil then
+    AddTable(cFilterArea, TableParts(fTable))
+  else if TArea.TryParse(Filter(False).Ref, area) then
+    AddWithLines(cFilterArea, area, TAreaRule.arMerged)
+  else
     Exit;
-  AddWithLines(cFilterArea, filter.Ref, TAreaRule.arMerged); // TRAP: listed first, so told after its sort
   if HasSort then
     inherited;
 end;
@@ -1920,23 +1633,30 @@ end;
 function TFilterPlaces.Refusal(aPlace: TPlace): string;
 begin
   Result := '';
-  var columns: TFilterColumnCTList := fStore.Objects(False).AutoFilter.FilterColumn;
+  var columns: TFilterColumnCTList := Filter(False).FilterColumn;
   if (aPlace.Item <> cFilterArea) or (columns.Count = 0) then
     Exit;
+  var kind: string := 'list';
+  var name: string := aPlace.Was.CellsAddress;
+  if fTable.Table <> nil then
+  begin
+    kind := 'table';
+    name := fTable.Table.Name;
+  end;
   if aPlace.RowsCut then
-    Exit(Format(cRowsThroughFilter, ['list', aPlace.Was.CellsAddress]));
+    Exit(Format(cRowsThroughFilter, [kind, name]));
   var left: integer := 0;
   for var column: TFilterColumnCT in columns do
     if aPlace.ColumnNow(column.ColId) >= 0 then
       Inc(left);
   if (left > 0) and (left < columns.Count) then
-    Result := Format(cFilterColumnGone, ['list', aPlace.Was.CellsAddress]);
+    Result := Format(cFilterColumnGone, [kind, name]);
 end;
 
 // the rows the filter hid are shown when its last filtered column goes
-procedure TFilterPlaces.MoveColumns(aPlace: TPlace);
+procedure TFilterPlaces.MoveColumns(aPlace: TPlace; const aRows: TArea);
 begin
-  var columns: TFilterColumnCTList := fStore.Objects(True).AutoFilter.FilterColumn;
+  var columns: TFilterColumnCTList := Filter(True).FilterColumn;
   if columns.Count = 0 then
     Exit;
   for var index: integer := columns.Count - 1 downto 0 do
@@ -1948,7 +1668,7 @@ begin
       columns[index].ColId := column;
   end;
   if columns.Count = 0 then
-    fStore.ShowRows(aPlace.Now.Top + 1, aPlace.Now.Bottom);
+    fStore.ShowRows(aRows.Top, aRows.Bottom);
 end;
 
 procedure TFilterPlaces.Moved(aPlace: TPlace);
@@ -1959,8 +1679,16 @@ begin
     Gone(aPlace)
   else
   begin
-    fStore.Objects(True).AutoFilter.Ref := aPlace.Address;
-    MoveColumns(aPlace);
+    var area: TArea := aPlace.Now;
+    var rows: TArea := area;
+    Inc(rows.Top);
+    if aPlace is TTablePlace then
+    begin
+      rows := TTablePlace(aPlace).Body;
+      area.Bottom := rows.Bottom; // not over the totals row
+    end;
+    Filter(True).Ref := area.CellsAddress;
+    MoveColumns(aPlace, rows);
   end;
 end;
 
@@ -1968,7 +1696,7 @@ procedure TFilterPlaces.Gone(aPlace: TPlace);
 begin
   if aPlace.Item <> cFilterArea then
     inherited
-  else
+  else if fTable.Table = nil then // a table's goes with it
   begin
     fStore.Objects(True).Clear('AutoFilter');
     DropHiddenName;
@@ -1988,6 +1716,233 @@ begin
       names.Delete(i);
   if names.Count = 0 then
     workbook.Clear('DefinedNames');
+end;
+
+class function TTablePlaces.All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>;
+begin
+  Result := nil;
+  for var table: TXlsxTable in aSheet.Store.Tables do
+  begin
+    Result := Result + [CreateFor(aBook, aSheet, table)]; // TRAP: before its filter and sort: it refuses first, is written last
+    if table.Reads and table.Table.IsPresent('AutoFilter') then
+      Result := Result + [TFilterPlaces.CreateFor(aBook, aSheet, table)];
+    if table.Reads and table.Table.IsPresent('SortState') then
+      Result := Result + [TSortPlaces.CreateFor(aBook, aSheet, table)];
+  end;
+end;
+
+procedure TTablePlaces.List;
+begin
+  if fTable.Reads then
+    AddTable(0, TableParts(fTable))
+  else
+    Refuse(Format('a table that does not read (%s)', [fTable.Part]));
+end;
+
+function TTablePlaces.Refusal(aPlace: TPlace): string;
+begin
+  Result := '';
+  if aPlace.Stays then
+    Exit;
+  var table: TTableE := fTable.Table;
+  var query: TQueryTableE;
+  if table.TableType = stttXml then
+    Result := Format('a table from an XML map (%s, %s), which Calcite does not move yet', [table.Name, aPlace.Was.CellsAddress])
+  else if (table.TableType = stttQueryTable) and not QueryOf(False, query) then
+    Result := Format('a table''s query that does not read (%s)', [table.Name])
+  else if TTablePlace(aPlace).HeaderGone then
+    Result := Format('the header row of a table (%s, %s): Excel deletes it only with the whole table', [table.Name,
+      aPlace.Was.CellsAddress]);
+end;
+
+// the part alone; the cells wait for Written
+procedure TTablePlaces.Moved(aPlace: TPlace);
+begin
+  fPlace := TTablePlace(aPlace);
+  var table: TTableE := fBook.Package.EditPart<TTableE>(fTable.Part);
+  table.Ref := fPlace.Address;
+  if not fPlace.ByRows then
+  begin
+    MoveColumns;
+    if table.TableType = stttQueryTable then
+      MoveQueryFields;
+    Exit;
+  end;
+  if fPlace.Joined = TTablePart.tpTotals then
+  begin
+    if fPlace.Grown then
+    begin
+      table.TotalsRowCount := 1;
+      table.SetPresent(@table.TotalsRowCount);
+    end
+    else
+      table.Clear(@table.TotalsRowCount);
+    table.Clear(@table.TotalsRowShown);
+  end
+  else if fPlace.TotalsGone then
+    DropTotals
+  else if fPlace.Grown then
+    table.Clear(@table.InsertRow);
+  if fPlace.Emptied then
+  begin
+    table.InsertRow := True;
+    table.SetPresent(@table.InsertRow);
+  end;
+end;
+
+procedure TTablePlaces.Gone(aPlace: TPlace);
+begin
+  fPlace := nil;
+end;
+
+// the columns deleted, or the new ones with Excel's names: the first ColumnN the table does not have
+procedure TTablePlaces.MoveColumns;
+begin
+  var columns: TTableColumnCTList := fTable.Table.TableColumns.TableColumn;
+  for var index: integer := columns.Count - 1 downto 0 do
+    if fPlace.ColumnNow(index) < 0 then
+      columns.Delete(index);
+  if fPlace.Grown then
+  begin
+    var id: cardinal := 0;
+    var names: TStringList := TStringList.Create;
+    try
+      names.CaseSensitive := False;
+      for var column: TTableColumnCT in columns do
+      begin
+        id := Max(id, column.Id);
+        names.Add(column.Name);
+      end;
+      var number: integer := 1;
+      for var index: integer := fPlace.Added.Left to fPlace.Added.Right do
+      begin
+        while names.IndexOf('Column' + IntToStr(number)) >= 0 do
+          Inc(number);
+        var column: TTableColumnCT := TTableColumnCT.Create;
+        Inc(id);
+        column.Id := id;
+        column.Name := 'Column' + IntToStr(number);
+        names.Add(column.Name);
+        columns.Insert(index - fPlace.Now.Left, column);
+      end;
+    finally
+      names.Free;
+    end;
+  end;
+  fTable.Table.TableColumns.Count := columns.Count;
+end;
+
+// the query part of a table from a query, nil when it has none; False when one is linked but does not read
+function TTablePlaces.QueryOf(aEdit: boolean; out aQuery: TQueryTableE): boolean;
+begin
+  aQuery := nil;
+  var package: TPackageOoxml := fBook.Package;
+  for var relationship: TRelationshipOoxml in package.Relationships(fTable.Part, cQueryTable) do
+  begin
+    if aEdit then
+      aQuery := package.EditPart<TQueryTableE>(relationship.Part)
+    else
+      aQuery := package.Part<TQueryTableE>(relationship.Part);
+    Exit(aQuery <> nil);
+  end;
+  Result := True;
+end;
+
+// the query's fields after the table's columns moved
+procedure TTablePlaces.MoveQueryFields;
+begin
+  var query: TQueryTableE;
+  if not QueryOf(True, query) or (query = nil) or not query.IsPresent('QueryTableRefresh') then
+    Exit;
+  var refresh: TQueryTableRefreshCT := query.QueryTableRefresh;
+  var fields: TQueryTableFieldCTList := refresh.QueryTableFields.QueryTableField;
+  var columns: TTableColumnCTList := fTable.Table.TableColumns.TableColumn;
+  var ids: TList<cardinal> := TList<cardinal>.Create;
+  try
+    for var column: TTableColumnCT in columns do
+      ids.Add(column.Id);
+    var index: integer := 0;
+    while index < fields.Count do
+      if fields[index].Present[@fields[index].TableColumnId] and not ids.Contains(fields[index].TableColumnId) then
+      begin
+        if fields[index].Present[@fields[index].Name] then
+        begin
+          var deleted: TDeletedFieldCT := TDeletedFieldCT.Create;
+          deleted.Name := fields[index].Name;
+          refresh.QueryTableDeletedFields.DeletedField.Add(deleted);
+          refresh.QueryTableDeletedFields.Count := refresh.QueryTableDeletedFields.DeletedField.Count;
+          refresh.QueryTableDeletedFields.SetPresent(@refresh.QueryTableDeletedFields.Count);
+        end;
+        fields.Delete(index);
+      end
+      else
+        Inc(index);
+  finally
+    ids.Free;
+  end;
+  var at: integer := 0; // where the next column's field goes: after the field of the column before it
+  for var column: TTableColumnCT in columns do
+  begin
+    if column.Present[@column.QueryTableFieldId] then
+    begin
+      for var i := 0 to fields.Count - 1 do
+        if fields[i].Present[@fields[i].TableColumnId] and (fields[i].TableColumnId = column.Id) then
+          at := i + 1;
+      Continue;
+    end;
+    var field: TQueryTableFieldCT := TQueryTableFieldCT.Create;
+    field.Id := refresh.NextId;
+    field.DataBound := False;
+    field.SetPresent(@field.DataBound);
+    field.TableColumnId := column.Id;
+    field.SetPresent(@field.TableColumnId);
+    fields.Insert(at, field);
+    Inc(at);
+    column.QueryTableFieldId := field.Id;
+    column.SetPresent(@column.QueryTableFieldId);
+    refresh.NextId := refresh.NextId + 1;
+    refresh.SetPresent(@refresh.NextId);
+  end;
+  refresh.QueryTableFields.Count := fields.Count;
+  refresh.QueryTableFields.SetPresent(@refresh.QueryTableFields.Count);
+end;
+
+// the totals row deleted: the table keeps none
+procedure TTablePlaces.DropTotals;
+begin
+  var table: TTableE := fTable.Table;
+  table.Clear(@table.TotalsRowCount);
+  table.TotalsRowShown := False;
+  table.SetPresent(@table.TotalsRowShown);
+  for var column: TTableColumnCT in table.TableColumns.TableColumn do
+  begin
+    column.Clear(@column.TotalsRowFunction);
+    column.Clear(@column.TotalsRowLabel);
+    column.Clear('TotalsRowFormula');
+  end;
+end;
+
+// the new columns' headers, the new rows' formulas; the row a delete kept is emptied: Excel's insert row
+procedure TTablePlaces.Written;
+begin
+  if fPlace = nil then
+  begin
+    fStore.RemoveTable(fTable);
+    Exit;
+  end;
+  var table: TTableE := fTable.Table;
+  var body: TArea := fPlace.Body;
+  if fPlace.Grown and fPlace.ByRows then
+    FillTableRows(fStore, fTable, body, Max(fPlace.Added.Top, body.Top), Min(fPlace.Added.Bottom, body.Bottom))
+  else if fPlace.Grown and (table.HeaderRowCount > 0) then
+    for var column: integer := fPlace.Added.Left to fPlace.Added.Right do
+      fStore.PutText(fPlace.Now.Top, column, table.TableColumns.TableColumn[column - fPlace.Now.Left].Name, True);
+  if not fPlace.Emptied then
+    Exit;
+  for var row: TRowCT in fStore.RowEntries(body.Top, body.Top) do
+    for var cell: TCellCT in row.C do
+      if (TUtility.ColumnOf(cell.R) >= body.Left) and (TUtility.ColumnOf(cell.R) <= body.Right) then
+        fStore.RemoveValue(cell);
 end;
 
 constructor TPivotPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
@@ -2392,26 +2347,32 @@ begin
 end;
 
 // the parts first, the sheet's and the workbook's, in the order of their refusals; a kind known by an element too is listed once
-function TPlacesHandler.Plan: string;
+function TPlacesHandler.Start(const aChange: TSheetChange): TSheetChange;
 begin
-  fRun := TPlacesRun.Create(fChange);
+  fRun := TPlacesRun.Create(aChange);
   var package: TPackageOoxml := fBook.Package;
   var sheet: TWorksheetE := fStore.Objects(False);
   var kinds: TList<TXlsxPlacesClass> := TList<TXlsxPlacesClass>.Create;
   try
     for var known: TKnownKind in cParts do
-      if (known.Places <> nil) and (known.Handler = ClassType) and not kinds.Contains(known.Places) and
+      if (known.Places <> nil) and not kinds.Contains(known.Places) and
         ((package.Relationships(fStore.Part, '/' + known.Name) <> nil) or
         (package.Relationships(fBook.WorkbookPart, '/' + known.Name) <> nil)) then
         kinds.Add(known.Places);
     for var known: TKnownKind in cElements do
-      if (known.Places <> nil) and (known.Handler = ClassType) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
+      if (known.Places <> nil) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
         kinds.Add(known.Places);
     for var kind: TXlsxPlacesClass in kinds do
-      fRun.Add(kind.Create(fBook, fSheet));
+      for var places: TXlsxPlaces in kind.All(fBook, fSheet) do
+        fRun.Add(places);
   finally
     kinds.Free;
   end;
+  Result := fRun.Start;
+end;
+
+function TPlacesHandler.Plan: string;
+begin
   Result := fRun.Refusal;
 end;
 
@@ -2524,28 +2485,29 @@ begin
   Handler<TNamesHandler>.Apply;
   Handler<TFormulasHandler>.ApplyRules;
   Handler<TFormulasHandler>.Apply;
-  Handler<TTablesHandler>.Apply;
+  Handler<TTableFormulasHandler>.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do
     sheet.Store.Forget;
   fBook.ValueChanged;
   fBook.FormulaChanged;
 end;
 
-// the tables keep their rows, the map is made from the change, every handler plans, then they apply: the order matters
+// the places say the change as it will be, the map is made from the change, every handler plans, then they apply: the order matters
 function TXlsxRun.Shift: string;
 begin
   Result := '';
   var cells: TCellsHandler := Handler<TCellsHandler>;
-  var tables: TTablesHandler := Handler<TTablesHandler>;
+  var places: TPlacesHandler := Handler<TPlacesHandler>;
+  var tableFormulas: TTableFormulasHandler := Handler<TTableFormulasHandler>;
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var names: TNamesHandler := Handler<TNamesHandler>;
-  tables.KeepRows(fChange);
+  fChange := places.Start(fChange);
   if fChange.Inserted then
     fMap := TReferenceMap.Inserted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count)
   else
     fMap := TReferenceMap.Deleted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count);
-  tables.Complete(fChange, fMap);
+  tableFormulas.Complete(fChange, fMap);
   Mapped;
   if fMap.Count <> 0 then
   begin
@@ -2555,15 +2517,13 @@ begin
     names.Apply;
     formulas.ApplyRules;
     cells.Apply;
-    for var item: TXlsxHandler in fHandlers do
-      if item is TPlacesHandler then
-        item.Apply;
     fSheet.Store.Forget;
     formulas.Apply;
     fSheet.Store.Forget;
     Handler<TExtensionsHandler>.Apply;
+    tableFormulas.Apply; // before the tables fill their new rows
   end;
-  tables.Apply;
+  places.Apply; // when nothing is left to move too: a table's kept row
   if fMap.Count <> 0 then
     charts.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now
@@ -2580,10 +2540,10 @@ begin
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var names: TNamesHandler := Handler<TNamesHandler>;
   var extensions: TExtensionsHandler := Handler<TExtensionsHandler>;
-  var tables: TTablesHandler := Handler<TTablesHandler>;
+  var tableFormulas: TTableFormulasHandler := Handler<TTableFormulasHandler>;
   var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
-  tables.Complete(fChange, fMap);
+  tableFormulas.Complete(fChange, fMap);
   Mapped;
   Result := Planned;
   if Result <> '' then
@@ -2593,7 +2553,7 @@ begin
   formulas.ApplyRules;
   formulas.Apply;
   charts.Apply;
-  tables.Apply;
+  tableFormulas.Apply;
   extensions.Apply;
   caches.Apply;
   deleted.Apply;
