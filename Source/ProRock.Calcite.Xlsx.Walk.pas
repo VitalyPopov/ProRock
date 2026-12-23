@@ -154,11 +154,6 @@ type
   end;
 
   // the sheet's lists by address, one handler each
-  TMergesHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
   TConditionalAreasHandler = class(TXlsxHandler)
   public
     procedure Apply; override;
@@ -747,30 +742,6 @@ begin
       aSort.SortCondition[i].Ref := ref;
   end;
   Result := aSort.SortCondition.Count > 0;
-end;
-
-// one left with a cell unmerged
-procedure TMergesHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if sheet.IsPresent('MergeCells') then
-  begin
-    var merged: TMergeCellCTList := sheet.MergeCells.MergeCell;
-    for var i := merged.Count - 1 downto 0 do
-    begin
-      var area: TArea;
-      if TArea.TryParse(merged[i].Ref, area) then
-        if fMap.MovedArea(area) and ((area.Top <> area.Bottom) or (area.Left <> area.Right)) then
-          merged[i].Ref := area.CellsAddress
-        else
-          merged.Delete(i);
-    end;
-    if merged.Count = 0 then
-      sheet.Clear('MergeCells')
-    else if sheet.MergeCells.Present[@sheet.MergeCells.Count] then
-      sheet.MergeCells.Count := merged.Count;
-  end;
-  fStore.Forget; // the merges edited as objects
 end;
 
 // grown by a row or column inserted right after them

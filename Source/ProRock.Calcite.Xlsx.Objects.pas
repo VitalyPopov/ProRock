@@ -4,14 +4,25 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Xlsx.Walk;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk;
 
 type
+  // the addresses of one of a worksheet's elements
+  TXlsxPlaces = class(TPlaces)
+  protected
+    fStore: TXlsxSheet;
+  public
+    constructor Create(aStore: TXlsxSheet); virtual;
+  end;
+
+  TXlsxPlacesClass = class of TXlsxPlaces;
+
   // a worksheet's element or a relationship's type as the walk knows it; Handler nil: none there, or refused with Why
   TKnownKind = record
     Name: string;
     Handler: TXlsxHandlerClass;
     Why: string;
+    Places: TXlsxPlacesClass; // TPlacesHandler's: whose addresses it moves
   end;
 
   // the walk with its handlers: the orders they plan and apply in
@@ -35,7 +46,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Formulas,
+  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Formulas,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 
@@ -170,6 +181,25 @@ type
     function Plan: string; override;
   end;
 
+  // one left with a cell is unmerged
+  TMergePlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // the elements whose addresses go through ProRock.Calcite.Places (Places in cElements)
+  TPlacesHandler = class(TXlsxHandler)
+  private
+    fRun: TPlacesRun;
+  public
+    destructor Destroy; override;
+    function Plan: string; override;
+    procedure Apply; override;
+  end;
+
 const
   cNotYet = ', which Calcite does not move yet';
 
@@ -190,7 +220,7 @@ const
     (Name: 'SortState'; Handler: TSortHandler; Why: ''),
     (Name: 'DataConsolidate'; Handler: nil; Why: 'a data consolidation'),
     (Name: 'CustomSheetViews'; Handler: nil; Why: 'custom views'),
-    (Name: 'MergeCells'; Handler: TMergesHandler; Why: ''),
+    (Name: 'MergeCells'; Handler: TPlacesHandler; Why: ''; Places: TMergePlaces),
     (Name: 'PhoneticPr'; Handler: nil; Why: ''),
     (Name: 'ConditionalFormatting'; Handler: TConditionalAreasHandler; Why: ''),
     (Name: 'DataValidations'; Handler: TValidationAreasHandler; Why: ''),
@@ -288,7 +318,7 @@ const
   // the plan orders: the first why is the refusal; an insert's or delete's lists by address last, they apply in this order
   cShift: array[0 .. 10] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
     TExtensionsHandler, TPartsHandler, TNotesHandler, TDrawingsHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
-  cLists: array[0 .. 10] of TXlsxHandlerClass = (TMergesHandler, TConditionalAreasHandler, TValidationAreasHandler,
+  cLists: array[0 .. 10] of TXlsxHandlerClass = (TPlacesHandler, TConditionalAreasHandler, TValidationAreasHandler,
     THyperlinksHandler, TAutoFilterHandler, TSortHandler, TIgnoredErrorsHandler, TProtectedRangesHandler,
     TPageBreaksHandler, TPanesHandler, TDimensionHandler);
   // the local names last: they read what the others write
@@ -1689,6 +1719,67 @@ destructor TChartsHandler.Destroy;
 begin
   fMoves.Free;
   inherited;
+end;
+
+constructor TXlsxPlaces.Create(aStore: TXlsxSheet);
+begin
+  inherited Create;
+  fStore := aStore;
+end;
+
+procedure TMergePlaces.List;
+begin
+  var merged: TMergeCellCTList := fStore.Objects(False).MergeCells.MergeCell;
+  for var index: integer := 0 to merged.Count - 1 do
+    Add(index, merged[index].Ref, TAreaRule.arMerged);
+end;
+
+procedure TMergePlaces.Moved(aPlace: TPlace);
+begin
+  if (aPlace.Now.Top = aPlace.Now.Bottom) and (aPlace.Now.Left = aPlace.Now.Right) then
+    Gone(aPlace)
+  else
+    fStore.Objects(True).MergeCells.MergeCell[aPlace.Item].Ref := aPlace.Address;
+end;
+
+procedure TMergePlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).MergeCells.MergeCell.Delete(aPlace.Item);
+end;
+
+procedure TMergePlaces.Written;
+begin
+  var sheet: TWorksheetE := fStore.Objects(True);
+  if sheet.MergeCells.MergeCell.Count = 0 then // the schema wants one at least
+    sheet.Clear('MergeCells')
+  else if sheet.MergeCells.Present[@sheet.MergeCells.Count] then
+    sheet.MergeCells.Count := sheet.MergeCells.MergeCell.Count;
+end;
+
+destructor TPlacesHandler.Destroy;
+begin
+  fRun.Free;
+  inherited;
+end;
+
+function TPlacesHandler.Plan: string;
+begin
+  Result := '';
+  var change: TSheetChange;
+  change.ByRows := fMap.ByRows;
+  change.Inserted := fMap.Delta > 0;
+  change.First := fMap.First;
+  change.Count := fMap.Count;
+  fRun := TPlacesRun.Create(change);
+  var sheet: TWorksheetE := fStore.Objects(False);
+  for var known: TKnownKind in cElements do
+    if (known.Places <> nil) and sheet.IsPresent(known.Name) then
+      fRun.Add(known.Places.Create(fStore));
+end;
+
+procedure TPlacesHandler.Apply;
+begin
+  fRun.Apply;
 end;
 
 function TRefusedElementsHandler.Plan: string;

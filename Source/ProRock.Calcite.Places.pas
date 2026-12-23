@@ -123,6 +123,63 @@ type
     property Columns: TBandMap read fColumns;
   end;
 
+  // rows or columns inserted or deleted: Count of them at First
+  TSheetChange = record
+    ByRows, Inserted: boolean;
+    First, Count: integer;
+  end;
+
+  // one address of a feature through one change: where it stood, where it stands
+  TPlace = class
+  private
+    fItem: integer;
+    fRule: TAreaRule;
+    fWas, fNow: TArea;
+    fGone: boolean;
+    function Changed: boolean;
+    function GetAddress: string;
+  public
+    // the feature's own number for it
+    property Item: integer read fItem;
+    property Was: TArea read fWas;
+    property Now: TArea read fNow;
+    // Now as the file writes it
+    property Address: string read GetAddress;
+  end;
+
+  // a feature's addresses on the changed sheet: it lists them and writes what it is told, it works out none itself
+  TPlaces = class
+  private
+    fItems: TObjectList<TPlace>;
+  protected
+    // one that does not read as an address is left as it is
+    procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule);
+    // Add for each address, the items in their order
+    procedure List; virtual; abstract;
+    // told from the last item to the first, only of those that changed
+    procedure Moved(aPlace: TPlace); virtual; abstract;
+    // nothing of it is left
+    procedure Gone(aPlace: TPlace); virtual; abstract;
+    // after them, when there was any
+    procedure Written; virtual;
+  public
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  // one change through the sheet's features: Add lists a feature's addresses, nothing is written before Apply
+  TPlacesRun = class
+  private
+    fMap: TSheetMap;
+    fFeatures: TObjectList<TPlaces>;
+  public
+    constructor Create(const aChange: TSheetChange);
+    destructor Destroy; override;
+    // aPlaces is the run's from here on
+    procedure Add(aPlaces: TPlaces);
+    procedure Apply;
+  end;
+
 implementation
 
 uses System.Math;
@@ -498,6 +555,9 @@ begin
   Result := False;
   if fBands.Count = 0 then
     Exit;
+  // nothing moved along this axis
+  if (fBands.List[0].FileFirst = 1) and (fBands.List[0].Count = fLimit) then
+    Exit(True);
   // every line stays every line
   if (aFirst = 1) and (aLast = fLimit) then
   begin
@@ -591,6 +651,99 @@ begin
   Result := fRows.Moved(now.Top, now.Bottom, aRule, aArea.Left, aArea.Right) and fColumns.Moved(now.Left, now.Right, aRule);
   if Result then
     aArea := now;
+end;
+
+{ TPlace }
+
+function TPlace.Changed: boolean;
+begin
+  Result := fGone or (fNow.Top <> fWas.Top) or (fNow.Left <> fWas.Left) or (fNow.Bottom <> fWas.Bottom) or
+    (fNow.Right <> fWas.Right);
+end;
+
+function TPlace.GetAddress: string;
+begin
+  Result := fNow.CellsAddress;
+end;
+
+{ TPlaces }
+
+constructor TPlaces.Create;
+begin
+  inherited Create;
+  fItems := TObjectList<TPlace>.Create;
+end;
+
+destructor TPlaces.Destroy;
+begin
+  fItems.Free;
+  inherited;
+end;
+
+procedure TPlaces.Add(aItem: integer; const aAddress: string; aRule: TAreaRule);
+begin
+  var area: TArea;
+  if not TArea.TryParse(aAddress, area) then
+    Exit;
+  var place: TPlace := TPlace.Create;
+  fItems.Add(place);
+  place.fItem := aItem;
+  place.fRule := aRule;
+  place.fWas := area;
+  place.fNow := area;
+end;
+
+procedure TPlaces.Written;
+begin
+end;
+
+{ TPlacesRun }
+
+constructor TPlacesRun.Create(const aChange: TSheetChange);
+begin
+  inherited Create;
+  fFeatures := TObjectList<TPlaces>.Create;
+  fMap := TSheetMap.Create;
+  if aChange.Inserted then
+    fMap.Insert(aChange.ByRows, aChange.First, aChange.Count)
+  else
+    fMap.Delete(aChange.ByRows, aChange.First, aChange.Count);
+end;
+
+destructor TPlacesRun.Destroy;
+begin
+  fMap.Free;
+  fFeatures.Free;
+  inherited;
+end;
+
+procedure TPlacesRun.Add(aPlaces: TPlaces);
+begin
+  fFeatures.Add(aPlaces);
+  aPlaces.List;
+  for var place: TPlace in aPlaces.fItems do
+    place.fGone := not fMap.Moved(place.fNow, place.fRule);
+end;
+
+procedure TPlacesRun.Apply;
+begin
+  for var feature: TPlaces in fFeatures do
+  begin
+    var any: boolean := False;
+    for var index: integer := feature.fItems.Count - 1 downto 0 do
+    begin
+      var place: TPlace := feature.fItems[index];
+      if not place.Changed then
+        Continue;
+      any := True;
+      if place.fGone then
+        feature.Gone(place)
+      else
+        feature.Moved(place);
+    end;
+    if any then
+      feature.Written;
+  end;
 end;
 
 end.
