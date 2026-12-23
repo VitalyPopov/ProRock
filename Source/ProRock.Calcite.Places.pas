@@ -4,7 +4,7 @@
 
 interface
 
-uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
+uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas;
 
 type
   // one address of a feature through one change: where it stood, where it stands
@@ -120,11 +120,36 @@ type
     destructor Destroy; override;
   end;
 
-  // a feature's addresses on the changed sheet: it lists them and writes what it is told, it works out none itself
-  TPlaces = class
+  // one formula of a feature through a change: its text before and after
+  TFormulaPlace = class
   private
+    fOwner: TObject;
+    fItem: integer;
+    fWas, fNow: string;
+    fMap: TFormulaMap;
+  public
+    // the feature's own object and number for it
+    property Owner: TObject read fOwner;
+    property Item: integer read fItem;
+    property Was: string read fWas;
+    property Now: string read fNow;
+    // a reference to single rows or columns of cells: where each of them, from 0, stands in it now (-1: gone), how many are there
+    function CellsNow(out aIndexes: TArray<integer>; out aCount: integer): boolean;
+  end;
+
+  // a feature's addresses on the changed sheet and its formulas on any: it lists them and writes what it is told, it works out none
+  TPlaces = class
+  private type
+    TAsked = set of (paAddresses, paFormulas);
+  private
+    fAsked: TAsked; // what of it the change asks for; the rest is not kept
     fItems: TObjectList<TPlace>;
+    fFormulas: TObjectList<TFormulaPlace>;
     fWhy: string;
+    fUnread: string; // why a formula of its does not read
+    // its formulas through aMap
+    procedure Shift(const aMap: TFormulaMap);
+    procedure TellFormulas;
     // Moved and Gone for what changed, False: nothing did
     function Told: boolean;
   protected
@@ -137,9 +162,11 @@ type
     procedure AddTable(aItem: integer; const aTable: TJoinedPart);
     // a range over aTable's data; aWide: over all its columns
     procedure AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
+    // a formula without its =, as Excel reads it; '' is none
+    procedure AddFormula(aOwner: TObject; aItem: integer; const aText: string);
     // in List: the change cannot be made whatever it is (a part that does not read); the first why stays
     procedure Refuse(const aWhy: string);
-    // Add for each address, the items in their order
+    // Add for each address, the items in their order, AddFormula for each formula; on another sheet its formulas alone count
     procedure List; virtual; abstract;
     // before anything moves, for a place that will change: what Moved needs of the sheet as it was
     procedure Before(aPlace: TPlace); virtual;
@@ -147,6 +174,10 @@ type
     function Refusal(aPlace: TPlace): string; virtual;
     // what the formulas call what is gone of it (a table, its columns), for a place that changed
     function GoneNames(aPlace: TPlace): TArray<string>; virtual;
+    // a formula whose text changed, told before any address moves, from the last to the first
+    procedure FormulaMoved(aFormula: TFormulaPlace); virtual;
+    // the refusal's words for one that does not read and may name the changed sheet
+    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; virtual;
     // told from the last item to the first, only of those that changed; TRAP: other features' addresses may still be the old ones
     procedure Moved(aPlace: TPlace); virtual; abstract;
     // nothing of it is left
@@ -160,27 +191,43 @@ type
     procedure Look(const aArea: TArea; var aFound: TArea);
   end;
 
-  // one change through the sheet's features: Add lists a feature's addresses, Start finds where they will stand, Apply writes
+  // one change through the features: Add lists one, Start finds where its places will stand, Apply writes
   TPlacesRun = class
+  private type
+    TFeature = record
+      Places: TPlaces;
+      Sheet: string;
+    end;
   private
     fChange: TSheetChange;
     fMap: TSheetMap;
-    fFeatures: TObjectList<TPlaces>;
+    fFormulaMap: TFormulaMap;
+    fFeatures: TList<TFeature>;
     fGoneNames: TArray<string>;
+    // rows or columns move, or something is gone: the formulas are asked
+    function Asks: boolean;
+    procedure Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked);
+    procedure StartPlaces;
   public
-    constructor Create(const aChange: TSheetChange);
+    // aSheet: the changed sheet's name, as formulas write it
+    constructor Create(const aChange: TSheetChange; const aSheet: string);
+    // nothing moves, a sheet or tables are gone: the formulas alone are told
+    constructor CreateGone(const aMap: TFormulaMap);
     destructor Destroy; override;
-    // aPlaces is the run's from here on
+    // a feature of the changed sheet; aPlaces is the run's from here on
     procedure Add(aPlaces: TPlaces);
+    // a feature's formulas alone: another sheet's, or what stands on none (a chart; aSheet '')
+    procedure AddFormulas(aPlaces: TPlaces; const aSheet: string);
     // after the last Add: the change as it will be made, one row shorter when a table keeps its first data row
     function Start: TSheetChange;
-    // the first why of the features in their order, '' when none refuses
+    // the first why of the features in their order, the formulas' after every address's; '' when none refuses
     function Refusal: string;
-    // every feature's addresses, then every feature's Written from the last to the first
+    // every feature's formulas, then their addresses, then every feature's Written from the last to the first
     procedure Apply;
-    // after Start, for the formulas: the sheet's rows and columns, the names of what is gone
-    property Map: TSheetMap read fMap;
-    property GoneNames: TArray<string> read fGoneNames;
+    // after Start: the change as a formula's text takes it, for the formulas no feature lists
+    property FormulaMap: TFormulaMap read fFormulaMap;
+    // the changed formulas' new texts
+    function FormulasNow: TArray<string>;
   end;
 
 implementation
@@ -442,10 +489,12 @@ constructor TPlaces.Create;
 begin
   inherited Create;
   fItems := TObjectList<TPlace>.Create;
+  fFormulas := TObjectList<TFormulaPlace>.Create;
 end;
 
 destructor TPlaces.Destroy;
 begin
+  fFormulas.Free;
   fItems.Free;
   inherited;
 end;
@@ -482,6 +531,8 @@ end;
 
 procedure TPlaces.Add(aItem: integer; const aAddress: string; aRule: TAreaRule);
 begin
+  if not (paAddresses in fAsked) then
+    Exit;
   var place: TPlace;
   if Pos(' ', aAddress) = 0 then
     place := Placed(aAddress, aRule)
@@ -505,6 +556,8 @@ end;
 
 procedure TPlaces.Add(aItem: integer; const aArea: TArea; aRule: TAreaRule);
 begin
+  if not (paAddresses in fAsked) then
+    Exit;
   var place: TPlace := PlaceAt(aArea, aRule);
   place.fItem := aItem;
   fItems.Add(place);
@@ -520,12 +573,16 @@ end;
 
 procedure TPlaces.AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule);
 begin
+  if not (paAddresses in fAsked) then
+    Exit;
   Add(aItem, aArea, aRule);
   fItems.Last.fByLines := True;
 end;
 
 procedure TPlaces.AddTable(aItem: integer; const aTable: TJoinedPart);
 begin
+  if not (paAddresses in fAsked) then
+    Exit;
   var place: TTablePlace := TableAt(aTable);
   place.fItem := aItem;
   fItems.Add(place);
@@ -534,7 +591,7 @@ end;
 procedure TPlaces.AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
 begin
   var area: TArea;
-  if not TArea.TryParse(aAddress, area) then
+  if not (paAddresses in fAsked) or not TArea.TryParse(aAddress, area) then
     Exit;
   var place: TInTablePlace := TInTablePlace.Create;
   Put(place, area, TAreaRule.arTable);
@@ -542,6 +599,50 @@ begin
   place.fWide := aWide;
   place.fItem := aItem;
   fItems.Add(place);
+end;
+
+procedure TPlaces.AddFormula(aOwner: TObject; aItem: integer; const aText: string);
+begin
+  if not (paFormulas in fAsked) or (aText = '') then
+    Exit;
+  var place: TFormulaPlace := TFormulaPlace.Create;
+  place.fOwner := aOwner;
+  place.fItem := aItem;
+  place.fWas := aText;
+  place.fNow := aText;
+  fFormulas.Add(place);
+end;
+
+procedure TPlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+end;
+
+function TPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+begin
+  Result := Format('a formula that does not read: %s (%s)', [aWhy, aFormula.Was]);
+end;
+
+procedure TPlaces.Shift(const aMap: TFormulaMap);
+begin
+  for var place: TFormulaPlace in fFormulas do
+  begin
+    var text, why: string;
+    if ShiftFormula(place.fWas, aMap, text, why) then
+    begin
+      place.fNow := text;
+      if text <> place.fWas then
+        place.fMap := aMap;
+    end
+    else if (fUnread = '') and (aMap.OnSheet or TUtility.MayNameSheet(place.fWas, aMap.Sheet)) then
+      fUnread := Unread(place, why);
+  end;
+end;
+
+procedure TPlaces.TellFormulas;
+begin
+  for var index: integer := fFormulas.Count - 1 downto 0 do
+    if fFormulas[index].fNow <> fFormulas[index].fWas then
+      FormulaMoved(fFormulas[index]);
 end;
 
 procedure TPlaces.Refuse(const aWhy: string);
@@ -570,6 +671,7 @@ end;
 
 procedure TPlaces.Look(const aArea: TArea; var aFound: TArea);
 begin
+  fAsked := [paAddresses];
   List;
   for var place: TPlace in fItems do
     place.Look(aArea, aFound);
@@ -591,34 +693,73 @@ begin
   end;
 end;
 
+{ TFormulaPlace }
+
+function TFormulaPlace.CellsNow(out aIndexes: TArray<integer>; out aCount: integer): boolean;
+begin
+  Result := MovedCells(fWas, fNow, fMap, aIndexes, aCount);
+end;
+
 { TPlacesRun }
 
-constructor TPlacesRun.Create(const aChange: TSheetChange);
+constructor TPlacesRun.Create(const aChange: TSheetChange; const aSheet: string);
 begin
   inherited Create;
-  fFeatures := TObjectList<TPlaces>.Create;
+  fFeatures := TList<TFeature>.Create;
   fChange := aChange;
   fMap := TSheetMap.Create;
+  fFormulaMap.Sheet := aSheet;
+end;
+
+constructor TPlacesRun.CreateGone(const aMap: TFormulaMap);
+begin
+  Create(Default(TSheetChange), aMap.Sheet);
+  fFormulaMap := aMap;
 end;
 
 destructor TPlacesRun.Destroy;
 begin
-  fMap.Free;
+  for var feature: TFeature in fFeatures do
+    feature.Places.Free;
   fFeatures.Free;
+  fMap.Free;
   inherited;
+end;
+
+function TPlacesRun.Asks: boolean;
+begin
+  Result := (fChange.Count <> 0) or fFormulaMap.SheetGone or (fFormulaMap.GoneTables <> nil);
+end;
+
+procedure TPlacesRun.Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked);
+begin
+  var feature: TFeature;
+  feature.Places := aPlaces;
+  feature.Sheet := aSheet;
+  fFeatures.Add(feature);
+  aPlaces.fAsked := aAsked;
+  if not Asks then
+    Exclude(aPlaces.fAsked, paFormulas);
+  aPlaces.List;
 end;
 
 procedure TPlacesRun.Add(aPlaces: TPlaces);
 begin
-  fFeatures.Add(aPlaces);
-  aPlaces.List;
+  Enlist(aPlaces, fFormulaMap.Sheet, [paAddresses, paFormulas]);
 end;
 
-function TPlacesRun.Start: TSheetChange;
+procedure TPlacesRun.AddFormulas(aPlaces: TPlaces; const aSheet: string);
+begin
+  Enlist(aPlaces, aSheet, [paFormulas]);
+  if aSheet <> '' then // that its addresses do not read is no reason there
+    aPlaces.fWhy := '';
+end;
+
+procedure TPlacesRun.StartPlaces;
 begin
   var keeps: boolean := False;
-  for var feature: TPlaces in fFeatures do
-    for var place: TPlace in feature.fItems do
+  for var feature: TFeature in fFeatures do
+    for var place: TPlace in feature.Places.fItems do
       if place.KeepsFirst(fChange) then // TRAP: every place is asked, each remembers its answer
         keeps := True;
   if keeps then
@@ -627,19 +768,35 @@ begin
     Dec(fChange.Count);
   end;
   var joined: TArray<TJoinedPart> := nil;
-  for var feature: TPlaces in fFeatures do
-    for var place: TPlace in feature.fItems do
+  for var feature: TFeature in fFeatures do
+    for var place: TPlace in feature.Places.fItems do
       if (place is TTablePlace) and TTablePlace(place).TakesRows(fChange) then
         joined := joined + [TTablePlace(place).fParts];
   fMap.Take(fChange, joined);
-  for var feature: TPlaces in fFeatures do
-    for var place: TPlace in feature.fItems do
+  for var feature: TFeature in fFeatures do
+    for var place: TPlace in feature.Places.fItems do
     begin
       place.Move(fMap);
       if not place.Changed then
         Continue;
-      feature.Before(place);
-      fGoneNames := fGoneNames + feature.GoneNames(place);
+      feature.Places.Before(place);
+      fGoneNames := fGoneNames + feature.Places.GoneNames(place);
+    end;
+end;
+
+function TPlacesRun.Start: TSheetChange;
+begin
+  if not fFormulaMap.SheetGone and (fFormulaMap.GoneTables = nil) then
+  begin
+    StartPlaces;
+    fFormulaMap := TFormulaMap.Moved(fFormulaMap.Sheet, fMap, fGoneNames);
+  end;
+  var map: TFormulaMap := fFormulaMap;
+  if Asks then
+    for var feature: TFeature in fFeatures do
+    begin
+      map.OnSheet := feature.Sheet = map.Sheet; // the walk's own names, spelled the same
+      feature.Places.Shift(map);
     end;
   Result := fChange;
 end;
@@ -647,32 +804,46 @@ end;
 function TPlacesRun.Refusal: string;
 begin
   Result := '';
-  for var feature: TPlaces in fFeatures do
+  for var feature: TFeature in fFeatures do
   begin
-    if feature.fWhy <> '' then
-      Exit(feature.fWhy);
-    for var place: TPlace in feature.fItems do
+    if feature.Places.fWhy <> '' then
+      Exit(feature.Places.fWhy);
+    for var place: TPlace in feature.Places.fItems do
     begin
-      Result := feature.Refusal(place);
+      Result := feature.Places.Refusal(place);
       if Result <> '' then
         Exit;
     end;
   end;
+  for var feature: TFeature in fFeatures do
+    if feature.Places.fUnread <> '' then
+      Exit(feature.Places.fUnread);
 end;
 
 procedure TPlacesRun.Apply;
 begin
+  for var feature: TFeature in fFeatures do
+    feature.Places.TellFormulas;
   var written: TList<TPlaces> := TList<TPlaces>.Create;
   try
-    for var feature: TPlaces in fFeatures do
-      if feature.Told then
-        written.Add(feature);
+    for var feature: TFeature in fFeatures do
+      if feature.Places.Told then
+        written.Add(feature.Places);
     // from the last to the first, as the items: a table's part goes after its filter and its sort
     for var index: integer := written.Count - 1 downto 0 do
       written[index].Written;
   finally
     written.Free;
   end;
+end;
+
+function TPlacesRun.FormulasNow: TArray<string>;
+begin
+  Result := nil;
+  for var feature: TFeature in fFeatures do
+    for var formula: TFormulaPlace in feature.Places.fFormulas do
+      if formula.fNow <> formula.fWas then
+        Result := Result + [formula.fNow];
 end;
 
 end.

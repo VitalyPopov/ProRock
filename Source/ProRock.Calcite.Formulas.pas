@@ -57,6 +57,9 @@ function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResu
 // False: it reads and names no cell for sure
 function MayNameCell(const aFormula: string): boolean;
 
+// a reference to single rows or columns, aWas moved to aNow: each cell's index in the new one (-1: gone), its count; else False
+function MovedCells(const aWas, aNow: string; const aMap: TFormulaMap; out aIndexes: TArray<integer>; out aCount: integer): boolean;
+
 // a stored formula as Excel's Formula shows it (prefixes dropped); as it is when it does not read
 function ShownFormula(const aStored: string): string;
 
@@ -68,7 +71,7 @@ function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableCol
 
 implementation
 
-uses System.SysUtils, System.Math, System.Character, System.Generics.Collections;
+uses System.SysUtils, System.Math, System.Character, System.Generics.Collections, System.Generics.Defaults;
 
 type
   // one of Excel's functions: its argument counts, its stored prefix, the arguments that must be references, whether it may give one
@@ -1884,6 +1887,100 @@ begin
     Result := output.Done;
   finally
     output.Builder.Free;
+  end;
+end;
+
+type
+  // a cell of a reference that lists them in order
+  TListedCell = record
+    Sheet: string;
+    Row, Column: integer;
+  end;
+
+// the cells of a reference in order; False for what is not single rows or columns of cells
+function ListedCells(const aText: string; out aCells: TArray<TListedCell>): boolean;
+const
+  cMostCells = 65536;
+begin
+  aCells := nil;
+  var text: string := aText.Trim;
+  if text.StartsWith('(') and text.EndsWith(')') then
+    text := text.Substring(1, text.Length - 2);
+  var parts: TArray<string> := [];
+  var quoted: boolean := False;
+  var start: integer := 0;
+  for var i := 0 to text.Length - 1 do
+    if text.Chars[i] = '''' then
+      quoted := not quoted
+    else if (text.Chars[i] = ',') and not quoted then
+    begin
+      parts := parts + [text.Substring(start, i - start)];
+      start := i + 1;
+    end;
+  parts := parts + [text.Substring(start)];
+  var cells: TList<TListedCell> := TList<TListedCell>.Create;
+  try
+    for var part: string in parts do
+    begin
+      var bang: integer := part.LastIndexOf('!');
+      if bang < 0 then
+        Exit(False);
+      var cell: TListedCell := Default(TListedCell);
+      cell.Sheet := part.Substring(0, bang).Trim;
+      if (cell.Sheet.Length >= 2) and cell.Sheet.StartsWith('''') and cell.Sheet.EndsWith('''') then
+        cell.Sheet := cell.Sheet.Substring(1, cell.Sheet.Length - 2).Replace('''''', '''');
+      var at: TArea;
+      if not TArea.TryParse(part.Substring(bang + 1), at) or (at.Top <> at.Bottom) and (at.Left <> at.Right) or
+        (cells.Count + (at.Bottom - at.Top + 1) * (at.Right - at.Left + 1) > cMostCells) then
+        Exit(False);
+      for var row := at.Top to at.Bottom do
+        for var column := at.Left to at.Right do
+        begin
+          cell.Row := row;
+          cell.Column := column;
+          cells.Add(cell);
+        end;
+    end;
+    aCells := cells.ToArray;
+    Result := True;
+  finally
+    cells.Free;
+  end;
+end;
+
+function MovedCells(const aWas, aNow: string; const aMap: TFormulaMap; out aIndexes: TArray<integer>; out aCount: integer): boolean;
+
+  function Key(const aCell: TListedCell): string;
+  begin
+    Result := Format('%s!%d,%d', [aCell.Sheet, aCell.Row, aCell.Column]);
+  end;
+
+begin
+  aIndexes := nil;
+  aCount := 0;
+  var before, after: TArray<TListedCell>;
+  Result := ListedCells(aWas, before) and ListedCells(aNow, after);
+  if not Result then
+    Exit;
+  var places: TDictionary<string, integer> := TDictionary<string, integer>.Create(TIStringComparer.Ordinal);
+  try
+    for var i := 0 to High(after) do
+      places.AddOrSetValue(Key(after[i]), i);
+    SetLength(aIndexes, Length(before));
+    for var i := 0 to High(before) do
+    begin
+      var cell: TListedCell := before[i];
+      if (aMap.Lines <> nil) and AnsiSameText(cell.Sheet, aMap.Sheet) then
+      begin
+        cell.Row := aMap.Lines.Rows.Now(cell.Row);
+        cell.Column := aMap.Lines.Columns.Now(cell.Column);
+      end;
+      if (cell.Row = 0) or (cell.Column = 0) or not places.TryGetValue(Key(cell), aIndexes[i]) then
+        aIndexes[i] := -1;
+    end;
+    aCount := Length(after);
+  finally
+    places.Free;
   end;
 end;
 

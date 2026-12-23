@@ -103,7 +103,7 @@ type
     procedure Apply; override;
   end;
 
-  // every sheet's formulas (a deleted sheet's not), the rules' too
+  // every sheet's cells' formulas (a deleted sheet's not)
   TFormulasHandler = class(TXlsxHandler)
   private type
     // a formula's cell through the change: where it is then, its text before and after (stored)
@@ -112,24 +112,14 @@ type
       Row, Column: integer;
       Before, After: string;
     end;
-    // a conditional format's formula (Rule, its Index) or data validation's (Validation, 1 or 2) changed the same way
-    TTextMove = record
-      Sheet: TXlsxWalkSheet;
-      Rule: TCfRuleCT;
-      Validation: TDataValidationCT;
-      Index: integer;
-      Text: string;
-    end;
   private
     fMoves: TObjectList<TList<TFormulaMove>>; // each sheet's, in the walk's order
     fRefs: TObjectList<TDictionary<cardinal, string>>;
-    fRules: TList<TTextMove>;
     function Changed(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; const aText, aWhere: string;
       out aResult, aWhy: string; out aCells: boolean): boolean;
     function PlanCell(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap; aCell: TCellCT; aRow: integer; aMoves: TList<TFormulaMove>;
       aRefs: TDictionary<cardinal, string>; out aCells: boolean): string;
     function PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
-    function PlanRules(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap): string;
     procedure ApplyOne(aSheet: TXlsxWalkSheet; const aMove: TFormulaMove; aShifted: boolean);
     procedure ApplyShared(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aSi: cardinal; aMembers: TList<integer>;
       aRefs: TDictionary<cardinal, string>; aShifted: boolean);
@@ -140,8 +130,6 @@ type
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
     function Plan: string; override;
-    // the rules' formulas: before the lists drop the rules gone with their areas
-    procedure ApplyRules;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
   end;
@@ -152,29 +140,6 @@ type
     fMapped: boolean;
     fChanged: TArray<string>;
   public
-    function Plan: string; override;
-    procedure Apply; override;
-    procedure Written(aTo: TStringBuilder); override;
-  end;
-
-  // the extensions (extLst), the changed sheet's and the other sheets'
-  TExtensionsHandler = class(TXlsxHandler)
-  private type
-    // an extension's element kept as read (Index in XmlUnknown), changed
-    TKeptMove = record
-      Sheet: TXlsxWalkSheet;
-      Extension: TXmlite;
-      Index: integer;
-      Text: string;
-    end;
-  private
-    fMoves: TList<TKeptMove>;
-    fUnknown: TList<integer>; // the sheet's extensions it does not know, by index in ExtLst.Ext
-    function PlanSheet: string;
-    procedure ApplySheet;
-  public
-    constructor Create(aWalk: TXlsxWalk); override;
-    destructor Destroy; override;
     function Plan: string; override;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
@@ -209,19 +174,9 @@ const
     'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
     'enough rows or columns to make room for what you want to insert and then try again.';
 
-// an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming its sheet does not read
-function MappedKeptXml(const aXml: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
-
 implementation
 
-uses System.StrUtils, System.Math, System.RegularExpressions, System.Generics.Defaults,
-  ProRock.Xmlite.Schema.Ooxml.DmlChart;
-
-type
-  {$REGION 'ProRock.Xmlite.Schema.Ooxml types aliases'}
-  // DrawingML's charts have one of this name too
-  TExtensionCT = ProRock.Xmlite.Schema.Ooxml.DmlChart.TExtensionCT;
-  {$ENDREGION}
+uses System.StrUtils, System.Math, System.RegularExpressions, System.Generics.Defaults;
 
 constructor TXlsxWalk.Create(aBook: TXlsxBook);
 begin
@@ -677,88 +632,15 @@ begin
   PlaceSpills(spills);
 end;
 
-// at '<': to the next start tag and past it; aName: an element with content, '' for an empty one; False: no more
-function NextStartTag(var aCursor: PChar; aFinish: PChar; out aName: string): boolean;
-begin
-  Result := False;
-  while TReaderXmlite.MoveToChar(aCursor, '<') do
-    if (aCursor[1] = '!') or (aCursor[1] = '?') then
-    begin
-      if not TReaderXmlite.PassMarkup(aCursor) then
-        Exit;
-    end
-    else if aCursor[1] = '/' then
-      Inc(aCursor)
-    else
-    begin
-      Inc(aCursor);
-      var start: PChar := aCursor;
-      while (aCursor^ > ' ') and (aCursor^ <> '/') and (aCursor^ <> '>') do
-        Inc(aCursor);
-      SetString(aName, start, aCursor - start);
-      var attribute: TXmlAttribute;
-      while TReaderXmlite.NextAttribute(aCursor, aFinish, attribute) do
-        ;
-      if aCursor = nil then
-        Exit;
-      if aCursor^ = '/' then
-        aName := '';
-      Inc(aCursor);
-      Exit(True);
-    end;
-end;
-
-function MappedKeptXml(const aXml: string; const aMap: TFormulaMap; out aResult, aWhy: string): boolean;
-begin
-  aResult := '';
-  aWhy := '';
-  var done: PChar := PChar(aXml); // copied to here
-  var finish: PChar := done + aXml.Length;
-  var cursor: PChar := done;
-  var name: string;
-  while NextStartTag(cursor, finish, name) do
-  begin
-    if not MatchStr(name.Substring(name.IndexOf(':') + 1), ['f', 'sqref']) then
-      Continue;
-    var start: PChar := cursor;
-    while TReaderXmlite.MoveToChar(cursor, '<') and ((cursor[1] = '!') or (cursor[1] = '?')) and
-      TReaderXmlite.PassMarkup(cursor) do
-      ;
-    if (cursor^ <> '<') or (cursor[1] <> '/') then
-      Continue; // not text alone
-    var written, text, changed, why: string;
-    SetString(written, start, cursor - start);
-    if not TReaderXmlite.UnescapeText(written, text) or not ShiftFormula(text, aMap, changed, why) then
-    begin
-      if TUtility.MayNameSheet(text, aMap.Sheet) then
-      begin
-        aWhy := Format('%s (%s)', [why, text]);
-        Exit(False);
-      end;
-      Continue;
-    end;
-    if changed = text then
-      Continue;
-    var before: string;
-    SetString(before, done, start - done);
-    aResult := aResult + before + TWriterXmlite.EscapeText(changed);
-    done := cursor;
-  end;
-  aResult := aResult + string(done);
-  Result := True;
-end;
-
 constructor TFormulasHandler.Create(aWalk: TXlsxWalk);
 begin
   inherited;
   fMoves := TObjectList<TList<TFormulaMove>>.Create;
   fRefs := TObjectList<TDictionary<cardinal, string>>.Create;
-  fRules := TList<TTextMove>.Create;
 end;
 
 destructor TFormulasHandler.Destroy;
 begin
-  fRules.Free;
   fRefs.Free;
   fMoves.Free;
   inherited;
@@ -812,7 +694,7 @@ begin
   aCells := cells or (aCell.F.T <> stcftNormal);
 end;
 
-// aSheet's formulas through the walk's map, then its rules': why one that may name the changed sheet does not read, '' when all do
+// aSheet's formulas through the walk's map: why one that may name the changed sheet does not read, '' when all do
 function TFormulasHandler.PlanSheet(aSheet: TXlsxWalkSheet; aMoves: TList<TFormulaMove>; aRefs: TDictionary<cardinal, string>): string;
 begin
   Result := '';
@@ -837,47 +719,6 @@ begin
     if plain then
       rows.FoundNoCell(index);
   end;
-  Result := PlanRules(aSheet, map);
-end;
-
-// aSheet's conditional formats' and validation's formulas that change, in fRules: why one does not read, '' when all do
-function TFormulasHandler.PlanRules(aSheet: TXlsxWalkSheet; const aMap: TFormulaMap): string;
-
-  function Add(aRule: TCfRuleCT; aValidation: TDataValidationCT; aIndex: integer; const aText, aWhere: string): string;
-  begin
-    var move: TTextMove := Default(TTextMove);
-    var cells: boolean;
-    if Changed(aSheet, aMap, DecodeText(aText), aWhere, move.Text, Result, cells) and (move.Text <> DecodeText(aText)) then
-    begin
-      move.Sheet := aSheet;
-      move.Rule := aRule;
-      move.Validation := aValidation;
-      move.Index := aIndex;
-      fRules.Add(move);
-    end;
-  end;
-
-begin
-  Result := '';
-  var sheet: TWorksheetE := aSheet.fStore.Objects(False);
-  for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
-    for var rule: TCfRuleCT in formatting.CfRule do
-      for var index := 0 to rule.Formula.Count - 1 do
-      begin
-        Result := Add(rule, nil, index, rule.Formula[index], formatting.Sqref);
-        if Result <> '' then
-          Exit;
-      end;
-  if sheet.IsPresent('DataValidations') then
-    for var validation: TDataValidationCT in sheet.DataValidations.DataValidation do
-    begin
-      if validation.Formula1 <> '' then
-        Result := Add(nil, validation, 1, validation.Formula1, validation.Sqref);
-      if (Result = '') and (validation.Formula2 <> '') then
-        Result := Add(nil, validation, 2, validation.Formula2, validation.Sqref);
-      if Result <> '' then
-        Exit;
-    end;
 end;
 
 function TFormulasHandler.Plan: string;
@@ -891,20 +732,6 @@ begin
       Result := PlanSheet(sheet, fMoves.Last, fRefs.Last);
     if Result <> '' then
       Exit;
-  end;
-end;
-
-procedure TFormulasHandler.ApplyRules;
-begin
-  for var move: TTextMove in fRules do
-  begin
-    move.Sheet.fStore.Objects(True);
-    if move.Rule <> nil then
-      move.Rule.Formula[move.Index] := EncodeText(move.Text)
-    else if move.Index = 1 then
-      move.Validation.Formula1 := EncodeText(move.Text)
-    else
-      move.Validation.Formula2 := EncodeText(move.Text);
   end;
 end;
 
@@ -1053,8 +880,6 @@ begin
   for var list: TList<TFormulaMove> in fMoves do
     for var move: TFormulaMove in list do
       aTo.Append(move.After).Append(#10);
-  for var move: TTextMove in fRules do
-    aTo.Append(move.Text).Append(#10);
 end;
 
 // why one naming the sheet does not read, '' when all do
@@ -1095,129 +920,6 @@ begin
     handler.fMap := fMap;
     handler.fFormulaMap := fFormulaMap;
   end;
-end;
-
-constructor TExtensionsHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited;
-  fMoves := TList<TKeptMove>.Create;
-  fUnknown := TList<integer>.Create;
-end;
-
-destructor TExtensionsHandler.Destroy;
-begin
-  fUnknown.Free;
-  fMoves.Free;
-  inherited;
-end;
-
-type
-  // an extension's URI as the walk knows it: Why - refused, '' - it names no cells
-  TKnownExtension = record
-    Uri, Why: string;
-  end;
-
-const
-  cExtensions: array[0 .. 5] of TKnownExtension = (
-    (Uri: '{78C0D931-6437-407d-A8EE-F0AAD7539E65}'; Why: 'Excel 2010''s conditional formats (data bars, icon sets)'),
-    (Uri: '{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}'; Why: 'Excel 2010''s data validation (lists from other sheets)'),
-    (Uri: '{05C60535-1F16-4fd2-B633-F4F36F0B64E0}'; Why: 'sparklines'),
-    (Uri: '{A8765BA9-456A-4dab-B4F3-ACF838C121DE}'; Why: ''), // slicers
-    (Uri: '{3A4CF648-6AED-40f4-86FF-DC5316D8AED3}'; Why: ''), // tables' slicers
-    (Uri: '{7E03D99C-DC04-49d9-9315-930204A7B6E9}'; Why: '')); // timelines
-
-// rows or columns moved: why one of the sheet's extensions naming cells refuses; those it does not know into fUnknown
-function TExtensionsHandler.PlanSheet: string;
-begin
-  Result := '';
-  var objects: TWorksheetE := fStore.Objects(False);
-  if not objects.IsPresent('ExtLst') then
-    Exit;
-  var extensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList := objects.ExtLst.Ext;
-  for var index := 0 to extensions.Count - 1 do
-  begin
-    var known: integer := High(cExtensions);
-    while (known >= 0) and not SameText(cExtensions[known].Uri, extensions[index].Uri) do
-      Dec(known);
-    if known < 0 then
-      fUnknown.Add(index)
-    else if cExtensions[known].Why <> '' then
-      Exit(cExtensions[known].Why + ', which Calcite does not move yet');
-  end;
-end;
-
-// the extensions it does not know kept or dropped, the walk's notes telling which
-procedure TExtensionsHandler.ApplySheet;
-begin
-  if fUnknown.Count = 0 then
-    Exit;
-  var objects: TWorksheetE := fStore.Objects(fWalk.fUnknownExtensions = ueDrop);
-  var extensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList := objects.ExtLst.Ext;
-  var notes: TArray<string> := nil; // in the sheet's order, after what other sheets noted
-  for var i := fUnknown.Count - 1 downto 0 do
-    if fWalk.fUnknownExtensions = ueDrop then
-    begin
-      notes := [Format('an extension Calcite does not know (%s) dropped', [extensions[fUnknown[i]].Uri])] + notes;
-      extensions.Delete(fUnknown[i]);
-    end
-    else
-      notes := [Format('an extension Calcite does not know (%s) kept as it was: its references may not have moved',
-        [extensions[fUnknown[i]].Uri])] + notes;
-  fWalk.fNotes.AddRange(notes);
-  if extensions.Count = 0 then
-    objects.Clear('ExtLst');
-end;
-
-// the sheet's own extensions first, then the other sheets' formulas naming it: why one refuses, '' when none
-function TExtensionsHandler.Plan: string;
-begin
-  if not fFormulaMap.SheetGone then
-  begin
-    Result := PlanSheet;
-    if Result <> '' then
-      Exit;
-  end;
-  for var sheet: TXlsxWalkSheet in fWalk.fSheets do
-  begin
-    if sheet = fSheet then
-      Continue;
-    var objects: TWorksheetE := sheet.fStore.Objects(False);
-    if not objects.IsPresent('ExtLst') then
-      Continue;
-    for var extension: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCT in objects.ExtLst.Ext do
-      for var index := 0 to extension.XmlUnknown.Count - 1 do
-      begin
-        var move: TKeptMove := Default(TKeptMove);
-        var why: string := '';
-        if not MappedKeptXml(extension.XmlUnknown[index].Xml, fFormulaMap, move.Text, why) then
-          Exit(Format('a formula of %s''s extensions does not read: %s', [sheet.fName, why]));
-        if move.Text = extension.XmlUnknown[index].Xml then
-          Continue;
-        move.Sheet := sheet;
-        move.Extension := extension;
-        move.Index := index;
-        fMoves.Add(move);
-      end;
-  end;
-  Result := '';
-end;
-
-procedure TExtensionsHandler.Apply;
-begin
-  ApplySheet;
-  for var move: TKeptMove in fMoves do
-  begin
-    move.Sheet.fStore.Objects(True);
-    var item: TXmliteUnknown := move.Extension.XmlUnknown[move.Index];
-    item.Xml := move.Text;
-    move.Extension.XmlUnknown[move.Index] := item;
-  end;
-end;
-
-procedure TExtensionsHandler.Written(aTo: TStringBuilder);
-begin
-  for var move: TKeptMove in fMoves do
-    aTo.Append(move.Text).Append(#10);
 end;
 
 constructor TLocalNamesHandler.Create(aWalk: TXlsxWalk);
