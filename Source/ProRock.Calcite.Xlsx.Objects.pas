@@ -190,10 +190,90 @@ type
     procedure Written; override;
   end;
 
+  // grown by a row or column inserted right after them
+  TFormattingPlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  end;
+
+  // grown by a row or column inserted right after them
+  TValidationPlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // hyperlinks
+  TLinkPlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // the green corners switched off
+  TIgnoredErrorPlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // the ranges a protected sheet lets edit
+  TProtectedRangePlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // page breaks: each a whole row
+  TRowBreakPlaces = class(TXlsxPlaces)
+  protected
+    function ByRows: boolean; virtual;
+    function Breaks(aEdit: boolean): TPageBreakCT;
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // each a whole column
+  TColumnBreakPlaces = class(TRowBreakPlaces)
+  protected
+    function ByRows: boolean; override;
+  end;
+
+  // the frozen rows and columns of each view, never fewer than one
+  TPanePlaces = class(TXlsxPlaces)
+  private
+    procedure Split(aPlace: TPlace; aRows, aColumns: integer);
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  end;
+
+  // the sheet's used area, A1 when nothing of it is left
+  TDimensionPlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  end;
+
   // the elements whose addresses go through ProRock.Calcite.Places (Places in cElements)
   TPlacesHandler = class(TXlsxHandler)
   private
     fRun: TPlacesRun;
+    function Change: TSheetChange;
   public
     destructor Destroy; override;
     function Plan: string; override;
@@ -207,14 +287,14 @@ const
   // CT_Worksheet's elements in the schema's order; the coverage test holds the list to the schema
   cElements: array[0 .. 38] of TKnownKind = (
     (Name: 'SheetPr'; Handler: nil; Why: ''),
-    (Name: 'Dimension'; Handler: TDimensionHandler; Why: ''),
-    (Name: 'SheetViews'; Handler: TPanesHandler; Why: ''),
+    (Name: 'Dimension'; Handler: TPlacesHandler; Why: ''; Places: TDimensionPlaces),
+    (Name: 'SheetViews'; Handler: TPlacesHandler; Why: ''; Places: TPanePlaces),
     (Name: 'SheetFormatPr'; Handler: nil; Why: ''),
     (Name: 'Cols'; Handler: TCellsHandler; Why: ''),
     (Name: 'SheetData'; Handler: TCellsHandler; Why: ''),
     (Name: 'SheetCalcPr'; Handler: nil; Why: ''),
     (Name: 'SheetProtection'; Handler: nil; Why: ''),
-    (Name: 'ProtectedRanges'; Handler: TProtectedRangesHandler; Why: ''),
+    (Name: 'ProtectedRanges'; Handler: TPlacesHandler; Why: ''; Places: TProtectedRangePlaces),
     (Name: 'Scenarios'; Handler: nil; Why: 'scenarios'),
     (Name: 'AutoFilter'; Handler: TAutoFilterHandler; Why: ''),
     (Name: 'SortState'; Handler: TSortHandler; Why: ''),
@@ -222,18 +302,18 @@ const
     (Name: 'CustomSheetViews'; Handler: nil; Why: 'custom views'),
     (Name: 'MergeCells'; Handler: TPlacesHandler; Why: ''; Places: TMergePlaces),
     (Name: 'PhoneticPr'; Handler: nil; Why: ''),
-    (Name: 'ConditionalFormatting'; Handler: TConditionalAreasHandler; Why: ''),
-    (Name: 'DataValidations'; Handler: TValidationAreasHandler; Why: ''),
-    (Name: 'Hyperlinks'; Handler: THyperlinksHandler; Why: ''),
+    (Name: 'ConditionalFormatting'; Handler: TPlacesHandler; Why: ''; Places: TFormattingPlaces),
+    (Name: 'DataValidations'; Handler: TPlacesHandler; Why: ''; Places: TValidationPlaces),
+    (Name: 'Hyperlinks'; Handler: TPlacesHandler; Why: ''; Places: TLinkPlaces),
     (Name: 'PrintOptions'; Handler: nil; Why: ''),
     (Name: 'PageMargins'; Handler: nil; Why: ''),
     (Name: 'PageSetup'; Handler: nil; Why: ''),
     (Name: 'HeaderFooter'; Handler: nil; Why: ''),
-    (Name: 'RowBreaks'; Handler: TPageBreaksHandler; Why: ''),
-    (Name: 'ColBreaks'; Handler: TPageBreaksHandler; Why: ''),
+    (Name: 'RowBreaks'; Handler: TPlacesHandler; Why: ''; Places: TRowBreakPlaces),
+    (Name: 'ColBreaks'; Handler: TPlacesHandler; Why: ''; Places: TColumnBreakPlaces),
     (Name: 'CustomProperties'; Handler: nil; Why: ''),
     (Name: 'CellWatches'; Handler: nil; Why: 'watched cells'),
-    (Name: 'IgnoredErrors'; Handler: TIgnoredErrorsHandler; Why: ''),
+    (Name: 'IgnoredErrors'; Handler: TPlacesHandler; Why: ''; Places: TIgnoredErrorPlaces),
     (Name: 'SmartTags'; Handler: nil; Why: 'smart tags'),
     (Name: 'Drawing'; Handler: TDrawingsHandler; Why: ''),
     (Name: 'LegacyDrawing'; Handler: TNotesHandler; Why: ''),
@@ -318,9 +398,7 @@ const
   // the plan orders: the first why is the refusal; an insert's or delete's lists by address last, they apply in this order
   cShift: array[0 .. 10] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
     TExtensionsHandler, TPartsHandler, TNotesHandler, TDrawingsHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
-  cLists: array[0 .. 10] of TXlsxHandlerClass = (TPlacesHandler, TConditionalAreasHandler, TValidationAreasHandler,
-    THyperlinksHandler, TAutoFilterHandler, TSortHandler, TIgnoredErrorsHandler, TProtectedRangesHandler,
-    TPageBreaksHandler, TPanesHandler, TDimensionHandler);
+  cLists: array[0 .. 2] of TXlsxHandlerClass = (TPlacesHandler, TAutoFilterHandler, TSortHandler);
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
     TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotsHandler, TLocalNamesHandler);
@@ -1756,21 +1834,296 @@ begin
     sheet.MergeCells.Count := sheet.MergeCells.MergeCell.Count;
 end;
 
+procedure TFormattingPlaces.List;
+begin
+  var formats: TConditionalFormattingCTList := fStore.Objects(False).ConditionalFormatting;
+  for var index: integer := 0 to formats.Count - 1 do
+    Add(index, formats[index].Sqref, TAreaRule.arFormat);
+end;
+
+procedure TFormattingPlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).ConditionalFormatting[aPlace.Item].Sqref := aPlace.Address;
+end;
+
+procedure TFormattingPlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).ConditionalFormatting.Delete(aPlace.Item);
+end;
+
+procedure TValidationPlaces.List;
+begin
+  var validations: TDataValidationCTList := fStore.Objects(False).DataValidations.DataValidation;
+  for var index: integer := 0 to validations.Count - 1 do
+    Add(index, validations[index].Sqref, TAreaRule.arFormat);
+end;
+
+procedure TValidationPlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).DataValidations.DataValidation[aPlace.Item].Sqref := aPlace.Address;
+end;
+
+procedure TValidationPlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).DataValidations.DataValidation.Delete(aPlace.Item);
+end;
+
+procedure TValidationPlaces.Written;
+begin
+  var sheet: TWorksheetE := fStore.Objects(True);
+  if sheet.DataValidations.DataValidation.Count = 0 then
+    sheet.Clear('DataValidations')
+  else if sheet.DataValidations.Present[@sheet.DataValidations.Count] then
+    sheet.DataValidations.Count := sheet.DataValidations.DataValidation.Count;
+end;
+
+procedure TLinkPlaces.List;
+begin
+  var links: THyperlinkCTList := fStore.Objects(False).Hyperlinks.Hyperlink;
+  for var index: integer := 0 to links.Count - 1 do
+    Add(index, links[index].Ref, TAreaRule.arPlain);
+end;
+
+procedure TLinkPlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).Hyperlinks.Hyperlink[aPlace.Item].Ref := aPlace.Address;
+end;
+
+procedure TLinkPlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).Hyperlinks.Hyperlink.Delete(aPlace.Item);
+end;
+
+procedure TLinkPlaces.Written;
+begin
+  var sheet: TWorksheetE := fStore.Objects(True);
+  if sheet.Hyperlinks.Hyperlink.Count = 0 then
+    sheet.Clear('Hyperlinks');
+end;
+
+procedure TIgnoredErrorPlaces.List;
+begin
+  var errors: TIgnoredErrorCTList := fStore.Objects(False).IgnoredErrors.IgnoredError;
+  for var index: integer := 0 to errors.Count - 1 do
+    Add(index, errors[index].Sqref, TAreaRule.arPlain);
+end;
+
+procedure TIgnoredErrorPlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).IgnoredErrors.IgnoredError[aPlace.Item].Sqref := aPlace.Address;
+end;
+
+procedure TIgnoredErrorPlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).IgnoredErrors.IgnoredError.Delete(aPlace.Item);
+end;
+
+procedure TIgnoredErrorPlaces.Written;
+begin
+  var sheet: TWorksheetE := fStore.Objects(True);
+  if sheet.IgnoredErrors.IgnoredError.Count = 0 then
+    sheet.Clear('IgnoredErrors');
+end;
+
+procedure TProtectedRangePlaces.List;
+begin
+  var ranges: TProtectedRangeCTList := fStore.Objects(False).ProtectedRanges.ProtectedRange;
+  for var index: integer := 0 to ranges.Count - 1 do
+    Add(index, ranges[index].Sqref, TAreaRule.arPlain);
+end;
+
+procedure TProtectedRangePlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).ProtectedRanges.ProtectedRange[aPlace.Item].Sqref := aPlace.Address;
+end;
+
+procedure TProtectedRangePlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).ProtectedRanges.ProtectedRange.Delete(aPlace.Item);
+end;
+
+procedure TProtectedRangePlaces.Written;
+begin
+  var sheet: TWorksheetE := fStore.Objects(True);
+  if sheet.ProtectedRanges.ProtectedRange.Count = 0 then
+    sheet.Clear('ProtectedRanges');
+end;
+
+function TRowBreakPlaces.ByRows: boolean;
+begin
+  Result := True;
+end;
+
+function TColumnBreakPlaces.ByRows: boolean;
+begin
+  Result := False;
+end;
+
+function TRowBreakPlaces.Breaks(aEdit: boolean): TPageBreakCT;
+begin
+  if ByRows then
+    Result := fStore.Objects(aEdit).RowBreaks
+  else
+    Result := fStore.Objects(aEdit).ColBreaks;
+end;
+
+// its first line is the break: exact at the sheet's end too
+procedure TRowBreakPlaces.List;
+begin
+  var items: TBreakCTList := Breaks(False).Brk;
+  for var index: integer := 0 to items.Count - 1 do
+  begin
+    var line: integer := items[index].Id;
+    if ByRows and (line >= 1) and (line <= TUtility.cMaxRow) then
+      Add(index, TArea.Make(line, 1, line, TUtility.cMaxColumn), TAreaRule.arPlain)
+    else if not ByRows and (line >= 1) and (line <= TUtility.cMaxColumn) then
+      Add(index, TArea.Make(1, line, TUtility.cMaxRow, line), TAreaRule.arPlain);
+  end;
+end;
+
+procedure TRowBreakPlaces.Moved(aPlace: TPlace);
+begin
+  var item: TBreakCT := Breaks(True).Brk[aPlace.Item];
+  if ByRows then
+    item.Id := aPlace.Now.Top
+  else
+    item.Id := aPlace.Now.Left;
+end;
+
+procedure TRowBreakPlaces.Gone(aPlace: TPlace);
+begin
+  Breaks(True).Brk.Delete(aPlace.Item);
+end;
+
+procedure TRowBreakPlaces.Written;
+begin
+  var page: TPageBreakCT := Breaks(True);
+  if page.Brk.Count = 0 then
+  begin
+    if ByRows then
+      fStore.Objects(True).Clear('RowBreaks')
+    else
+      fStore.Objects(True).Clear('ColBreaks');
+    Exit;
+  end;
+  if page.Present[@page.Count] then
+    page.Count := page.Brk.Count;
+  if not page.Present[@page.ManualBreakCount] then
+    Exit;
+  var manual: integer := 0;
+  for var item: TBreakCT in page.Brk do
+    if item.Man then
+      Inc(manual);
+  page.ManualBreakCount := manual;
+end;
+
+// two numbers a view: its rows, its columns
+procedure TPanePlaces.List;
+begin
+  var views: TSheetViewCTList := fStore.Objects(False).SheetViews.SheetView;
+  for var index: integer := 0 to views.Count - 1 do
+  begin
+    if not views[index].IsPresent('Pane') or not (views[index].Pane.State in [stpsFrozen, stpsFrozenSplit]) then
+      Continue;
+    var rows: integer := Trunc(views[index].Pane.YSplit);
+    var columns: integer := Trunc(views[index].Pane.XSplit);
+    if rows > 0 then
+      Add(index * 2, TArea.Make(1, 1, rows, TUtility.cMaxColumn), TAreaRule.arPlain);
+    if columns > 0 then
+      Add(index * 2 + 1, TArea.Make(1, 1, TUtility.cMaxRow, columns), TAreaRule.arPlain);
+  end;
+end;
+
+// the first cell shown under them goes along by as much
+procedure TPanePlaces.Split(aPlace: TPlace; aRows, aColumns: integer);
+begin
+  var pane: TPaneCT := fStore.Objects(True).SheetViews.SheetView[aPlace.Item div 2].Pane;
+  var at: TArea;
+  var shown: boolean := TArea.TryParse(pane.TopLeftCell, at);
+  if Odd(aPlace.Item) then
+  begin
+    pane.XSplit := aColumns;
+    at.Left := Max(1, at.Left + aColumns - aPlace.Was.Right);
+  end
+  else
+  begin
+    pane.YSplit := aRows;
+    at.Top := Max(1, at.Top + aRows - aPlace.Was.Bottom);
+  end;
+  if shown then
+    pane.TopLeftCell := TUtility.CellName(at.Top, at.Left);
+end;
+
+procedure TPanePlaces.Moved(aPlace: TPlace);
+begin
+  Split(aPlace, aPlace.Now.Bottom, aPlace.Now.Right);
+end;
+
+procedure TPanePlaces.Gone(aPlace: TPlace);
+begin
+  Split(aPlace, 1, 1);
+end;
+
+procedure TDimensionPlaces.List;
+begin
+  Add(0, fStore.Objects(False).Dimension.Ref, TAreaRule.arMerged);
+end;
+
+procedure TDimensionPlaces.Moved(aPlace: TPlace);
+begin
+  fStore.Objects(True).Dimension.Ref := aPlace.Address;
+end;
+
+procedure TDimensionPlaces.Gone(aPlace: TPlace);
+begin
+  fStore.Objects(True).Dimension.Ref := 'A1';
+end;
+
 destructor TPlacesHandler.Destroy;
 begin
   fRun.Free;
   inherited;
 end;
 
+// TRAP: LikeBelow's rows know no table: the lists beside it take them in too, as the rows' formats do
+function TPlacesHandler.Change: TSheetChange;
+begin
+  Result := Default(TSheetChange);
+  Result.ByRows := fMap.ByRows;
+  Result.Inserted := fMap.Delta > 0;
+  Result.First := fMap.First;
+  Result.Count := fMap.Count;
+  if fMap.Totals <> '' then
+  begin
+    Result.Joins := TTablePart.tpTotals;
+    Result.Table.Left := fMap.TotalsLeft;
+    Result.Table.Right := fMap.TotalsRight;
+  end
+  else if fMap.LikeBelow and fMap.ByRows then
+  begin
+    Result.Joins := TTablePart.tpBody;
+    Result.Table.DataTop := fMap.First;
+    Result.Table.Left := 1;
+    Result.Table.Right := TUtility.cMaxColumn;
+  end
+  else
+    for var body: TTableBody in fMap.Bodies do
+      if body.Grows then
+      begin
+        Result.Joins := TTablePart.tpBody;
+        Result.Table.Top := body.Top;
+        Result.Table.DataTop := body.DataTop;
+        Result.Table.DataBottom := body.DataBottom;
+        Result.Table.Bottom := body.Bottom;
+        Result.Table.Left := body.Left;
+        Result.Table.Right := body.Right;
+      end;
+end;
+
 function TPlacesHandler.Plan: string;
 begin
   Result := '';
-  var change: TSheetChange;
-  change.ByRows := fMap.ByRows;
-  change.Inserted := fMap.Delta > 0;
-  change.First := fMap.First;
-  change.Count := fMap.Count;
-  fRun := TPlacesRun.Create(change);
+  fRun := TPlacesRun.Create(Change);
   var sheet: TWorksheetE := fStore.Objects(False);
   for var known: TKnownKind in cElements do
     if (known.Places <> nil) and sheet.IsPresent(known.Name) then

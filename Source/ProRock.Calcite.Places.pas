@@ -40,6 +40,17 @@ type
     function Holds(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
   end;
 
+  // the line that new ones are as: the one before them, the one after, none
+  TLineLook = (llBefore, llAfter, llNone);
+
+  // what new lines are as, for areas within Low..High across them (the file's numbers); beside those as the line before
+  TBandLook = record
+    Line: TLineLook;
+    Low, High: integer;
+    function LineFor(aAcrossFirst, aAcrossLast: integer): TLineLook;
+    function Same(const aOther: TBandLook): boolean;
+  end;
+
   // lines (rows, or columns) that kept together since the file, or new ones inserted together
   TBand = record
     // where its first line stands now
@@ -50,12 +61,16 @@ type
     Above, Below: integer;
     // new lines: the formulas' areas that hold them, nil: as Above and Below tell
     Areas: TArray<TAreaBounds>;
+    // new lines: the formats' areas that take them in
+    Look: TBandLook;
     function Next: integer; inline;
     // of its last line; a file's line is its own
     function LastAbove: integer;
     // of its first line
     function FirstBelow: integer;
     function SameAreas(const aOther: TBand): boolean;
+    // new lines: a format's area takes them in, the line they are as is in it
+    function LooksIn(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
   end;
 
   // the file's rows or columns as they stand now, and back; TRAP: after many moves not exact for areas to the sheet's last line
@@ -82,7 +97,8 @@ type
     constructor Create(aLimit: integer);
     destructor Destroy; override;
     // aGrown: the areas that take the new lines in besides those around them; aFirst from 1 to the limit
-    procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds> = nil);
+    procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds> = nil); overload;
+    procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds>; const aLook: TBandLook); overload;
     procedure Delete(aFirst, aCount: integer);
     // where the file's line stands now, 0: deleted or pushed off the sheet
     function Now(aFile: integer): integer;
@@ -100,9 +116,21 @@ type
     function Count: integer;
   end;
 
-  // a table's body that new rows join: its rows (Top its header, Bottom its totals, if shown) and columns before the insert, as now
+  // a table that new rows or columns join: its rows (Top its header, Bottom its totals, if shown) and columns before the insert, as now
   TJoinedPart = record
     Top, DataTop, DataBottom, Bottom, Left, Right: integer;
+  end;
+
+  // what of a table new rows or columns are, tpNone: nothing
+  TTablePart = (tpNone, tpBody, tpTotals);
+
+  // rows or columns inserted or deleted: Count of them at First
+  TSheetChange = record
+    ByRows, Inserted: boolean;
+    First, Count: integer;
+    // an insert: the part they join, and of which table
+    Joins: TTablePart;
+    Table: TJoinedPart;
   end;
 
   // a sheet's rows and columns: every address in the file as it is now
@@ -111,22 +139,19 @@ type
     fRows, fColumns: TBandMap;
     // the areas that grow with the part: in its columns, over all its data rows and nothing beyond it
     function GrownWith(const aPart: TJoinedPart): TAreaSet;
+    function LookOf(const aChange: TSheetChange): TBandLook;
   public
     constructor Create;
     destructor Destroy; override;
     // aJoined: the tables whose body the new rows join (none for columns)
     procedure Insert(aByRows: boolean; aFirst, aCount: integer; const aJoined: TArray<TJoinedPart> = nil);
     procedure Delete(aByRows: boolean; aFirst, aCount: integer);
+    // TRAP: the look alone of what an insert joins; a table's formulas do not grow by it yet
+    procedure Take(const aChange: TSheetChange);
     // an area in the file's numbers as it stands now, False: nothing of it is left
     function Moved(var aArea: TArea; aRule: TAreaRule): boolean;
     property Rows: TBandMap read fRows;
     property Columns: TBandMap read fColumns;
-  end;
-
-  // rows or columns inserted or deleted: Count of them at First
-  TSheetChange = record
-    ByRows, Inserted: boolean;
-    First, Count: integer;
   end;
 
   // one address of a feature through one change: where it stood, where it stands
@@ -136,15 +161,34 @@ type
     fRule: TAreaRule;
     fWas, fNow: TArea;
     fGone: boolean;
-    function Changed: boolean;
-    function GetAddress: string;
+    procedure Move(aMap: TSheetMap); virtual;
+    function Changed: boolean; virtual;
+    function GetAddress: string; virtual;
   public
     // the feature's own number for it
     property Item: integer read fItem;
+    // TRAP: empty for an address of several areas, which has Address alone
     property Was: TArea read fWas;
     property Now: TArea read fNow;
-    // Now as the file writes it
+    // as the file writes it
     property Address: string read GetAddress;
+  end;
+
+  // one of an address's areas as it is written; Place nil: it does not read and stays so
+  TAddressPiece = record
+    Text: string;
+    Place: TPlace;
+  end;
+
+  // an address of several areas (A1:B5 D7): gone with the last of them, the others stay as they are written
+  TAreasPlace = class(TPlace)
+  private
+    fPieces: TArray<TAddressPiece>;
+    procedure Move(aMap: TSheetMap); override;
+    function Changed: boolean; override;
+    function GetAddress: string; override;
+  public
+    destructor Destroy; override;
   end;
 
   // a feature's addresses on the changed sheet: it lists them and writes what it is told, it works out none itself
@@ -152,8 +196,9 @@ type
   private
     fItems: TObjectList<TPlace>;
   protected
-    // one that does not read as an address is left as it is
-    procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule);
+    // one area or several with spaces between; one that does not read as an address is left as it is
+    procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
+    procedure Add(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
     // Add for each address, the items in their order
     procedure List; virtual; abstract;
     // told from the last item to the first, only of those that changed
@@ -182,7 +227,7 @@ type
 
 implementation
 
-uses System.Math;
+uses System.SysUtils, System.Math;
 
 { TAreaBounds }
 
@@ -299,6 +344,20 @@ begin
     Result := Result or item.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast);
 end;
 
+{ TBandLook }
+
+function TBandLook.LineFor(aAcrossFirst, aAcrossLast: integer): TLineLook;
+begin
+  Result := TLineLook.llBefore;
+  if (aAcrossFirst >= Low) and (aAcrossLast <= High) then
+    Result := Line;
+end;
+
+function TBandLook.Same(const aOther: TBandLook): boolean;
+begin
+  Result := (Line = aOther.Line) and (Low = aOther.Low) and (High = aOther.High);
+end;
+
 { TBand }
 
 function TBand.Next: integer;
@@ -324,9 +383,22 @@ end;
 
 function TBand.SameAreas(const aOther: TBand): boolean;
 begin
-  Result := (Above = aOther.Above) and (Below = aOther.Below) and (Length(Areas) = Length(aOther.Areas));
+  Result := (Above = aOther.Above) and (Below = aOther.Below) and (Length(Areas) = Length(aOther.Areas)) and
+    Look.Same(aOther.Look);
   for var index: integer := 0 to High(Areas) do
     Result := Result and Areas[index].Contains(aOther.Areas[index]) and aOther.Areas[index].Contains(Areas[index]);
+end;
+
+function TBand.LooksIn(aFirst, aLast, aAcrossFirst, aAcrossLast: integer): boolean;
+begin
+  case Look.LineFor(aAcrossFirst, aAcrossLast) of
+    TLineLook.llBefore:
+      Result := (aFirst <= Above) and (Above <= aLast);
+    TLineLook.llAfter:
+      Result := (aFirst <= Below) and (Below <= aLast);
+  else
+    Result := False;
+  end;
 end;
 
 { TBandMap }
@@ -429,6 +501,11 @@ end;
 
 procedure TBandMap.Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds>);
 begin
+  Insert(aFirst, aCount, aGrown, Default(TBandLook));
+end;
+
+procedure TBandMap.Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds>; const aLook: TBandLook);
+begin
   var before: integer := IndexOf(aFirst - 1);
   // past the last band all lines are empty anyway
   if (aCount < 1) or (before = fBands.Count) then
@@ -436,6 +513,7 @@ begin
   var band: TBand := Default(TBand);
   band.First := aFirst;
   band.Count := aCount;
+  band.Look := aLook;
   band.Above := Source(aFirst - 1);
   band.Below := Below(aFirst);
   var after: integer := IndexOf(aFirst);
@@ -544,7 +622,8 @@ begin
     aHigh := Min(aHigh, aLast + offset);
     Exit(aLow <= aHigh);
   end;
-  Result := (aFirst <= aBand.Above) and ((aBand.Below <= aLast) or (aRule = TAreaRule.arFormat) and (aBand.Above <= aLast));
+  Result := (aFirst <= aBand.Above) and (aBand.Below <= aLast) or
+    (aRule = TAreaRule.arFormat) and aBand.LooksIn(aFirst, aLast, aAcrossFirst, aAcrossLast);
   if not Result and (aRule = TAreaRule.arFormula) then
     for var item: TAreaBounds in aBand.Areas do
       Result := Result or item.Holds(aFirst, aLast, aAcrossFirst, aAcrossLast);
@@ -645,15 +724,57 @@ begin
     fColumns.Delete(aFirst, aCount);
 end;
 
+// at the first line of a table's body as the line after them, a totals row as none
+function TSheetMap.LookOf(const aChange: TSheetChange): TBandLook;
+begin
+  Result := Default(TBandLook);
+  var table: TJoinedPart := aChange.Table;
+  var across: TBandMap := fColumns;
+  var first: integer := table.DataTop;
+  var low: integer := table.Left;
+  var high: integer := table.Right;
+  if not aChange.ByRows then
+  begin
+    across := fRows;
+    first := table.Left;
+    low := table.Top;
+    high := table.Bottom;
+  end;
+  if aChange.Joins = TTablePart.tpTotals then
+    Result.Line := TLineLook.llNone
+  else if (aChange.Joins = TTablePart.tpBody) and (aChange.First = first) then
+    Result.Line := TLineLook.llAfter
+  else
+    Exit;
+  Result.Low := across.Source(low - 1) + 1;
+  Result.High := across.Below(high + 1) - 1;
+end;
+
+procedure TSheetMap.Take(const aChange: TSheetChange);
+begin
+  if not aChange.Inserted then
+    Delete(aChange.ByRows, aChange.First, aChange.Count)
+  else if aChange.ByRows then
+    fRows.Insert(aChange.First, aChange.Count, nil, LookOf(aChange))
+  else
+    fColumns.Insert(aChange.First, aChange.Count, nil, LookOf(aChange));
+end;
+
 function TSheetMap.Moved(var aArea: TArea; aRule: TAreaRule): boolean;
 begin
   var now: TArea := aArea;
-  Result := fRows.Moved(now.Top, now.Bottom, aRule, aArea.Left, aArea.Right) and fColumns.Moved(now.Left, now.Right, aRule);
+  Result := fRows.Moved(now.Top, now.Bottom, aRule, aArea.Left, aArea.Right) and
+    fColumns.Moved(now.Left, now.Right, aRule, aArea.Top, aArea.Bottom);
   if Result then
     aArea := now;
 end;
 
 { TPlace }
+
+procedure TPlace.Move(aMap: TSheetMap);
+begin
+  fGone := not aMap.Moved(fNow, fRule);
+end;
 
 function TPlace.Changed: boolean;
 begin
@@ -664,6 +785,49 @@ end;
 function TPlace.GetAddress: string;
 begin
   Result := fNow.CellsAddress;
+end;
+
+{ TAreasPlace }
+
+destructor TAreasPlace.Destroy;
+begin
+  for var piece: TAddressPiece in fPieces do
+    piece.Place.Free;
+  inherited;
+end;
+
+procedure TAreasPlace.Move(aMap: TSheetMap);
+begin
+  fGone := True;
+  for var piece: TAddressPiece in fPieces do
+  begin
+    if piece.Place <> nil then
+      piece.Place.Move(aMap);
+    fGone := fGone and (piece.Place <> nil) and piece.Place.fGone;
+  end;
+end;
+
+function TAreasPlace.Changed: boolean;
+begin
+  Result := False;
+  for var piece: TAddressPiece in fPieces do
+    Result := Result or (piece.Place <> nil) and piece.Place.Changed;
+end;
+
+function TAreasPlace.GetAddress: string;
+begin
+  Result := '';
+  for var piece: TAddressPiece in fPieces do
+  begin
+    var text: string := piece.Text;
+    if (piece.Place <> nil) and piece.Place.fGone then
+      Continue;
+    if (piece.Place <> nil) and piece.Place.Changed then
+      text := piece.Place.Address;
+    if Result <> '' then
+      Result := Result + ' ';
+    Result := Result + text;
+  end;
 end;
 
 { TPlaces }
@@ -680,17 +844,51 @@ begin
   inherited;
 end;
 
+function PlaceAt(const aArea: TArea; aRule: TAreaRule): TPlace;
+begin
+  Result := TPlace.Create;
+  Result.fRule := aRule;
+  Result.fWas := aArea;
+  Result.fNow := aArea;
+end;
+
+// nil: aAddress does not read
+function Placed(const aAddress: string; aRule: TAreaRule): TPlace;
+begin
+  Result := nil;
+  var area: TArea;
+  if TArea.TryParse(aAddress, area) then
+    Result := PlaceAt(area, aRule);
+end;
+
 procedure TPlaces.Add(aItem: integer; const aAddress: string; aRule: TAreaRule);
 begin
-  var area: TArea;
-  if not TArea.TryParse(aAddress, area) then
+  var place: TPlace;
+  if Pos(' ', aAddress) = 0 then
+    place := Placed(aAddress, aRule)
+  else
+  begin
+    var areas: TAreasPlace := TAreasPlace.Create;
+    place := areas;
+    var texts: TArray<string> := aAddress.Split([' '], TStringSplitOptions.ExcludeEmpty);
+    SetLength(areas.fPieces, Length(texts));
+    for var index: integer := 0 to High(texts) do
+    begin
+      areas.fPieces[index].Text := texts[index];
+      areas.fPieces[index].Place := Placed(texts[index], aRule);
+    end;
+  end;
+  if place = nil then
     Exit;
-  var place: TPlace := TPlace.Create;
-  fItems.Add(place);
   place.fItem := aItem;
-  place.fRule := aRule;
-  place.fWas := area;
-  place.fNow := area;
+  fItems.Add(place);
+end;
+
+procedure TPlaces.Add(aItem: integer; const aArea: TArea; aRule: TAreaRule);
+begin
+  var place: TPlace := PlaceAt(aArea, aRule);
+  place.fItem := aItem;
+  fItems.Add(place);
 end;
 
 procedure TPlaces.Written;
@@ -704,10 +902,7 @@ begin
   inherited Create;
   fFeatures := TObjectList<TPlaces>.Create;
   fMap := TSheetMap.Create;
-  if aChange.Inserted then
-    fMap.Insert(aChange.ByRows, aChange.First, aChange.Count)
-  else
-    fMap.Delete(aChange.ByRows, aChange.First, aChange.Count);
+  fMap.Take(aChange);
 end;
 
 destructor TPlacesRun.Destroy;
@@ -722,7 +917,7 @@ begin
   fFeatures.Add(aPlaces);
   aPlaces.List;
   for var place: TPlace in aPlaces.fItems do
-    place.fGone := not fMap.Moved(place.fNow, place.fRule);
+    place.Move(fMap);
 end;
 
 procedure TPlacesRun.Apply;

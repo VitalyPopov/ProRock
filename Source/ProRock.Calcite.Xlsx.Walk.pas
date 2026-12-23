@@ -153,22 +153,6 @@ type
     procedure Written(aTo: TStringBuilder); override;
   end;
 
-  // the sheet's lists by address, one handler each
-  TConditionalAreasHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TValidationAreasHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  THyperlinksHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
   TAutoFilterHandler = class(TXlsxHandler)
   public
     function Plan: string; override;
@@ -176,31 +160,6 @@ type
   end;
 
   TSortHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TIgnoredErrorsHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TProtectedRangesHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TPageBreaksHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TPanesHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
-  TDimensionHandler = class(TXlsxHandler)
   public
     procedure Apply; override;
   end;
@@ -744,59 +703,6 @@ begin
   Result := aSort.SortCondition.Count > 0;
 end;
 
-// grown by a row or column inserted right after them
-procedure TConditionalAreasHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  for var i := sheet.ConditionalFormatting.Count - 1 downto 0 do
-  begin
-    var ref: string := fMap.MovedSqref(sheet.ConditionalFormatting[i].Sqref, True, TSheetEnd.sePinned);
-    if ref = '' then
-      sheet.ConditionalFormatting.Delete(i)
-    else
-      sheet.ConditionalFormatting[i].Sqref := ref;
-  end;
-end;
-
-// grown by a row or column inserted right after them
-procedure TValidationAreasHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if not sheet.IsPresent('DataValidations') then
-    Exit;
-  var validations: TDataValidationCTList := sheet.DataValidations.DataValidation;
-  for var i := validations.Count - 1 downto 0 do
-  begin
-    var ref: string := fMap.MovedSqref(validations[i].Sqref, True, TSheetEnd.sePinned);
-    if ref = '' then
-      validations.Delete(i)
-    else
-      validations[i].Sqref := ref;
-  end;
-  if validations.Count = 0 then
-    sheet.Clear('DataValidations')
-  else if sheet.DataValidations.Present[@sheet.DataValidations.Count] then
-    sheet.DataValidations.Count := validations.Count;
-end;
-
-procedure THyperlinksHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if not sheet.IsPresent('Hyperlinks') then
-    Exit;
-  var links: THyperlinkCTList := sheet.Hyperlinks.Hyperlink;
-  for var i := links.Count - 1 downto 0 do
-  begin
-    var ref: string := fMap.MovedSqref(links[i].Ref, False, TSheetEnd.sePinned);
-    if ref = '' then
-      links.Delete(i)
-    else
-      links[i].Ref := ref;
-  end;
-  if links.Count = 0 then
-    sheet.Clear('Hyperlinks');
-end;
-
 function TAutoFilterHandler.Plan: string;
 begin
   Result := '';
@@ -858,130 +764,6 @@ begin
   var sheet: TWorksheetE := fStore.Objects(True);
   if sheet.IsPresent('SortState') and not SortKept(sheet.SortState, fMap) then
     sheet.Clear('SortState');
-end;
-
-procedure TIgnoredErrorsHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if not sheet.IsPresent('IgnoredErrors') then
-    Exit;
-  var errors: TIgnoredErrorCTList := sheet.IgnoredErrors.IgnoredError;
-  for var i := errors.Count - 1 downto 0 do
-  begin
-    var ref: string := fMap.MovedSqref(errors[i].Sqref, False, TSheetEnd.sePinned);
-    if ref = '' then
-      errors.Delete(i)
-    else
-      errors[i].Sqref := ref;
-  end;
-  if errors.Count = 0 then
-    sheet.Clear('IgnoredErrors');
-end;
-
-procedure TProtectedRangesHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if not sheet.IsPresent('ProtectedRanges') then
-    Exit;
-  var ranges: TProtectedRangeCTList := sheet.ProtectedRanges.ProtectedRange;
-  for var i := ranges.Count - 1 downto 0 do
-  begin
-    var ref: string := fMap.MovedSqref(ranges[i].Sqref, False, TSheetEnd.sePinned);
-    if ref = '' then
-      ranges.Delete(i)
-    else
-      ranges[i].Sqref := ref;
-  end;
-  if ranges.Count = 0 then
-    sheet.Clear('ProtectedRanges');
-end;
-
-procedure TPageBreaksHandler.Apply;
-var
-  sheet: TWorksheetE;
-
-  procedure ShiftBreaks(aBreaks: TPageBreakCT; const aName: string);
-  begin
-    for var i := aBreaks.Brk.Count - 1 downto 0 do
-    begin
-      var id: integer := fMap.MovedIndex(aBreaks.Brk[i].Id);
-      if id = 0 then
-        aBreaks.Brk.Delete(i)
-      else
-        aBreaks.Brk[i].Id := id;
-    end;
-    if aBreaks.Brk.Count = 0 then
-      sheet.Clear(aName)
-    else
-    begin
-      if aBreaks.Present[@aBreaks.Count] then
-        aBreaks.Count := aBreaks.Brk.Count;
-      if aBreaks.Present[@aBreaks.ManualBreakCount] then
-      begin
-        var manual: integer := 0;
-        for var item: TBreakCT in aBreaks.Brk do
-          if item.Man then
-            Inc(manual);
-        aBreaks.ManualBreakCount := manual;
-      end;
-    end;
-  end;
-
-begin
-  sheet := fStore.Objects(True);
-  if fMap.ByRows and sheet.IsPresent('RowBreaks') then
-    ShiftBreaks(sheet.RowBreaks, 'RowBreaks');
-  if not fMap.ByRows and sheet.IsPresent('ColBreaks') then
-    ShiftBreaks(sheet.ColBreaks, 'ColBreaks');
-end;
-
-// never fewer than one row or column frozen
-procedure TPanesHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if not sheet.IsPresent('SheetViews') then
-    Exit;
-  var last: integer := fMap.Last;
-  for var view: TSheetViewCT in sheet.SheetViews.SheetView do
-    if view.IsPresent('Pane') and (view.Pane.State in [stpsFrozen, stpsFrozenSplit]) then
-    begin
-      var pane: TPaneCT := view.Pane;
-      var split: integer := Trunc(pane.XSplit);
-      if fMap.ByRows then
-        split := Trunc(pane.YSplit);
-      if (split = 0) or (fMap.First > split) then
-        Continue;
-      var moved: integer := split + fMap.Delta;
-      if fMap.Delta < 0 then
-        moved := Max(1, split - (Min(last, split) - fMap.First + 1));
-      var at: TArea;
-      if fMap.ByRows then
-      begin
-        pane.YSplit := moved;
-        if TArea.TryParse(pane.TopLeftCell, at) then
-          pane.TopLeftCell := TUtility.CellName(Max(1, at.Top + moved - split), at.Left);
-      end
-      else
-      begin
-        pane.XSplit := moved;
-        if TArea.TryParse(pane.TopLeftCell, at) then
-          pane.TopLeftCell := TUtility.CellName(at.Top, Max(1, at.Left + moved - split));
-      end;
-    end;
-end;
-
-procedure TDimensionHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if sheet.IsPresent('Dimension') then
-  begin
-    var area: TArea;
-    if TArea.TryParse(sheet.Dimension.Ref, area) then
-      if fMap.MovedArea(area) then
-        sheet.Dimension.Ref := area.CellsAddress
-      else
-        sheet.Dimension.Ref := 'A1';
-  end;
 end;
 
 // at '<': to the next start tag and past it; aName: an element with content, '' for an empty one; False: no more

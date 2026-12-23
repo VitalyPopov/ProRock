@@ -191,15 +191,13 @@ type
     // a row or column number the same way: 0 when deleted or pushed off the sheet
     function MovedIndex(aIndex: integer): integer;
     function MovedArea(var aArea: TArea; aGrowAfter: boolean = False; aEnd: TSheetEnd = TSheetEnd.seMerged): boolean;
-    // a list of areas (A1:B5 D7) the same way, those gone dropped: '' when none is left
+    // a list of areas (A1:B5 D7) the same way, those gone dropped: '' when none is left; aGrowAfter: rows alone
     function MovedSqref(const aSqref: string; aGrowAfter: boolean = False; aEnd: TSheetEnd = TSheetEnd.seMerged): string;
   private
     function MapFill(const aReference: TReference; out aText: string): boolean;
     function MovedEnd(var aValue: integer; aFixed: boolean): boolean;
     function MovedEnds(const aReference: TReference; var aLow, aHigh: integer; aLowFixed, aHighFixed: boolean): boolean;
     function GrowsWithTable(const aReference: TReference; aLow, aHigh: integer): boolean;
-    // aArea is in the rows of the table Grown names: LikeBelow's columns are for those alone
-    function InGrown(const aArea: TArea): boolean;
   end;
 
   TUtility = class abstract(ProRock.Xmlite.Utility.TUtility)
@@ -716,13 +714,6 @@ begin
     Result := MovedSpan(aArea.Left, aArea.Right, aGrowAfter, aEnd);
 end;
 
-function TReferenceMap.InGrown(const aArea: TArea): boolean;
-begin
-  Result := False;
-  for var body: TTableBody in Bodies do
-    Result := Result or body.Grows and (aArea.Top >= body.Top) and (aArea.Bottom <= body.Bottom);
-end;
-
 function TReferenceMap.MovedSqref(const aSqref: string; aGrowAfter: boolean; aEnd: TSheetEnd): string;
 begin
   Result := '';
@@ -730,21 +721,13 @@ begin
   begin
     var area: TArea;
     var text: string := item;
-    var parsed: boolean := TArea.TryParse(item, area);
-    var like: boolean := parsed and LikeBelow and (ByRows or InGrown(area));
-    if parsed then
-      if like and aGrowAfter and ByRows and (area.Top = First) then
+    if TArea.TryParse(item, area) then
+      if LikeBelow and aGrowAfter and (area.Top = First) then
       begin // the new rows are as its first one
         area.Bottom := Min(area.Bottom + Count, TUtility.cMaxRow);
         text := area.CellsAddress;
       end
-      else if like and aGrowAfter and not ByRows and (area.Left = First) then
-      begin
-        area.Right := Min(area.Right + Count, TUtility.cMaxColumn);
-        text := area.CellsAddress;
-      end
-      else if MovedArea(area, aGrowAfter and not like and
-        ((Totals = '') or (area.Left < TotalsLeft) or (area.Right > TotalsRight)), aEnd) then
+      else if MovedArea(area, aGrowAfter and not LikeBelow, aEnd) then
         text := area.CellsAddress
       else
         text := '';
