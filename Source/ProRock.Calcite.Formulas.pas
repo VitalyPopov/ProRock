@@ -28,9 +28,8 @@ type
       const aGoneTables: TArray<string> = nil): TFormulaMap; static;
     // tables of aSheet deleted with nothing moved
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
-    // the same for the formulas of a sheet, for the defined names; without them: for what stands on no sheet (a chart)
+    // the same for the formulas of a sheet; without it: for what stands on no sheet (a chart, a name)
     function ForSheet(const aName: string): TFormulaMap;
-    function ForNames: TFormulaMap;
     // whether the references after a prefix change: aPrefix as written before its !, '' for none
     function Changes(const aPrefix: string): boolean;
     // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
@@ -1513,12 +1512,6 @@ function TFormulaMap.ForSheet(const aName: string): TFormulaMap;
 begin
   Result := Self;
   Result.OnSheet := AnsiSameText(aName, Sheet);
-end;
-
-function TFormulaMap.ForNames: TFormulaMap;
-begin
-  Result := Self;
-  Result.InName := True;
 end;
 
 // a prefix's sheet names, its quotes undone

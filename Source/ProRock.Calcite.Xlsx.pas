@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Formulas, ProRock.Calcite.Aspects;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects;
 
 const
   // relationship types end in these names - Transitional and Strict differ only before them
@@ -137,11 +137,6 @@ type
     function EditWorkbook: TWorkbookE;
     function EditSharedStrings: TSstE;
     function EditStyles: TStyleSheetE;
-
-    // every defined name's text through aMap (by the names' index; nil: none); False with aWhy when one naming aMap's sheet does not read
-    function MappedNames(const aMap: TFormulaMap; out aChanged: TArray<string>; out aWhy: string): boolean;
-    // the names' texts MappedNames gave written, those that changed
-    procedure WriteNames(const aChanged: TArray<string>);
 
     property Package: TPackageOoxml read fPackage;
     property WorkbookPart: string read fWorkbookPart;
@@ -1518,48 +1513,6 @@ begin
         Result.Borders[side].Color := ColorOf(drawn.Color, 0);
     end;
   end;
-end;
-
-function TXlsxBook.MappedNames(const aMap: TFormulaMap; out aChanged: TArray<string>; out aWhy: string): boolean;
-begin
-  aWhy := '';
-  aChanged := nil;
-  var xml: TWorkbookE := nil;
-  if not fWorkbookPart.IsEmpty then
-    xml := fPackage.Part<TWorkbookE>(fWorkbookPart);
-  if (xml = nil) or not xml.IsPresent('DefinedNames') then
-    Exit(True);
-  var map: TFormulaMap := aMap.ForNames;
-  var names: TDefinedNameCTList := xml.DefinedNames.DefinedName;
-  SetLength(aChanged, names.Count);
-  for var index := 0 to names.Count - 1 do
-  begin
-    var text: string := DecodeText(names[index].XmlValue);
-    var why: string;
-    if not ShiftFormula(text, map, aChanged[index], why) then
-    begin // one not naming the sheet stays as it is
-      if TUtility.MayNameSheet(text, aMap.Sheet) then
-      begin
-        aWhy := Format('the defined name %s does not read: %s', [names[index].Name, why]);
-        Exit(False);
-      end;
-      aChanged[index] := text;
-    end;
-  end;
-  Result := True;
-end;
-
-procedure TXlsxBook.WriteNames(const aChanged: TArray<string>);
-begin
-  if aChanged = nil then
-    Exit;
-  var names: TDefinedNameCTList := fPackage.Part<TWorkbookE>(fWorkbookPart).DefinedNames.DefinedName;
-  for var index := 0 to names.Count - 1 do
-    if aChanged[index] <> DecodeText(names[index].XmlValue) then
-    begin
-      names := fPackage.EditPart<TWorkbookE>(fWorkbookPart).DefinedNames.DefinedName;
-      names[index].XmlValue := EncodeText(aChanged[index]);
-    end;
 end;
 
 // what is built from the parts: the user may change them now

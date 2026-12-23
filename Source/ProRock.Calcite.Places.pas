@@ -197,6 +197,7 @@ type
     TFeature = record
       Places: TPlaces;
       Sheet: string;
+      Names: boolean; // the texts are defined names'
     end;
   private
     fChange: TSheetChange;
@@ -206,7 +207,7 @@ type
     fGoneNames: TArray<string>;
     // rows or columns move, or something is gone: the formulas are asked
     function Asks: boolean;
-    procedure Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked);
+    procedure Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked; aNames: boolean = False);
     procedure StartPlaces;
   public
     // aSheet: the changed sheet's name, as formulas write it
@@ -218,6 +219,8 @@ type
     procedure Add(aPlaces: TPlaces);
     // a feature's formulas alone: another sheet's, or what stands on none (a chart; aSheet '')
     procedure AddFormulas(aPlaces: TPlaces; const aSheet: string);
+    // the defined names' texts, on no sheet: a relative reference in one stays, it counts from the cell that uses the name
+    procedure AddNames(aPlaces: TPlaces);
     // after the last Add: the change as it will be made, one row shorter when a table keeps its first data row
     function Start: TSheetChange;
     // the first why of the features in their order, the formulas' after every address's; '' when none refuses
@@ -731,11 +734,12 @@ begin
   Result := (fChange.Count <> 0) or fFormulaMap.SheetGone or (fFormulaMap.GoneTables <> nil);
 end;
 
-procedure TPlacesRun.Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked);
+procedure TPlacesRun.Enlist(aPlaces: TPlaces; const aSheet: string; aAsked: TPlaces.TAsked; aNames: boolean);
 begin
   var feature: TFeature;
   feature.Places := aPlaces;
   feature.Sheet := aSheet;
+  feature.Names := aNames;
   fFeatures.Add(feature);
   aPlaces.fAsked := aAsked;
   if not Asks then
@@ -753,6 +757,11 @@ begin
   Enlist(aPlaces, aSheet, [paFormulas]);
   if aSheet <> '' then // that its addresses do not read is no reason there
     aPlaces.fWhy := '';
+end;
+
+procedure TPlacesRun.AddNames(aPlaces: TPlaces);
+begin
+  Enlist(aPlaces, '', [paFormulas], True);
 end;
 
 procedure TPlacesRun.StartPlaces;
@@ -796,6 +805,7 @@ begin
     for var feature: TFeature in fFeatures do
     begin
       map.OnSheet := feature.Sheet = map.Sheet; // the walk's own names, spelled the same
+      map.InName := feature.Names;
       feature.Places.Shift(map);
     end;
   Result := fChange;

@@ -429,7 +429,17 @@ type
     class function Reach: TFormulaReach; override;
   end;
 
-  // what goes through ProRock.Calcite.Places: the lines of cElements and cParts with its class
+  // the defined names, print areas and titles too
+  TNamePlaces = class(TXlsxPlaces)
+  protected
+    procedure List; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
+    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  end;
+
+  // what goes through ProRock.Calcite.Places: the lines of cElements and cParts with its class, the names
   TPlacesHandler = class(TXlsxHandler)
   private
     fRun: TPlacesRun;
@@ -437,6 +447,7 @@ type
     procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
     // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
     procedure AddBooks;
+    procedure AddNames;
   public
     destructor Destroy; override;
     // lists them, before the plan; the change as it will be made (a table keeps a row)
@@ -571,12 +582,12 @@ const
   {$ENDREGION}
 
   // the plan orders: the first why is the refusal
-  cShift: array[0 .. 5] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler,
-    TFormulasHandler, TNamesHandler);
+  cShift: array[0 .. 4] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler,
+    TFormulasHandler);
   // the local names last: they read what the others write
-  cDeleteSheet: array[0 .. 6] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TPlacesHandler, TNamesHandler,
+  cDeleteSheet: array[0 .. 5] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TPlacesHandler,
     TPivotCachesHandler, TLocalNamesHandler);
-  cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TPlacesHandler);
+  cDropTables: array[0 .. 1] of TXlsxHandlerClass = (TFormulasHandler, TPlacesHandler);
 
 type
   // an extension's URI as the walk knows it: Why - refused, '' - it names no cells
@@ -2392,6 +2403,36 @@ begin
     Result := Format('the formula %s of the chart %s does not read: %s', [aFormula.Was, part, aWhy]);
 end;
 
+procedure TNamePlaces.List;
+begin
+  if fBook.WorkbookPart = '' then
+    Exit;
+  var workbook: TWorkbookE := fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart);
+  if (workbook = nil) or not workbook.IsPresent('DefinedNames') then
+    Exit;
+  for var name: TDefinedNameCT in workbook.DefinedNames.DefinedName do
+    AddFormula(name, 0, DecodeText(name.XmlValue));
+end;
+
+procedure TNamePlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
+  TDefinedNameCT(aFormula.Owner).XmlValue := EncodeText(aFormula.Now);
+end;
+
+function TNamePlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+begin
+  Result := Format('the defined name %s does not read: %s', [TDefinedNameCT(aFormula.Owner).Name, aWhy]);
+end;
+
+procedure TNamePlaces.Moved(aPlace: TPlace);
+begin
+end;
+
+procedure TNamePlaces.Gone(aPlace: TPlace);
+begin
+end;
+
 destructor TPlacesHandler.Destroy;
 begin
   fRun.Free;
@@ -2457,6 +2498,11 @@ begin
     end;
 end;
 
+procedure TPlacesHandler.AddNames;
+begin
+  fRun.AddNames(TNamePlaces.Create(fBook, fSheet));
+end;
+
 function TPlacesHandler.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
 begin
   fRun := TPlacesRun.Create(aChange, fName);
@@ -2476,6 +2522,7 @@ begin
   end;
   if aChange.Count <> 0 then // no line moves: no formula changes
     AddBooks;
+  AddNames;
   Result := fRun.Start;
 end;
 
@@ -2491,6 +2538,7 @@ begin
           AddFormulas(kind, sheet);
   if aMap.SheetGone then
     AddBooks;
+  AddNames;
   fRun.Start;
 end;
 
@@ -2707,7 +2755,6 @@ begin
   Result := Planned;
   if Result <> '' then
     Exit;
-  Handler<TNamesHandler>.Apply;
   Handler<TFormulasHandler>.Apply;
   Handler<TPlacesHandler>.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do
@@ -2735,7 +2782,6 @@ begin
     Result := Planned;
     if Result <> '' then
       Exit;
-    Handler<TNamesHandler>.Apply;
     cells.Apply;
     fSheet.Store.Forget;
     formulas.Apply;
@@ -2755,7 +2801,6 @@ begin
   var deleted: TSheetHandler := Handler<TSheetHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var places: TPlacesHandler := Handler<TPlacesHandler>;
-  var names: TNamesHandler := Handler<TNamesHandler>;
   var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
   Mapped;
@@ -2763,10 +2808,9 @@ begin
   Result := Planned;
   if Result <> '' then
     Exit;
-  names.Apply;
-  localNames.Apply;
   formulas.Apply;
   places.Apply;
+  localNames.Apply; // after the names' texts: it frees names
   caches.Apply;
   deleted.Apply;
   fBook.ValueChanged;

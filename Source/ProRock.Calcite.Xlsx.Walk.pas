@@ -39,7 +39,7 @@ type
     constructor Create(aWalk: TXlsxWalk); virtual;
     function Plan: string; virtual;
     procedure Apply; virtual;
-    // the formulas' texts Apply writes, a line each: a name local to a deleted sheet that one names stays
+    // the texts of the formulas Apply changes, a line each: a name local to a deleted sheet that one names stays
     procedure Written(aTo: TStringBuilder); virtual;
   end;
 
@@ -129,17 +129,6 @@ type
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
-    function Plan: string; override;
-    procedure Apply; override;
-    procedure Written(aTo: TStringBuilder); override;
-  end;
-
-  // the defined names, print areas and titles too
-  TNamesHandler = class(TXlsxHandler)
-  private
-    fMapped: boolean;
-    fChanged: TArray<string>;
-  public
     function Plan: string; override;
     procedure Apply; override;
     procedure Written(aTo: TStringBuilder); override;
@@ -879,25 +868,8 @@ procedure TFormulasHandler.Written(aTo: TStringBuilder);
 begin
   for var list: TList<TFormulaMove> in fMoves do
     for var move: TFormulaMove in list do
-      aTo.Append(move.After).Append(#10);
-end;
-
-// why one naming the sheet does not read, '' when all do
-function TNamesHandler.Plan: string;
-begin
-  fMapped := fBook.MappedNames(fFormulaMap, fChanged, Result);
-end;
-
-procedure TNamesHandler.Apply;
-begin
-  if fMapped then
-    fBook.WriteNames(fChanged);
-end;
-
-procedure TNamesHandler.Written(aTo: TStringBuilder);
-begin
-  for var text: string in fChanged do
-    aTo.Append(text).Append(#10);
+      if move.After <> move.Before then // TRAP: a [0]!Name there before is the workbook's, not the sheet's
+        aTo.Append(move.After).Append(#10);
 end;
 
 // every handler's Plan in order: the first why, '' when none refuses
