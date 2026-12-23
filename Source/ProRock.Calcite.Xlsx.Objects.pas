@@ -31,18 +31,33 @@ type
     Places: TXlsxPlacesClass; // TPlacesHandler's: whose addresses it moves
   end;
 
+  // what a table's own operation says of its new column or row
+  TTableInput = record
+    ColumnName: string; // '': Excel's ColumnN
+    TakesInsertRow: boolean; // the empty table's insert row is the first of the new ones
+  end;
+
+  // what Excel does with cells and what stands on them: moves their rows or columns, clears them, sorts their rows
+  TCellsAct = (caMove, caClear, caSort);
+
   // the walk with its handlers: the orders they plan and apply in
   TXlsxRun = class(TXlsxWalk)
   private
     function Handler<T: TXlsxHandler>: T;
     // a run's handlers for aSheet and what it does; they live as long as it
     procedure Open(aSheet: TXlsxWalkSheet; const aMap: TReferenceMap; const aKinds: array of TXlsxHandlerClass);
-    function Shift: string;
+    function Shift(const aInput: TTableInput): string;
     function SheetGone: string;
     function TablesGone: string;
+    // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
+    function Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
   public
     // rows or columns of aSheet inserted or deleted: why when refused, nothing changed then
-    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
+    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string; overload;
+    // the same, aInput for the table that aChange joins
+    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string; overload;
+    // the first thing in aArea that goes with its cells in aAct, as 'a note (B2)'; '' when nothing does
+    function Standing(aSheet: TXlsxWalkSheet; const aArea: TArea; aAct: TCellsAct): string;
     // aSheet deleted; aSheets: the worksheets' names in order, its own among them. Why when refused, nothing changed then
     function DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
@@ -55,8 +70,6 @@ type
 
 // where a table's rows and columns stand
 function TableParts(const aTable: TXlsxTable): TJoinedPart;
-// the calculated columns' formulas into rows aFirst..aLast of the table's data rows aBody
-procedure FillTableRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aBody: TArea; aFirst, aLast: integer);
 
 implementation
 
@@ -279,6 +292,7 @@ type
   TTablePlaces = class(TXlsxPlaces)
   private
     fPlace: TTablePlace; // nil: gone
+    fInput: TTableInput; // empty for a table the change does not join
     procedure MoveColumns;
     function QueryOf(aEdit: boolean; out aQuery: TQueryTableE): boolean;
     procedure MoveQueryFields;
@@ -389,7 +403,7 @@ type
   public
     destructor Destroy; override;
     // lists them, before the plan; the change as it will be made (a table keeps a row)
-    function Start(const aChange: TSheetChange): TSheetChange;
+    function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
     function Plan: string; override;
     procedure Apply; override;
   end;
@@ -522,6 +536,24 @@ const
     TNamesHandler, TExtensionsHandler, TTableFormulasHandler, TPivotCachesHandler, TLocalNamesHandler);
   cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTableFormulasHandler);
 
+type
+  TThing = record
+    Places: TXlsxPlacesClass;
+    Name: string;
+    Acts: set of TCellsAct;
+  end;
+
+const
+  // the features that go with the cells they stand on, in the order they are named
+  cThings: array[0 .. 6] of TThing = (
+    (Places: TTablePlaces; Name: 'a table'; Acts: [TCellsAct.caMove]),
+    (Places: TPivotPlaces; Name: 'a pivot table'; Acts: [TCellsAct.caMove]),
+    (Places: TMergePlaces; Name: 'a merged area'; Acts: [TCellsAct.caMove]),
+    (Places: TLinkPlaces; Name: 'a hyperlink'; Acts: [TCellsAct.caMove, TCellsAct.caClear, TCellsAct.caSort]),
+    (Places: TFormattingPlaces; Name: 'a conditional format'; Acts: [TCellsAct.caMove, TCellsAct.caClear]),
+    (Places: TCommentPlaces; Name: 'a note'; Acts: [TCellsAct.caMove, TCellsAct.caClear, TCellsAct.caSort]),
+    (Places: TValidationPlaces; Name: 'a validation'; Acts: [TCellsAct.caMove]));
+
 function TableParts(const aTable: TXlsxTable): TJoinedPart;
 begin
   Result.Top := aTable.Area.Top;
@@ -532,6 +564,7 @@ begin
   Result.Right := aTable.Area.Right;
 end;
 
+// the calculated columns' formulas into rows aFirst..aLast of the table's data rows aBody
 procedure FillTableRows(aStore: TXlsxSheet; const aTable: TXlsxTable; const aBody: TArea; aFirst, aLast: integer);
 begin
   var columns: TTableColumnCTList := aTable.Table.TableColumns.TableColumn;
@@ -1770,18 +1803,18 @@ begin
   end;
   if fPlace.Joined = TTablePart.tpTotals then
   begin
-    if fPlace.Grown then
+    if fPlace.TotalsGone then
+      table.Clear(@table.TotalsRowCount)
+    else
     begin
       table.TotalsRowCount := 1;
       table.SetPresent(@table.TotalsRowCount);
-    end
-    else
-      table.Clear(@table.TotalsRowCount);
+    end;
     table.Clear(@table.TotalsRowShown);
   end
   else if fPlace.TotalsGone then
     DropTotals
-  else if fPlace.Grown then
+  else if fPlace.Grown or fInput.TakesInsertRow then
     table.Clear(@table.InsertRow);
   if fPlace.Emptied then
   begin
@@ -1795,7 +1828,7 @@ begin
   fPlace := nil;
 end;
 
-// the columns deleted, or the new ones with Excel's names: the first ColumnN the table does not have
+// the columns deleted, or the new ones by the operation's name or Excel's: the first ColumnN the table does not have
 procedure TTablePlaces.MoveColumns;
 begin
   var columns: TTableColumnCTList := fTable.Table.TableColumns.TableColumn;
@@ -1822,6 +1855,8 @@ begin
         Inc(id);
         column.Id := id;
         column.Name := 'Column' + IntToStr(number);
+        if fInput.ColumnName <> '' then
+          column.Name := EncodeText(fInput.ColumnName);
         names.Add(column.Name);
         columns.Insert(index - fPlace.Now.Left, column);
       end;
@@ -1932,11 +1967,13 @@ begin
   end;
   var table: TTableE := fTable.Table;
   var body: TArea := fPlace.Body;
-  if fPlace.Grown and fPlace.ByRows then
+  if fInput.TakesInsertRow then
+    FillTableRows(fStore, fTable, body, body.Top, fPlace.Added.Bottom)
+  else if fPlace.Grown and fPlace.ByRows then
     FillTableRows(fStore, fTable, body, Max(fPlace.Added.Top, body.Top), Min(fPlace.Added.Bottom, body.Bottom))
   else if fPlace.Grown and (table.HeaderRowCount > 0) then
     for var column: integer := fPlace.Added.Left to fPlace.Added.Right do
-      fStore.PutText(fPlace.Now.Top, column, table.TableColumns.TableColumn[column - fPlace.Now.Left].Name, True);
+      fStore.PutText(fPlace.Now.Top, column, DecodeText(string(table.TableColumns.TableColumn[column - fPlace.Now.Left].Name)), True);
   if not fPlace.Emptied then
     Exit;
   for var row: TRowCT in fStore.RowEntries(body.Top, body.Top) do
@@ -2346,25 +2383,42 @@ begin
   inherited;
 end;
 
-// the parts first, the sheet's and the workbook's, in the order of their refusals; a kind known by an element too is listed once
-function TPlacesHandler.Start(const aChange: TSheetChange): TSheetChange;
+// a part of the sheet's or the workbook's, or an element of the sheet's, has addresses of aKind
+function HasKind(aBook: TXlsxBook; aStore: TXlsxSheet; aKind: TXlsxPlacesClass): boolean;
+begin
+  Result := True;
+  var package: TPackageOoxml := aBook.Package;
+  for var index: integer := Low(cParts) to High(cParts) do // asked at every change: no line of the registry is copied
+    if (cParts[index].Places = aKind) and ((package.Relationships(aStore.Part, '/' + cParts[index].Name) <> nil) or
+      (package.Relationships(aBook.WorkbookPart, '/' + cParts[index].Name) <> nil)) then
+      Exit;
+  var sheet: TWorksheetE := aStore.Objects(False);
+  for var index: integer := Low(cElements) to High(cElements) do
+    if (cElements[index].Places = aKind) and sheet.IsPresent(cElements[index].Name) then
+      Exit;
+  Result := False;
+end;
+
+// the parts first, in the order of their refusals; a kind known by an element too is listed once
+function TPlacesHandler.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
 begin
   fRun := TPlacesRun.Create(aChange);
-  var package: TPackageOoxml := fBook.Package;
-  var sheet: TWorksheetE := fStore.Objects(False);
   var kinds: TList<TXlsxPlacesClass> := TList<TXlsxPlacesClass>.Create;
   try
     for var known: TKnownKind in cParts do
-      if (known.Places <> nil) and not kinds.Contains(known.Places) and
-        ((package.Relationships(fStore.Part, '/' + known.Name) <> nil) or
-        (package.Relationships(fBook.WorkbookPart, '/' + known.Name) <> nil)) then
+      if (known.Places <> nil) and not kinds.Contains(known.Places) then
         kinds.Add(known.Places);
     for var known: TKnownKind in cElements do
-      if (known.Places <> nil) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
+      if (known.Places <> nil) and not kinds.Contains(known.Places) then
         kinds.Add(known.Places);
     for var kind: TXlsxPlacesClass in kinds do
-      for var places: TXlsxPlaces in kind.All(fBook, fSheet) do
-        fRun.Add(places);
+      if HasKind(fBook, fStore, kind) then
+        for var places: TXlsxPlaces in kind.All(fBook, fSheet) do
+        begin
+          if (places is TTablePlaces) and (aChange.PartOf(places.fTable.Area) <> TTablePart.tpNone) then
+            TTablePlaces(places).fInput := aInput;
+          fRun.Add(places);
+        end;
   finally
     kinds.Free;
   end;
@@ -2445,13 +2499,54 @@ end;
 
 function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
 begin
+  Result := Run(aSheet, aChange, Default(TTableInput));
+end;
+
+function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
+begin
   fChange := aChange;
   Open(aSheet, Default(TReferenceMap), cShift);
   try
-    Result := Shift;
+    Result := Shift(aInput);
   finally
     FreeAndNil(fHandlers);
   end;
+end;
+
+function TXlsxRun.Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
+begin
+  Result := Default(TArea);
+  var features: TObjectList<TXlsxPlaces> := TObjectList<TXlsxPlaces>.Create;
+  try
+    features.AddRange(aKind.All(fBook, aSheet));
+    for var places: TXlsxPlaces in features do
+      if places is aKind then // TRAP: not a table's sort, a file's may be longer than its table
+        places.Look(aArea, Result);
+  finally
+    features.Free;
+  end;
+end;
+
+function TXlsxRun.Standing(aSheet: TXlsxWalkSheet; const aArea: TArea; aAct: TCellsAct): string;
+begin
+  var store: TXlsxSheet := aSheet.Store;
+  if aAct = TCellsAct.caMove then // the cells themselves
+  begin
+    var row, column: integer;
+    if store.FirstValue(aArea, row, column) <> nil then
+      Exit(Format('a cell (%s)', [TUtility.CellName(row, column)]));
+    for var kind: TAreaKind in [akArray, akSpill, akDataTable] do
+      for var area: TArea in store.AreasOver(kind, aArea) do
+        Exit(Format('%s (%s)', [IfThen(kind = akDataTable, 'a data table', 'an array formula'), area.CellsAddress]));
+  end;
+  Result := '';
+  for var thing: TThing in cThings do
+    if (Result = '') and (aAct in thing.Acts) and HasKind(fBook, store, thing.Places) then
+    begin
+      var found: TArea := Topmost(aSheet, thing.Places, aArea);
+      if found.Top > 0 then
+        Result := Format('%s (%s)', [thing.Name, found.CellsAddress]);
+    end;
 end;
 
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
@@ -2493,7 +2588,7 @@ begin
 end;
 
 // the places say the change as it will be, the map is made from the change, every handler plans, then they apply: the order matters
-function TXlsxRun.Shift: string;
+function TXlsxRun.Shift(const aInput: TTableInput): string;
 begin
   Result := '';
   var cells: TCellsHandler := Handler<TCellsHandler>;
@@ -2502,7 +2597,7 @@ begin
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
   var names: TNamesHandler := Handler<TNamesHandler>;
-  fChange := places.Start(fChange);
+  fChange := places.Start(fChange, aInput);
   if fChange.Inserted then
     fMap := TReferenceMap.Inserted(fSheet.Name, fChange.ByRows, fChange.First, fChange.Count)
   else
@@ -2523,7 +2618,7 @@ begin
     Handler<TExtensionsHandler>.Apply;
     tableFormulas.Apply; // before the tables fill their new rows
   end;
-  places.Apply; // when nothing is left to move too: a table's kept row
+  places.Apply; // when nothing moves too: a table's kept row, its totals row in place
   if fMap.Count <> 0 then
     charts.Apply;
   for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now

@@ -128,7 +128,7 @@ type
   // what of a table new rows or columns are, tpNone: nothing
   TTablePart = (tpNone, tpBody, tpTotals);
 
-  // rows or columns inserted or deleted: Count of them at First
+  // rows or columns inserted or deleted: Count of them at First; 0: nothing moves, a table alone changes by what Joins says
   TSheetChange = record
     ByRows, Inserted: boolean;
     First, Count: integer;
@@ -192,6 +192,8 @@ type
     function Deleted(aRow, aColumn: integer): boolean;
     function GetStartGone: boolean;
     function GetEndGone: boolean;
+    // aFound: the topmost area over aArea so far (Top 0: none), this one's when it is
+    procedure Look(const aArea: TArea; var aFound: TArea); virtual;
   public
     // the feature's own number for it
     property Item: integer read fItem;
@@ -230,6 +232,7 @@ type
     procedure Move(aMap: TSheetMap); override;
     function Changed: boolean; override;
     function GetAddress: string; override;
+    procedure Look(const aArea: TArea; var aFound: TArea); override;
   public
     destructor Destroy; override;
   end;
@@ -309,6 +312,8 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    // apart from a change: which of its addresses stands over aArea; aFound: the topmost so far (Top 0: none)
+    procedure Look(const aArea: TArea; var aFound: TArea);
   end;
 
   // one change through the sheet's features: Add lists a feature's addresses, Start finds where they will stand, Apply writes
@@ -1004,6 +1009,13 @@ begin
   Result := fNow.CellsAddress;
 end;
 
+procedure TPlace.Look(const aArea: TArea; var aFound: TArea);
+begin
+  if fWas.Overlaps(aArea) and ((aFound.Top = 0) or (fWas.Top < aFound.Top) or
+    (fWas.Top = aFound.Top) and (fWas.Left < aFound.Left)) then
+    aFound := fWas;
+end;
+
 function TPlace.RowNow(aIndex: integer): integer;
 begin
   Result := fMap.Rows.Now(fWas.Top + aIndex);
@@ -1064,6 +1076,13 @@ begin
   end;
 end;
 
+procedure TAreasPlace.Look(const aArea: TArea; var aFound: TArea);
+begin
+  for var piece: TAddressPiece in fPieces do
+    if piece.Place <> nil then
+      piece.Place.Look(aArea, aFound);
+end;
+
 { TTablePlace }
 
 // under a shown header alone: Excel keeps a row there, deletes a table without one
@@ -1079,7 +1098,9 @@ begin
   inherited;
   var change: TSheetChange := aMap.fChange;
   fJoined := change.PartOf(fWas);
-  if fGone or not change.Inserted or (fJoined = TTablePart.tpNone) then
+  if (fJoined = TTablePart.tpTotals) and (change.Count = 0) then // the row is shown or hidden where it stands
+    Inc(fNow.Bottom, IfThen(change.Inserted, 1, -1));
+  if fGone or not change.Inserted or (fJoined = TTablePart.tpNone) or (change.Count = 0) then
     Exit;
   if change.ByRows then
     fAtEdge := change.First = fWas.Bottom + 1
@@ -1097,7 +1118,7 @@ end;
 
 function TTablePlace.Changed: boolean;
 begin
-  Result := inherited or fEmptied;
+  Result := inherited or fEmptied or (fJoined <> TTablePart.tpNone);
 end;
 
 function TTablePlace.GetBody: TArea;
@@ -1108,7 +1129,7 @@ begin
     Exit;
   Dec(Result.Bottom, fParts.Bottom - fParts.DataBottom);
   if (fJoined = TTablePart.tpTotals) and fMap.fChange.Inserted then
-    Dec(Result.Bottom, fMap.fChange.Count);
+    Dec(Result.Bottom);
 end;
 
 function TTablePlace.GetAdded: TArea;
@@ -1130,7 +1151,7 @@ end;
 function TTablePlace.GetGrown: boolean;
 begin
   var change: TSheetChange := fMap.fChange;
-  if fGone or not change.Inserted then
+  if fGone or not change.Inserted or (change.Count = 0) then
     Result := False
   else if change.ByRows then
     Result := (change.First >= fNow.Top) and (change.First <= fNow.Bottom)
@@ -1145,7 +1166,8 @@ end;
 
 function TTablePlace.GetTotalsGone: boolean;
 begin
-  Result := not fGone and ByRows and (fParts.Bottom > fParts.DataBottom) and EndGone;
+  Result := not fGone and ByRows and (fParts.Bottom > fParts.DataBottom) and
+    (EndGone or (fJoined = TTablePart.tpTotals));
 end;
 
 { TInTablePlace }
@@ -1293,6 +1315,13 @@ end;
 
 procedure TPlaces.Written;
 begin
+end;
+
+procedure TPlaces.Look(const aArea: TArea; var aFound: TArea);
+begin
+  List;
+  for var place: TPlace in fItems do
+    place.Look(aArea, aFound);
 end;
 
 function TPlaces.Told: boolean;

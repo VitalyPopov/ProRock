@@ -3204,7 +3204,14 @@ begin
     keys[index].Descending := (index <= High(aOrders)) and (aOrders[index] = soDescending);
   end;
   var stale: boolean;
-  var why: string := TXlsxTables.Sort(fSheet.fWorkbook.fBook, fSheet.fStore, fId, keys, stale);
+  var why: string;
+  var mine: TXlsxWalkSheet;
+  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  try
+    why := TXlsxTables.Sort(walk, mine, fId, keys, stale);
+  finally
+    walk.Free;
+  end;
   if why <> '' then
     fSheet.RefuseChange('TableSort', Format('Table %s of %s not sorted: %s', [table.Name, fSheet.fName, why]));
   if stale then

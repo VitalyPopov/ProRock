@@ -45,7 +45,7 @@ type
     // the column with id aColumn made calculated by aText or with '' plain again; its cells are the caller's. Why when refused
     class function SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string; static;
     // Excel's sort of the rows, the first key the main one; aStale: sorted by formulas' results that may be stale. Why when refused
-    class function Sort(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aKeys: TArray<TSortKey>;
+    class function Sort(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aKeys: TArray<TSortKey>;
       out aStale: boolean): string; static;
   end;
 
@@ -382,50 +382,12 @@ begin
   Result := integer(id);
 end;
 
-// a hyperlink, a note or (aFormats) a conditional format in aArea: what it is and where; False when there is none
-function Attached(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea; aFormats: boolean; out aWhat, aWhere: string): boolean;
-
-  function Found(const aKind, aAddress: string): boolean;
-  begin
-    var area: TArea;
-    Result := TArea.TryParse(aAddress, area) and area.Overlaps(aArea);
-    if Result then
-    begin
-      aWhat := aKind;
-      aWhere := aAddress;
-    end;
-  end;
-
-begin
-  var sheet: TWorksheetE := aStore.Objects(False);
-  if sheet.IsPresent('Hyperlinks') then
-    for var link: THyperlinkCT in sheet.Hyperlinks.Hyperlink do
-      if Found('a hyperlink', link.Ref) then
-        Exit(True);
-  if aFormats then
-    for var formatting: TConditionalFormattingCT in sheet.ConditionalFormatting do
-      for var address: string in string(formatting.Sqref).Split([' ']) do
-        if Found('a conditional format', address) then
-          Exit(True);
-  for var relationship: TRelationshipOoxml in aBook.Package.Relationships(aStore.Part, cComments) do
-  begin
-    var comments: TCommentsE := aBook.Package.Part<TCommentsE>(relationship.Part);
-    if comments <> nil then
-      for var comment: TCommentCT in comments.CommentList.Comment do
-        if Found('a note', comment.Ref) then
-          Exit(True);
-  end;
-  Result := False;
-end;
-
 // what Excel clears with the table's cells and Calcite cannot clear yet, '' when there is none
-function ClearBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aArea: TArea): string;
+function ClearBlocker(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aArea: TArea): string;
 begin
-  var what, where: string;
-  if Attached(aBook, aStore, aArea, True, what, where) then
-    Result := Format('the table''s cells hold %s (%s): Excel clears it with them, Calcite does not yet', [what, where])
-  else
-    Result := '';
+  Result := aRun.Standing(aSheet, aArea, TCellsAct.caClear);
+  if Result <> '' then
+    Result := Format('the table''s cells hold %s: Excel clears it with them, Calcite does not yet', [Result]);
 end;
 
 // the area's cells as Excel's Clear leaves them: no value, the default format
@@ -456,7 +418,7 @@ begin
   var found: TXlsxTable;
   if not store.FindTable(aId, False, found) then
     Exit(cGone);
-  Result := ClearBlocker(aRun.Book, store, found.Area);
+  Result := ClearBlocker(aRun, aSheet, found.Area);
   if Result <> '' then
     Exit;
   var gone: TArray<string> := [found.Name];
@@ -471,68 +433,26 @@ begin
   store.Forget;
 end;
 
-// the first thing in aStrip a moved row would carry: what and where
-function ThingIn(aBook: TXlsxBook; aStore: TXlsxSheet; const aStrip: TArea; out aWhat, aWhere: string): boolean;
-const
-  cKinds: array[TAreaKind] of string = ('an array formula', 'an array formula', 'a data table', 'a table', '', 'a pivot table',
-    'a merged area');
-begin
-  Result := True;
-  var row, column: integer;
-  if aStore.FirstValue(aStrip, row, column) <> nil then
-  begin
-    aWhat := 'a cell';
-    aWhere := TUtility.CellName(row, column);
-    Exit;
-  end;
-  for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
-    if cKinds[kind] <> '' then
-      for var area: TArea in aStore.AreasOver(kind, aStrip) do
-      begin
-        aWhat := cKinds[kind];
-        aWhere := area.CellsAddress;
-        Exit;
-      end;
-  if Attached(aBook, aStore, aStrip, True, aWhat, aWhere) then
-    Exit;
-  var sheet: TWorksheetE := aStore.Objects(False);
-  var valid: TArea;
-  if sheet.IsPresent('DataValidations') then
-    for var validation: TDataValidationCT in sheet.DataValidations.DataValidation do
-      for var address: string in string(validation.Sqref).Split([' ']) do
-        if TArea.TryParse(address, valid) and valid.Overlaps(aStrip) then
-        begin
-          aWhat := 'a validation';
-          aWhere := address;
-          Exit;
-        end;
-  Result := False;
-end;
-
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
-function Beside(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aRow: integer;
+function Beside(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable; aRow: integer;
   aBottom: integer = TUtility.cMaxRow): string;
 begin
-  var what, where: string;
-  if (aTable.Area.Left > 1) and ThingIn(aBook, aStore, TArea.Make(aRow, 1, aBottom, aTable.Area.Left - 1), what, where) or
-    (aTable.Area.Right < TUtility.cMaxColumn) and ThingIn(aBook, aStore, TArea.Make(aRow, aTable.Area.Right + 1, aBottom,
-    TUtility.cMaxColumn), what, where) then
-    Result := Format('%s (%s)', [what, where])
-  else
-    Result := '';
+  Result := '';
+  if aTable.Area.Left > 1 then
+    Result := aRun.Standing(aSheet, TArea.Make(aRow, 1, aBottom, aTable.Area.Left - 1), TCellsAct.caMove);
+  if (Result = '') and (aTable.Area.Right < TUtility.cMaxColumn) then
+    Result := aRun.Standing(aSheet, TArea.Make(aRow, aTable.Area.Right + 1, aBottom, TUtility.cMaxColumn), TCellsAct.caMove);
 end;
 
 // the first thing above or under the table from aColumn on, as Beside tells it
-function Along(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aColumn: integer;
+function Along(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable; aColumn: integer;
   aRight: integer = TUtility.cMaxColumn): string;
 begin
-  var what, where: string;
-  if (aTable.Area.Top > 1) and ThingIn(aBook, aStore, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), what,
-    where) or (aTable.Area.Bottom < TUtility.cMaxRow) and ThingIn(aBook, aStore, TArea.Make(aTable.Area.Bottom + 1, aColumn,
-    TUtility.cMaxRow, aRight), what, where) then
-    Result := Format('%s (%s)', [what, where])
-  else
-    Result := '';
+  Result := '';
+  if aTable.Area.Top > 1 then
+    Result := aRun.Standing(aSheet, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), TCellsAct.caMove);
+  if (Result = '') and (aTable.Area.Bottom < TUtility.cMaxRow) then
+    Result := aRun.Standing(aSheet, TArea.Make(aTable.Area.Bottom + 1, aColumn, TUtility.cMaxRow, aRight), TCellsAct.caMove);
 end;
 
 // a column's name inside a structured reference's brackets, as the file holds it
@@ -616,6 +536,19 @@ begin
     end, False);
 end;
 
+// a totals row just shown: its cells by what the part holds for them
+procedure WriteTotals(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer);
+begin
+  var found: TXlsxTable;
+  if not aStore.FindTable(aId, True, found) then
+    Exit;
+  for var index := 0 to found.ColumnCount - 1 do
+  begin
+    WriteTotal(aBook, aStore, found, index);
+    TotalLook(aBook, aStore, found, index);
+  end;
+end;
+
 // aChange as one of aTable's own: what it inserts joins aPart
 function OfTable(const aTable: TXlsxTable; aPart: TTablePart; const aChange: TSheetChange): TSheetChange;
 begin
@@ -628,80 +561,45 @@ class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aI
   out aBeside: string): string;
 begin
   aBeside := '';
-  var book: TXlsxBook := aRun.Book;
   var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
   if not store.FindTable(aId, False, found) then
     Exit(cGone);
+  Result := '';
   if (found.DataBottom < found.Area.Bottom) = aShow then
-    Exit('');
+    Exit;
   if aShow and (found.Area.Bottom >= TUtility.cMaxRow) then
     Exit('the table reaches the sheet''s last row');
   var totals: TArea := TArea.Make(found.Area.Bottom, found.Area.Left, found.Area.Bottom, found.Area.Right);
-  var what, where: string;
-  var moves: boolean := (found.Area.Bottom < TUtility.cMaxRow) and ThingIn(book, store, TArea.Make(found.Area.Bottom + 1,
-    found.Area.Left, TUtility.cMaxRow, found.Area.Right), what, where);
-  if moves then
-  begin // Excel moves what is under the table in its columns; Calcite the whole sheet rows
-    if not aShow then
-    begin
-      Result := Beside(book, store, found, totals.Top, totals.Top);
-      if Result <> '' then
-        Exit(Format('beside its totals row is %s: what is under the table moves up with the whole sheet row, Calcite does ' +
-          'not move the table''s columns alone yet', [Result]));
-    end;
-    aBeside := Beside(book, store, found, found.Area.Bottom + 1);
-    var change: TSheetChange := TSheetChange.Delete(True, found.Area.Bottom, 1);
-    if aShow then
-      change := TSheetChange.Insert(True, found.Area.Bottom + 1, 1);
-    Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpTotals, change));
+  // Excel moves what is under the table in its columns, Calcite the whole sheet rows; with nothing there the row is taken in place
+  var under: string := '';
+  if found.Area.Bottom < TUtility.cMaxRow then
+    under := aRun.Standing(aSheet, TArea.Make(found.Area.Bottom + 1, found.Area.Left, TUtility.cMaxRow, found.Area.Right),
+      TCellsAct.caMove);
+  if not aShow and (under = '') then
+    Result := ClearBlocker(aRun, aSheet, totals)
+  else if not aShow then
+  begin
+    Result := Beside(aRun, aSheet, found, totals.Top, totals.Top);
     if Result <> '' then
-    begin
-      aBeside := '';
-      Exit;
-    end;
-    if not aShow then
-      Exit;
-    store.FindTable(aId, True, found);
-  end
-  else
-  begin
-    if not aShow then
-    begin
-      Result := ClearBlocker(book, store, totals);
-      if Result <> '' then
-        Exit;
-    end;
-    store.FindTable(aId, True, found);
-    var table: TTableE := found.Table;
-    if aShow then
-    begin
-      Inc(found.Area.Bottom);
-      table.TotalsRowCount := 1;
-      table.SetPresent(@table.TotalsRowCount);
-    end
-    else
-    begin
-      ClearCells(store, totals);
-      Dec(found.Area.Bottom);
-      table.Clear(@table.TotalsRowCount);
-    end;
-    table.Clear(@table.TotalsRowShown);
-    table.Ref := found.Area.CellsAddress;
-    store.Forget;
+      Result := Format('beside its totals row is %s: what is under the table moves up with the whole sheet row, Calcite does ' +
+        'not move the table''s columns alone yet', [Result]);
   end;
+  if Result <> '' then
+    Exit;
+  if under <> '' then
+    aBeside := Beside(aRun, aSheet, found, found.Area.Bottom + 1);
+  var change: TSheetChange := TSheetChange.Delete(True, totals.Top, Ord(under <> ''));
   if aShow then
-  begin
-    store.FindTable(aId, True, found);
-    for var index := 0 to found.ColumnCount - 1 do
-    begin
-      WriteTotal(book, store, found, index);
-      TotalLook(book, store, found, index);
-    end;
-    store.Forget;
-  end;
-  book.ValueChanged;
-  book.FormulaChanged;
+    change := TSheetChange.Insert(True, totals.Top + 1, Ord(under <> ''));
+  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpTotals, change));
+  if Result <> '' then
+    aBeside := ''
+  else if aShow then
+    WriteTotals(aRun.Book, store, aId)
+  else if under = '' then
+    ClearCells(store, totals);
+  store.Forget;
 end;
 
 class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
@@ -715,33 +613,22 @@ begin
     Exit(cGone);
   var count: integer := aCount;
   var at: integer := found.DataTop + aIndex - 1;
-  var taken: boolean := (found.DataTop <= found.DataBottom) and (store.TableRows(found) = 0); // the insert row is the first
-  if taken then
+  var input: TTableInput := Default(TTableInput);
+  input.TakesInsertRow := (found.DataTop <= found.DataBottom) and (store.TableRows(found) = 0);
+  if input.TakesInsertRow then
   begin
     Dec(count);
     Inc(at);
   end;
+  if found.Area.Bottom + count > TUtility.cMaxRow then
+    Exit('the table would pass the sheet''s last row');
+  if (at = found.Area.Top) and (at <= found.Area.Bottom) then
+    Exit('the table shows no header row: Calcite does not insert rows above its first row yet');
   if count > 0 then
-  begin
-    if found.Area.Bottom + count > TUtility.cMaxRow then
-      Exit('the table would pass the sheet''s last row');
-    if (at = found.Area.Top) and (at <= found.Area.Bottom) then
-      Exit('the table shows no header row: Calcite does not insert rows above its first row yet');
-    var moved: string := Beside(aRun.Book, store, found, at);
-    Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(True, at, count)));
-    if Result <> '' then
-      Exit;
-    aBeside := moved;
-  end;
-  if not taken then
-    Exit;
-  store.FindTable(aId, True, found);
-  found.Table.Clear(@found.Table.InsertRow);
-  FillTableRows(store, found, TArea.Make(found.DataTop, found.Area.Left, found.DataBottom, found.Area.Right), found.DataTop,
-    found.DataTop);
-  store.Forget;
-  aRun.Book.ValueChanged;
-  aRun.Book.FormulaChanged;
+    aBeside := Beside(aRun, aSheet, found, at);
+  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(True, at, count)), input);
+  if Result <> '' then
+    aBeside := '';
 end;
 
 class function TXlsxTables.DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
@@ -767,12 +654,12 @@ begin
   end;
   if gone > last then
     Exit(aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount)));
-  Result := Beside(aRun.Book, store, found, gone, last);
+  Result := Beside(aRun, aSheet, found, gone, last);
   if Result <> '' then
     Exit(Format('beside the rows is %s: it would go with the whole sheet rows, Calcite does not delete the table''s ' +
       'columns alone yet', [Result]));
   if last < TUtility.cMaxRow then
-    aBeside := Beside(aRun.Book, store, found, last + 1);
+    aBeside := Beside(aRun, aSheet, found, last + 1);
   Result := aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount));
   if Result <> '' then
     aBeside := '';
@@ -805,24 +692,18 @@ begin
   for var index := 0 to found.ColumnCount - 1 do
     aTaken := aTaken or (aName <> '') and AnsiSameText(found.ColumnName(index), aName);
   var at: integer := found.Area.Left + aIndex - 1;
-  var first: boolean := at = found.Area.Left;
-  var moved: string := Along(aRun.Book, store, found, at);
-  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(False, at, 1)));
+  aBeside := Along(aRun, aSheet, found, at);
+  var input: TTableInput := Default(TTableInput);
+  if not aTaken then
+    input.ColumnName := aName;
+  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpBody, TSheetChange.Insert(False, at, 1)), input);
   if Result <> '' then
+    aBeside := '';
+  if (Result <> '') or (at > found.Area.Left) then
     Exit;
-  aBeside := moved;
-  store.FindTable(aId, True, found);
-  if first then // Excel: the table's new first column is as its old first one, not as the column left of the table
-    for var row := found.Area.Top to found.Area.Bottom do
-      StyleCells(store, TArea.Make(row, at, row, at), store.EffectiveStyle(row, at + 1));
-  if (aName <> '') and not aTaken then
-  begin
-    found.Table.TableColumns.TableColumn[aIndex - 1].Name := EncodeText(aName);
-    if found.DataTop > found.Area.Top then
-      store.PutText(found.Area.Top, at, aName, True);
-  end;
-  store.Forget;
-  aRun.Book.ValueChanged;
+  // Excel: the table's new first column is as its old first one, not as the column left of the table
+  for var row := found.Area.Top to found.Area.Bottom do
+    StyleCells(store, TArea.Make(row, at, row, at), store.EffectiveStyle(row, at + 1));
 end;
 
 class function TXlsxTables.DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; out aBeside: string): string;
@@ -837,12 +718,12 @@ begin
   if found.ColumnCount = 1 then
     Exit('it is the table''s only column - delete the table');
   var at: integer := found.Area.Left + aIndex - 1;
-  Result := Along(aRun.Book, store, found, at, at);
+  Result := Along(aRun, aSheet, found, at, at);
   if Result <> '' then
     Exit(Format('above or under the column is %s: it would go with the whole sheet column, Calcite does not delete the table''s ' +
       'rows alone yet', [Result]));
   if at < TUtility.cMaxColumn then
-    aBeside := Along(aRun.Book, store, found, at + 1);
+    aBeside := Along(aRun, aSheet, found, at + 1);
   Result := aRun.Run(aSheet, TSheetChange.Delete(False, at, 1));
   if Result <> '' then
     aBeside := '';
@@ -936,17 +817,17 @@ type
   end;
 
 // what stands in the way of sorting the rows of aBody, '' when nothing does
-function SortBlocker(aBook: TXlsxBook; aStore: TXlsxSheet; const aBody: TArea): string;
+function SortBlocker(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aBody: TArea): string;
 begin
   Result := '';
-  for var merged: TArea in aStore.AreasOver(akMerge, aBody) do
+  for var merged: TArea in aSheet.Store.AreasOver(akMerge, aBody) do
     Exit(Format('the rows hold a merged area (%s)', [merged.CellsAddress]));
   for var kind: TAreaKind in [akArray, akSpill, akDataTable] do
-    for var formula: TArea in aStore.AreasOver(kind, aBody) do
+    for var formula: TArea in aSheet.Store.AreasOver(kind, aBody) do
       Exit(Format('the rows hold an array formula (%s): Calcite does not move one yet', [formula.CellsAddress]));
-  var what, where: string;
-  if Attached(aBook, aStore, aBody, False, what, where) then
-    Result := Format('the rows hold %s (%s): Excel moves it with its row, Calcite does not yet', [what, where]);
+  Result := aRun.Standing(aSheet, aBody, TCellsAct.caSort);
+  if Result <> '' then
+    Result := Format('the rows hold %s: Excel moves it with its row, Calcite does not yet', [Result]);
 end;
 
 // False: a formula with no result in the file
@@ -1157,34 +1038,36 @@ begin
   end;
 end;
 
-class function TXlsxTables.Sort(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aKeys: TArray<TSortKey>;
+class function TXlsxTables.Sort(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aKeys: TArray<TSortKey>;
   out aStale: boolean): string;
 begin
   aStale := False;
+  var book: TXlsxBook := aRun.Book;
+  var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
-  if not aStore.FindTable(aId, True, found) then
+  if not store.FindTable(aId, True, found) then
     Exit(cGone);
   var body: TArea := TArea.Make(found.DataTop, found.Area.Left, found.DataBottom, found.Area.Right);
-  Result := SortBlocker(aBook, aStore, body);
+  Result := SortBlocker(aRun, aSheet, body);
   if Result <> '' then
     Exit;
   var filtered: boolean := found.Table.IsPresent('AutoFilter') and (found.Table.AutoFilter.FilterColumn.Count > 0);
   var rows: TArray<TSortRow>;
   var formulas: boolean;
-  Result := SortRows(aStore, found, aKeys, filtered, rows, formulas);
+  Result := SortRows(store, found, aKeys, filtered, rows, formulas);
   if Result <> '' then
     Exit;
-  if not UnshareIn(aStore, body) then
+  if not UnshareIn(store, body) then
     Exit('a shared formula in the rows does not read');
-  aStale := formulas and (aBook.ValuesChanged or aBook.FormulasWritten);
+  aStale := formulas and (book.ValuesChanged or book.FormulasWritten);
   var targets: TArray<integer>;
   SetLength(targets, Length(rows));
   for var index := 0 to High(rows) do
     targets[index] := rows[index].Row;
   SortOrder(rows, aKeys);
-  if MoveRows(aStore, body, rows, targets, filtered) then
-    aBook.FormulaChanged;
-  aBook.ValueChanged;
+  if MoveRows(store, body, rows, targets, filtered) then
+    book.FormulaChanged;
+  book.ValueChanged;
   WriteSortState(found, aKeys);
 end;
 
