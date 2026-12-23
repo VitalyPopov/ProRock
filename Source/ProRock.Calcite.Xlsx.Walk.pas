@@ -33,7 +33,6 @@ type
     fBook: TXlsxBook;
     fStore: TXlsxSheet;
     fName: string;
-    procedure ShowRows(aTop, aBottom: integer);
   public
     constructor Create(aWalk: TXlsxWalk); virtual;
     function Plan: string; virtual;
@@ -153,17 +152,6 @@ type
     procedure Written(aTo: TStringBuilder); override;
   end;
 
-  TAutoFilterHandler = class(TXlsxHandler)
-  public
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
-  TSortHandler = class(TXlsxHandler)
-  public
-    procedure Apply; override;
-  end;
-
   // the extensions (extLst), the changed sheet's and the other sheets'
   TExtensionsHandler = class(TXlsxHandler)
   private type
@@ -210,10 +198,6 @@ type
     procedure Apply; override;
   end;
 
-// an autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft); True: the last filter went
-function ShiftFilterColumns(aFilter: TAutoFilterCT; aOldLeft, aLeft: integer; const aMap: TReferenceMap): boolean;
-// why an autofilter over aArea does not move through aMap ('' when it does); aKind and aName name it in the message
-function FilterRefusal(aFilter: TAutoFilterCT; const aArea: TArea; const aKind, aName: string; const aMap: TReferenceMap): string;
 // an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming aSheet does not read
 function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
 
@@ -280,12 +264,6 @@ end;
 
 procedure TXlsxHandler.Written(aTo: TStringBuilder);
 begin
-end;
-
-procedure TXlsxHandler.ShowRows(aTop, aBottom: integer);
-begin
-  for var row: TRowCT in fStore.RowEntries(aTop, aBottom) do
-    row.Clear(@row.Hidden);
 end;
 
 // why Excel or Calcite does not move the cells so: arrays, spills, data tables, cells pushed off; '' when nothing does
@@ -646,124 +624,6 @@ begin
   var spills: TArray<TSpill> := LiftSpills;
   ShiftCells;
   PlaceSpills(spills);
-end;
-
-function ShiftFilterColumns(aFilter: TAutoFilterCT; aOldLeft, aLeft: integer; const aMap: TReferenceMap): boolean;
-begin
-  var filtered: boolean := aFilter.FilterColumn.Count > 0;
-  for var i := aFilter.FilterColumn.Count - 1 downto 0 do
-  begin
-    var column: integer := aMap.MovedIndex(aOldLeft + integer(aFilter.FilterColumn[i].ColId));
-    if column = 0 then
-      aFilter.FilterColumn.Delete(i)
-    else
-    begin
-      aFilter.FilterColumn[i].ColId := column - aLeft;
-      aFilter.FilterColumn[i].SetPresent(@aFilter.FilterColumn[i].ColId);
-    end;
-  end;
-  Result := filtered and (aFilter.FilterColumn.Count = 0);
-end;
-
-function FilterRefusal(aFilter: TAutoFilterCT; const aArea: TArea; const aKind, aName: string; const aMap: TReferenceMap): string;
-begin
-  Result := '';
-  if aFilter.FilterColumn.Count = 0 then
-    Exit;
-  if aMap.ByRows and ((aMap.Delta > 0) and (aMap.First > aArea.Top) and (aMap.First <= aArea.Bottom) or
-    (aMap.Delta < 0) and (aMap.First <= aArea.Bottom) and (aMap.Last >= aArea.Top)) then
-    Exit(Format('a filtered %s (%s): Excel inserts and deletes rows through a filter only partly, which Calcite does not ' +
-      'copy - clear the filter first', [aKind, aName]));
-  if aMap.ByRows or (aMap.Delta >= 0) then
-    Exit;
-  var deleted: integer := 0;
-  for var column: TFilterColumnCT in aFilter.FilterColumn do
-    if (aArea.Left + integer(column.ColId) >= aMap.First) and (aArea.Left + integer(column.ColId) <= aMap.Last) then
-      Inc(deleted);
-  if (deleted > 0) and (deleted < aFilter.FilterColumn.Count) then
-    Result := Format('a filtered column of a %s (%s) deleted while other filters stay: Excel shows the rows only that ' +
-      'filter hid, which Calcite does not work out - clear the filter first', [aKind, aName]);
-end;
-
-// a sort's areas and conditions moved: False when nothing is left
-function SortKept(aSort: TSortStateCT; const aMap: TReferenceMap): boolean;
-begin
-  var ref: string := aMap.MovedSqref(aSort.Ref);
-  if ref = '' then
-    Exit(False);
-  aSort.Ref := ref;
-  for var i := aSort.SortCondition.Count - 1 downto 0 do
-  begin
-    ref := aMap.MovedSqref(aSort.SortCondition[i].Ref);
-    if ref = '' then
-      aSort.SortCondition.Delete(i)
-    else
-      aSort.SortCondition[i].Ref := ref;
-  end;
-  Result := aSort.SortCondition.Count > 0;
-end;
-
-function TAutoFilterHandler.Plan: string;
-begin
-  Result := '';
-  if fMap.Change = TReferenceChange.rcSheetDelete then
-    Exit;
-  var sheet: TWorksheetE := fStore.Objects(False);
-  var area: TArea;
-  if sheet.IsPresent('AutoFilter') and TArea.TryParse(sheet.AutoFilter.Ref, area) then
-    Result := FilterRefusal(sheet.AutoFilter, area, 'list', area.CellsAddress, fMap);
-end;
-
-// gone with its header row, and its hidden name with it; its columns and sort follow
-procedure TAutoFilterHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  var last: integer := fMap.Last;
-  var filterGone: boolean := False;
-  if sheet.IsPresent('AutoFilter') then
-  begin
-    var filter: TAutoFilterCT := sheet.AutoFilter;
-    var area: TArea;
-    if TArea.TryParse(filter.Ref, area) then
-    begin
-      var oldLeft: integer := area.Left;
-      if fMap.ByRows and (fMap.Delta < 0) and (fMap.First <= area.Top) and (last >= area.Top) or
-        not fMap.MovedArea(area) then
-      begin
-        sheet.Clear('AutoFilter');
-        filterGone := True;
-      end
-      else
-      begin
-        filter.Ref := area.CellsAddress;
-        if not fMap.ByRows and ShiftFilterColumns(filter, oldLeft, area.Left, fMap) then
-          ShowRows(area.Top + 1, area.Bottom);
-        if filter.IsPresent('SortState') and not SortKept(filter.SortState, fMap) then
-          filter.Clear('SortState');
-      end;
-    end;
-  end;
-  if not filterGone then
-    Exit;
-  var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
-  var tab: integer := workbook.Sheets.Sheet.IndexOf(fBook.SheetEntry(fName));
-  if workbook.IsPresent('DefinedNames') then
-  begin
-    var names: TDefinedNameCTList := workbook.DefinedNames.DefinedName;
-    for var i := names.Count - 1 downto 0 do
-      if (names[i].Name = '_xlnm._FilterDatabase') and names[i].Present[@names[i].LocalSheetId] and
-        (integer(names[i].LocalSheetId) = tab) then
-        names.Delete(i);
-    if names.Count = 0 then
-      workbook.Clear('DefinedNames');
-  end;
-end;
-
-procedure TSortHandler.Apply;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if sheet.IsPresent('SortState') and not SortKept(sheet.SortState, fMap) then
-    sheet.Clear('SortState');
 end;
 
 // at '<': to the next start tag and past it; aName: an element with content, '' for an empty one; False: no more

@@ -131,6 +131,8 @@ type
     // an insert: the part they join, and of which table
     Joins: TTablePart;
     Table: TJoinedPart;
+    // lines of aFirst..aLast deleted, or new ones between them
+    function Cuts(aFirst, aLast: integer): boolean;
   end;
 
   // a sheet's rows and columns: every address in the file as it is now
@@ -161,6 +163,10 @@ type
     fRule: TAreaRule;
     fWas, fNow: TArea;
     fGone: boolean;
+    // told of its lines too, though its address stays
+    fByLines: boolean;
+    fRowsCut, fColumnsCut: boolean;
+    fMap: TSheetMap;
     procedure Move(aMap: TSheetMap); virtual;
     function Changed: boolean; virtual;
     function GetAddress: string; virtual;
@@ -172,6 +178,12 @@ type
     property Now: TArea read fNow;
     // as the file writes it
     property Address: string read GetAddress;
+    // rows (columns) of it deleted, or new ones between them
+    property RowsCut: boolean read fRowsCut;
+    property ColumnsCut: boolean read fColumnsCut;
+    // where its row (column) aIndex stands in it now, both from 0; -1: gone
+    function RowNow(aIndex: integer): integer;
+    function ColumnNow(aIndex: integer): integer;
   end;
 
   // one of an address's areas as it is written; Place nil: it does not read and stays so
@@ -199,8 +211,12 @@ type
     // one area or several with spaces between; one that does not read as an address is left as it is
     procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
     procedure Add(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
+    // a filter's, a table's: told also when lines of it move or go and its address stays (one to the sheet's end)
+    procedure AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule);
     // Add for each address, the items in their order
     procedure List; virtual; abstract;
+    // why the change cannot be made, '' when it can: asked of every place before anything is written
+    function Refusal(aPlace: TPlace): string; virtual;
     // told from the last item to the first, only of those that changed
     procedure Moved(aPlace: TPlace); virtual; abstract;
     // nothing of it is left
@@ -215,6 +231,7 @@ type
   // one change through the sheet's features: Add lists a feature's addresses, nothing is written before Apply
   TPlacesRun = class
   private
+    fChange: TSheetChange;
     fMap: TSheetMap;
     fFeatures: TObjectList<TPlaces>;
   public
@@ -222,6 +239,8 @@ type
     destructor Destroy; override;
     // aPlaces is the run's from here on
     procedure Add(aPlaces: TPlaces);
+    // the first why of the features in their order, '' when none refuses
+    function Refusal: string;
     procedure Apply;
   end;
 
@@ -769,22 +788,49 @@ begin
     aArea := now;
 end;
 
+{ TSheetChange }
+
+function TSheetChange.Cuts(aFirst, aLast: integer): boolean;
+begin
+  if Inserted then
+    Result := (First > aFirst) and (First <= aLast)
+  else
+    Result := (First <= aLast) and (First + Count > aFirst);
+end;
+
 { TPlace }
 
 procedure TPlace.Move(aMap: TSheetMap);
 begin
+  fMap := aMap;
   fGone := not aMap.Moved(fNow, fRule);
 end;
 
 function TPlace.Changed: boolean;
 begin
   Result := fGone or (fNow.Top <> fWas.Top) or (fNow.Left <> fWas.Left) or (fNow.Bottom <> fWas.Bottom) or
-    (fNow.Right <> fWas.Right);
+    (fNow.Right <> fWas.Right) or fByLines and (fRowsCut or fColumnsCut or (RowNow(0) <> 0) or (ColumnNow(0) <> 0));
 end;
 
 function TPlace.GetAddress: string;
 begin
   Result := fNow.CellsAddress;
+end;
+
+function TPlace.RowNow(aIndex: integer): integer;
+begin
+  Result := fMap.Rows.Now(fWas.Top + aIndex);
+  if Result = 0 then
+    Exit(-1);
+  Dec(Result, fNow.Top);
+end;
+
+function TPlace.ColumnNow(aIndex: integer): integer;
+begin
+  Result := fMap.Columns.Now(fWas.Left + aIndex);
+  if Result = 0 then
+    Exit(-1);
+  Dec(Result, fNow.Left);
 end;
 
 { TAreasPlace }
@@ -891,6 +937,19 @@ begin
   fItems.Add(place);
 end;
 
+procedure TPlaces.AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule);
+begin
+  var next: integer := fItems.Count;
+  Add(aItem, aAddress, aRule);
+  if fItems.Count > next then
+    fItems[next].fByLines := True;
+end;
+
+function TPlaces.Refusal(aPlace: TPlace): string;
+begin
+  Result := '';
+end;
+
 procedure TPlaces.Written;
 begin
 end;
@@ -901,6 +960,7 @@ constructor TPlacesRun.Create(const aChange: TSheetChange);
 begin
   inherited Create;
   fFeatures := TObjectList<TPlaces>.Create;
+  fChange := aChange;
   fMap := TSheetMap.Create;
   fMap.Take(aChange);
 end;
@@ -917,7 +977,23 @@ begin
   fFeatures.Add(aPlaces);
   aPlaces.List;
   for var place: TPlace in aPlaces.fItems do
+  begin
     place.Move(fMap);
+    place.fRowsCut := fChange.ByRows and fChange.Cuts(place.fWas.Top, place.fWas.Bottom);
+    place.fColumnsCut := not fChange.ByRows and fChange.Cuts(place.fWas.Left, place.fWas.Right);
+  end;
+end;
+
+function TPlacesRun.Refusal: string;
+begin
+  Result := '';
+  for var feature: TPlaces in fFeatures do
+    for var place: TPlace in feature.fItems do
+    begin
+      Result := feature.Refusal(place);
+      if Result <> '' then
+        Exit;
+    end;
 end;
 
 procedure TPlacesRun.Apply;

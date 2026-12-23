@@ -4,15 +4,17 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Walk;
 
 type
   // the addresses of one of a worksheet's elements
   TXlsxPlaces = class(TPlaces)
   protected
+    fBook: TXlsxBook;
     fStore: TXlsxSheet;
+    fName: string; // the sheet's
   public
-    constructor Create(aStore: TXlsxSheet); virtual;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); virtual;
   end;
 
   TXlsxPlacesClass = class of TXlsxPlaces;
@@ -46,7 +48,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Formulas,
+  ProRock.Calcite.Aspects, ProRock.Calcite.Formulas,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 
@@ -269,6 +271,33 @@ type
     procedure Gone(aPlace: TPlace); override;
   end;
 
+  // a sort's range and its conditions' ranges; gone with its range or its last condition
+  TSortPlaces = class(TXlsxPlaces)
+  protected
+    function HasSort: boolean; virtual;
+    function Sort(aEdit: boolean): TSortStateCT; virtual;
+    procedure DropSort; virtual;
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
+  end;
+
+  // the sheet's autofilter with its columns and its own sort; gone with its header row, and its hidden name with it
+  TFilterPlaces = class(TSortPlaces)
+  private
+    procedure MoveColumns(aPlace: TPlace);
+    procedure DropHiddenName;
+  protected
+    function HasSort: boolean; override;
+    function Sort(aEdit: boolean): TSortStateCT; override;
+    procedure DropSort; override;
+    procedure List; override;
+    function Refusal(aPlace: TPlace): string; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  end;
+
   // the elements whose addresses go through ProRock.Calcite.Places (Places in cElements)
   TPlacesHandler = class(TXlsxHandler)
   private
@@ -282,6 +311,11 @@ type
 
 const
   cNotYet = ', which Calcite does not move yet';
+  // what is filtered (list, table) and its address or name
+  cRowsThroughFilter = 'a filtered %s (%s): Excel inserts and deletes rows through a filter only partly, which Calcite does ' +
+    'not copy - clear the filter first';
+  cFilterColumnGone = 'a filtered column of a %s (%s) deleted while other filters stay: Excel shows the rows only that ' +
+    'filter hid, which Calcite does not work out - clear the filter first';
 
   {$REGION 'what the walk knows: the elements, the relationship types'}
   // CT_Worksheet's elements in the schema's order; the coverage test holds the list to the schema
@@ -296,8 +330,8 @@ const
     (Name: 'SheetProtection'; Handler: nil; Why: ''),
     (Name: 'ProtectedRanges'; Handler: TPlacesHandler; Why: ''; Places: TProtectedRangePlaces),
     (Name: 'Scenarios'; Handler: nil; Why: 'scenarios'),
-    (Name: 'AutoFilter'; Handler: TAutoFilterHandler; Why: ''),
-    (Name: 'SortState'; Handler: TSortHandler; Why: ''),
+    (Name: 'AutoFilter'; Handler: TPlacesHandler; Why: ''; Places: TFilterPlaces),
+    (Name: 'SortState'; Handler: TPlacesHandler; Why: ''; Places: TSortPlaces),
     (Name: 'DataConsolidate'; Handler: nil; Why: 'a data consolidation'),
     (Name: 'CustomSheetViews'; Handler: nil; Why: 'custom views'),
     (Name: 'MergeCells'; Handler: TPlacesHandler; Why: ''; Places: TMergePlaces),
@@ -395,14 +429,51 @@ const
 
   {$ENDREGION}
 
-  // the plan orders: the first why is the refusal; an insert's or delete's lists by address last, they apply in this order
-  cShift: array[0 .. 10] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
-    TExtensionsHandler, TPartsHandler, TNotesHandler, TDrawingsHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
-  cLists: array[0 .. 2] of TXlsxHandlerClass = (TPlacesHandler, TAutoFilterHandler, TSortHandler);
+  // the plan orders: the first why is the refusal
+  cShift: array[0 .. 11] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
+    TExtensionsHandler, TPartsHandler, TNotesHandler, TDrawingsHandler, TChartsHandler, TFormulasHandler, TNamesHandler,
+    TPlacesHandler);
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
     TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotsHandler, TLocalNamesHandler);
   cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTablesHandler);
+
+// a table's autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft); True: the last filter went
+function ShiftFilterColumns(aFilter: TAutoFilterCT; aOldLeft, aLeft: integer; const aMap: TReferenceMap): boolean;
+begin
+  var filtered: boolean := aFilter.FilterColumn.Count > 0;
+  for var i := aFilter.FilterColumn.Count - 1 downto 0 do
+  begin
+    var column: integer := aMap.MovedIndex(aOldLeft + integer(aFilter.FilterColumn[i].ColId));
+    if column = 0 then
+      aFilter.FilterColumn.Delete(i)
+    else
+    begin
+      aFilter.FilterColumn[i].ColId := column - aLeft;
+      aFilter.FilterColumn[i].SetPresent(@aFilter.FilterColumn[i].ColId);
+    end;
+  end;
+  Result := filtered and (aFilter.FilterColumn.Count = 0);
+end;
+
+// why a table's autofilter over aArea does not move through aMap, '' when it does
+function FilterRefusal(aFilter: TAutoFilterCT; const aArea: TArea; const aName: string; const aMap: TReferenceMap): string;
+begin
+  Result := '';
+  if aFilter.FilterColumn.Count = 0 then
+    Exit;
+  if aMap.ByRows and ((aMap.Delta > 0) and (aMap.First > aArea.Top) and (aMap.First <= aArea.Bottom) or
+    (aMap.Delta < 0) and (aMap.First <= aArea.Bottom) and (aMap.Last >= aArea.Top)) then
+    Exit(Format(cRowsThroughFilter, ['table', aName]));
+  if aMap.ByRows or (aMap.Delta >= 0) then
+    Exit;
+  var deleted: integer := 0;
+  for var column: TFilterColumnCT in aFilter.FilterColumn do
+    if (aArea.Left + integer(column.ColId) >= aMap.First) and (aArea.Left + integer(column.ColId) <= aMap.Last) then
+      Inc(deleted);
+  if (deleted > 0) and (deleted < aFilter.FilterColumn.Count) then
+    Result := Format(cFilterColumnGone, ['table', aName]);
+end;
 
 // a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
 function CoordinateEmus(const aText: string; out aEmus: Int64): boolean;
@@ -549,7 +620,7 @@ begin
         area.CellsAddress]));
     if table.IsPresent('AutoFilter') then
     begin
-      var why: string := FilterRefusal(table.AutoFilter, area, 'table', table.Name, fMap);
+      var why: string := FilterRefusal(table.AutoFilter, area, table.Name, fMap);
       if why <> '' then
         Exit(why);
     end;
@@ -1011,7 +1082,7 @@ begin
   shown.Bottom := data.Bottom;
   filter.Ref := shown.CellsAddress;
   if not fMap.ByRows and ShiftFilterColumns(filter, aOld.Left, aArea.Left, fMap) then
-    ShowRows(data.Top, data.Bottom);
+    fStore.ShowRows(data.Top, data.Bottom);
 end;
 
 // the sort state and its conditions; gone with its range or its last condition; aGrown: rows at their end are theirs
@@ -1799,10 +1870,12 @@ begin
   inherited;
 end;
 
-constructor TXlsxPlaces.Create(aStore: TXlsxSheet);
+constructor TXlsxPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
 begin
   inherited Create;
-  fStore := aStore;
+  fBook := aBook;
+  fStore := aSheet.Store;
+  fName := aSheet.Name;
 end;
 
 procedure TMergePlaces.List;
@@ -2079,6 +2152,156 @@ begin
   fStore.Objects(True).Dimension.Ref := 'A1';
 end;
 
+const
+  // the places' items: the sort's range (its conditions from 1), the filter's area
+  cSortRange = 0;
+  cFilterArea = -1;
+
+function TSortPlaces.HasSort: boolean;
+begin
+  Result := fStore.Objects(False).IsPresent('SortState');
+end;
+
+function TSortPlaces.Sort(aEdit: boolean): TSortStateCT;
+begin
+  Result := fStore.Objects(aEdit).SortState;
+end;
+
+procedure TSortPlaces.DropSort;
+begin
+  fStore.Objects(True).Clear('SortState');
+end;
+
+procedure TSortPlaces.List;
+begin
+  var state: TSortStateCT := Sort(False);
+  Add(cSortRange, state.Ref, TAreaRule.arMerged);
+  for var index: integer := 0 to state.SortCondition.Count - 1 do
+    Add(cSortRange + 1 + index, state.SortCondition[index].Ref, TAreaRule.arMerged);
+end;
+
+procedure TSortPlaces.Moved(aPlace: TPlace);
+begin
+  if aPlace.Item = cSortRange then
+    Sort(True).Ref := aPlace.Address
+  else
+    Sort(True).SortCondition[aPlace.Item - cSortRange - 1].Ref := aPlace.Address;
+end;
+
+procedure TSortPlaces.Gone(aPlace: TPlace);
+begin
+  if aPlace.Item = cSortRange then
+    DropSort
+  else
+    Sort(True).SortCondition.Delete(aPlace.Item - cSortRange - 1);
+end;
+
+procedure TSortPlaces.Written;
+begin
+  if HasSort and (Sort(False).SortCondition.Count = 0) then
+    DropSort;
+end;
+
+function TFilterPlaces.HasSort: boolean;
+begin
+  var sheet: TWorksheetE := fStore.Objects(False);
+  Result := sheet.IsPresent('AutoFilter') and sheet.AutoFilter.IsPresent('SortState');
+end;
+
+function TFilterPlaces.Sort(aEdit: boolean): TSortStateCT;
+begin
+  Result := fStore.Objects(aEdit).AutoFilter.SortState;
+end;
+
+procedure TFilterPlaces.DropSort;
+begin
+  fStore.Objects(True).AutoFilter.Clear('SortState');
+end;
+
+procedure TFilterPlaces.List;
+begin
+  var filter: TAutoFilterCT := fStore.Objects(False).AutoFilter;
+  var area: TArea;
+  if not TArea.TryParse(filter.Ref, area) then
+    Exit;
+  AddWithLines(cFilterArea, filter.Ref, TAreaRule.arMerged); // TRAP: listed first, so told after its sort
+  if HasSort then
+    inherited;
+end;
+
+function TFilterPlaces.Refusal(aPlace: TPlace): string;
+begin
+  Result := '';
+  var columns: TFilterColumnCTList := fStore.Objects(False).AutoFilter.FilterColumn;
+  if (aPlace.Item <> cFilterArea) or (columns.Count = 0) then
+    Exit;
+  if aPlace.RowsCut then
+    Exit(Format(cRowsThroughFilter, ['list', aPlace.Was.CellsAddress]));
+  var left: integer := 0;
+  for var column: TFilterColumnCT in columns do
+    if aPlace.ColumnNow(column.ColId) >= 0 then
+      Inc(left);
+  if (left > 0) and (left < columns.Count) then
+    Result := Format(cFilterColumnGone, ['list', aPlace.Was.CellsAddress]);
+end;
+
+// the rows the filter hid are shown when its last filtered column goes
+procedure TFilterPlaces.MoveColumns(aPlace: TPlace);
+begin
+  var columns: TFilterColumnCTList := fStore.Objects(True).AutoFilter.FilterColumn;
+  if columns.Count = 0 then
+    Exit;
+  for var index: integer := columns.Count - 1 downto 0 do
+  begin
+    var column: integer := aPlace.ColumnNow(columns[index].ColId);
+    if column < 0 then
+      columns.Delete(index)
+    else
+      columns[index].ColId := column;
+  end;
+  if columns.Count = 0 then
+    fStore.ShowRows(aPlace.Now.Top + 1, aPlace.Now.Bottom);
+end;
+
+procedure TFilterPlaces.Moved(aPlace: TPlace);
+begin
+  if aPlace.Item <> cFilterArea then
+    inherited
+  else if aPlace.RowNow(0) < 0 then
+    Gone(aPlace)
+  else
+  begin
+    fStore.Objects(True).AutoFilter.Ref := aPlace.Address;
+    MoveColumns(aPlace);
+  end;
+end;
+
+procedure TFilterPlaces.Gone(aPlace: TPlace);
+begin
+  if aPlace.Item <> cFilterArea then
+    inherited
+  else
+  begin
+    fStore.Objects(True).Clear('AutoFilter');
+    DropHiddenName;
+  end;
+end;
+
+procedure TFilterPlaces.DropHiddenName;
+begin
+  var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
+  if not workbook.IsPresent('DefinedNames') then
+    Exit;
+  var index: integer := fBook.SheetIndex(fName);
+  var names: TDefinedNameCTList := workbook.DefinedNames.DefinedName;
+  for var i := names.Count - 1 downto 0 do
+    if (names[i].Name = '_xlnm._FilterDatabase') and names[i].Present[@names[i].LocalSheetId] and
+      (integer(names[i].LocalSheetId) = index) then
+      names.Delete(i);
+  if names.Count = 0 then
+    workbook.Clear('DefinedNames');
+end;
+
 destructor TPlacesHandler.Destroy;
 begin
   fRun.Free;
@@ -2122,12 +2345,12 @@ end;
 
 function TPlacesHandler.Plan: string;
 begin
-  Result := '';
   fRun := TPlacesRun.Create(Change);
   var sheet: TWorksheetE := fStore.Objects(False);
   for var known: TKnownKind in cElements do
     if (known.Places <> nil) and sheet.IsPresent(known.Name) then
-      fRun.Add(known.Places.Create(fStore));
+      fRun.Add(known.Places.Create(fBook, fSheet));
+  Result := fRun.Refusal;
 end;
 
 procedure TPlacesHandler.Apply;
@@ -2234,9 +2457,6 @@ begin
   Result := '';
   for var kind: TXlsxHandlerClass in cShift do
     fHandlers.Add(kind.Create(Self));
-  var firstList: integer := fHandlers.Count;
-  for var kind: TXlsxHandlerClass in cLists do
-    fHandlers.Add(kind.Create(Self));
   var cells: TCellsHandler := Handler<TCellsHandler>;
   var pivots: TPivotsHandler := Handler<TPivotsHandler>;
   var tables: TTablesHandler := Handler<TTablesHandler>;
@@ -2255,8 +2475,7 @@ begin
     names.Apply;
     formulas.ApplyRules;
     cells.Apply;
-    for var index := firstList to fHandlers.Count - 1 do
-      fHandlers[index].Apply;
+    Handler<TPlacesHandler>.Apply;
     fSheet.Store.Forget;
     formulas.Apply;
     fSheet.Store.Forget;
@@ -2319,11 +2538,9 @@ end;
 
 class function TXlsxRun.ShiftOrder: TArray<TXlsxHandlerClass>;
 begin
-  SetLength(Result, Length(cShift) + Length(cLists));
+  SetLength(Result, Length(cShift));
   for var i := 0 to High(cShift) do
     Result[i] := cShift[i];
-  for var i := 0 to High(cLists) do
-    Result[Length(cShift) + i] := cLists[i];
 end;
 
 class function TXlsxRun.Elements: TArray<TKnownKind>;

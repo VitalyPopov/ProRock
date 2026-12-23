@@ -105,6 +105,8 @@ type
     function SortedColumns: TColCTList;
     function ColumnEntries(aLeft, aRight: integer): TArray<TColCT>;
     function RowEntries(aTop, aBottom: integer): TArray<TRowCT>;
+    // those of aTop..aBottom that are hidden
+    procedure ShowRows(aTop, aBottom: integer);
     // from the first cell to the last one; A1 when there are none
     function UsedRange: TArea;
 
@@ -741,6 +743,12 @@ begin
       Result := Result + [added];
       next := last + 1;
     end;
+end;
+
+procedure TXlsxSheet.ShowRows(aTop, aBottom: integer);
+begin
+  for var row: TRowCT in RowEntries(aTop, aBottom) do
+    row.Clear(@row.Hidden);
 end;
 
 // the <row> entries of aTop..aBottom, made where missing
