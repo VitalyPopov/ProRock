@@ -105,12 +105,10 @@ type
     procedure Written(aTo: TStringBuilder); override;
   end;
 
-  // the sheet's pivot tables and the caches' sources on it; a sheet deleted, the caches only its pivot tables used
-  TPivotsHandler = class(TXlsxHandler)
+  // a sheet deleted: the pivot caches only its pivot tables used
+  TPivotCachesHandler = class(TXlsxHandler)
   private
     fCaches: TList<string>;
-    procedure PlanCaches;
-    procedure DropCaches;
   public
     constructor Create(aWalk: TXlsxWalk); override;
     destructor Destroy; override;
@@ -267,6 +265,38 @@ type
     procedure Gone(aPlace: TPlace); override;
   end;
 
+  // the sheet's pivot tables, each with its page fields; the part goes with it
+  TPivotPlaces = class(TXlsxPlaces)
+  private type
+    TPivotTable = record
+      Part: string;
+      PageRows: integer; // above its location
+    end;
+  private
+    fPivots: TList<TPivotTable>;
+  protected
+    procedure List; override;
+    function Refusal(aPlace: TPlace): string; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  public
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    destructor Destroy; override;
+  end;
+
+  // the pivot caches' sources on the sheet; one deleted whole keeps its address, as in Excel
+  TPivotSourcePlaces = class(TXlsxPlaces)
+  private
+    fCaches: TList<string>; // their parts
+  protected
+    procedure List; override;
+    procedure Moved(aPlace: TPlace); override;
+    procedure Gone(aPlace: TPlace); override;
+  public
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    destructor Destroy; override;
+  end;
+
   // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind
   TDrawingPlaces = class(TXlsxPlaces)
   private type
@@ -324,7 +354,7 @@ type
     destructor Destroy; override;
   end;
 
-  // the elements and parts whose addresses go through ProRock.Calcite.Places (Places in cElements, cParts)
+  // the elements and parts whose addresses go through ProRock.Calcite.Places: the lines of cElements and cParts with its class
   TPlacesHandler = class(TXlsxHandler)
   private
     fRun: TPlacesRun;
@@ -333,6 +363,10 @@ type
     destructor Destroy; override;
     function Plan: string; override;
     procedure Apply; override;
+  end;
+
+  // the pivot tables and their sources: they refuse before the tables, as in Excel
+  TPivotPlacesHandler = class(TPlacesHandler)
   end;
 
 const
@@ -424,8 +458,8 @@ const
     (Name: 'ctrlProp'; Handler: nil; Why: ''),
     (Name: 'activeXControlBinary'; Handler: nil; Why: ''),
     (Name: 'table'; Handler: TTablesHandler; Why: ''),
-    (Name: 'pivotTable'; Handler: TPivotsHandler; Why: ''),
-    (Name: 'pivotCacheDefinition'; Handler: TPivotsHandler; Why: ''),
+    (Name: 'pivotTable'; Handler: TPivotPlacesHandler; Why: ''; Places: TPivotPlaces),
+    (Name: 'pivotCacheDefinition'; Handler: TPivotPlacesHandler; Why: ''; Places: TPivotSourcePlaces),
     (Name: 'pivotCacheRecords'; Handler: nil; Why: ''),
     (Name: 'slicer'; Handler: nil; Why: ''),
     (Name: 'slicerCache'; Handler: nil; Why: ''),
@@ -456,11 +490,11 @@ const
   {$ENDREGION}
 
   // the plan orders: the first why is the refusal
-  cShift: array[0 .. 9] of TXlsxHandlerClass = (TCellsHandler, TPivotsHandler, TTablesHandler, TRefusedElementsHandler,
-    TExtensionsHandler, TPartsHandler, TPlacesHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
+  cShift: array[0 .. 9] of TXlsxHandlerClass = (TCellsHandler, TPivotPlacesHandler, TTablesHandler,
+    TRefusedElementsHandler, TExtensionsHandler, TPartsHandler, TPlacesHandler, TChartsHandler, TFormulasHandler, TNamesHandler);
   // the local names last: they read what the others write
   cDeleteSheet: array[0 .. 8] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TFormulasHandler, TChartsHandler,
-    TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotsHandler, TLocalNamesHandler);
+    TNamesHandler, TExtensionsHandler, TTablesHandler, TPivotCachesHandler, TLocalNamesHandler);
   cDropTables: array[0 .. 2] of TXlsxHandlerClass = (TFormulasHandler, TNamesHandler, TTablesHandler);
 
 // a table's autofilter's columns through columns inserted or deleted (its first one was aOldLeft, is aLeft); True: the last filter went
@@ -653,53 +687,21 @@ begin
   Result := PlanOthers(False);
 end;
 
-// Excel's refusal of a pivot table cut (its page fields above it count), '' when none is; a sheet deleted, its caches
-function TPivotsHandler.Plan: string;
-begin
-  if fMap.Change = TReferenceChange.rcSheetDelete then
-  begin
-    PlanCaches;
-    Exit('');
-  end;
-  var last: integer := fMap.Last;
-  for var area: TArea in fStore.Areas(akPivot) do
-  begin
-    var low: integer := IfThen(fMap.ByRows, area.Top, area.Left);
-    var high: integer := IfThen(fMap.ByRows, area.Bottom, area.Right);
-    if (fMap.Delta > 0) and (fMap.First > low) and (fMap.First <= high) or
-      (fMap.Delta < 0) and (fMap.First <= high) and (last >= low) and ((fMap.First > low) or (last < high)) then
-      Exit('We can''t make this change for the selected cells because it will affect a PivotTable. Use the field list to ' +
-        'change the report. If you are trying to insert or delete cells, move the PivotTable and try again.');
-  end;
-  // a consolidation names its ranges by sheet
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart) do
-    if relationship.&Type.EndsWith(cPivotCacheDefinition) then
-    begin
-      var cache: TPivotCacheDefinitionE := package.Part<TPivotCacheDefinitionE>(relationship.Part);
-      if cache = nil then
-        Exit(Format('a pivot cache that does not read (%s)', [relationship.Part]));
-      if cache.CacheSource.IsPresent('Consolidation') then
-        Exit('a pivot table consolidating ranges, which Calcite does not move yet');
-    end;
-  Result := '';
-end;
-
-constructor TPivotsHandler.Create(aWalk: TXlsxWalk);
+constructor TPivotCachesHandler.Create(aWalk: TXlsxWalk);
 begin
   inherited;
   fCaches := TList<string>.Create;
 end;
 
-destructor TPivotsHandler.Destroy;
+destructor TPivotCachesHandler.Destroy;
 begin
   fCaches.Free;
   inherited;
 end;
 
-// a sheet deleted: the caches only its pivot tables used, in fCaches
-procedure TPivotsHandler.PlanCaches;
+function TPivotCachesHandler.Plan: string;
 begin
+  Result := '';
   var package: TPackageOoxml := fBook.Package;
   var used: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
   try
@@ -717,8 +719,8 @@ begin
   end;
 end;
 
-// a sheet deleted: its caches out of the workbook's list, their parts to the walk's dropped ones
-procedure TPivotsHandler.DropCaches;
+// out of the workbook's list, their parts to the walk's dropped ones
+procedure TPivotCachesHandler.Apply;
 begin
   var package: TPackageOoxml := fBook.Package;
   var workbook: TWorkbookE := package.EditPart<TWorkbookE>(fBook.WorkbookPart);
@@ -1154,50 +1156,6 @@ begin
     table.InsertRow := True;
     table.SetPresent(@table.InsertRow);
   end;
-end;
-
-// pivot tables on the sheet moved and the caches' sources on it grown or shrunk; a source deleted whole keeps its ref
-procedure TPivotsHandler.Apply;
-begin
-  if fMap.Change = TReferenceChange.rcSheetDelete then
-  begin
-    DropCaches;
-    Exit;
-  end;
-  var package: TPackageOoxml := fBook.Package;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cPivotTable) then
-    begin
-      var pivot: TPivotTableDefinitionE := package.Part<TPivotTableDefinitionE>(relationship.Part);
-      var area: TArea;
-      if (pivot = nil) or not TArea.TryParse(pivot.Location.Ref, area) then
-        Continue;
-      var whole: TArea := area;
-      if pivot.Location.RowPageCount > 0 then // the page fields and a blank row
-        whole.Top := Max(1, area.Top - integer(pivot.Location.RowPageCount) - 1);
-      if not fMap.MovedArea(whole) then
-      begin
-        var folder: integer := relationship.Part.LastIndexOf('/') + 1;
-        package.RemovePart(relationship.Part, relationship.Part.Substring(0, folder) + '_rels/' +
-          relationship.Part.Substring(folder) + '.rels');
-        package.RemovePart(fStore.Part, relationship.Part);
-      end
-      else if fMap.MovedArea(area) then
-        package.EditPart<TPivotTableDefinitionE>(relationship.Part).Location.Ref := area.CellsAddress;
-    end;
-  for var relationship: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart) do
-    if relationship.&Type.EndsWith(cPivotCacheDefinition) then
-    begin
-      var cache: TPivotCacheDefinitionE := package.Part<TPivotCacheDefinitionE>(relationship.Part);
-      if not cache.CacheSource.IsPresent('WorksheetSource') then
-        Continue;
-      var source: TWorksheetSourceCT := cache.CacheSource.WorksheetSource;
-      if (source.Name <> '') or (source.Ref = '') or not AnsiSameText(source.Sheet, fName) or source.Present[@source.Id] then
-        Continue;
-      var ref: string := fMap.MovedSqref(source.Ref);
-      if (ref <> '') and (ref <> source.Ref) then
-        package.EditPart<TPivotCacheDefinitionE>(relationship.Part).CacheSource.WorksheetSource.Ref := ref;
-    end;
 end;
 
 type
@@ -1656,7 +1614,12 @@ procedure TLinkPlaces.List;
 begin
   var links: THyperlinkCTList := fStore.Objects(False).Hyperlinks.Hyperlink;
   for var index: integer := 0 to links.Count - 1 do
-    Add(index, links[index].Ref, TAreaRule.arPlain);
+  begin
+    var rule: TAreaRule := TAreaRule.arPlain;
+    if Pos(':', links[index].Ref) = 0 then // on the sheet's last row it moves up, a longer one stretches
+      rule := TAreaRule.arMerged;
+    Add(index, links[index].Ref, rule);
+  end;
 end;
 
 procedure TLinkPlaces.Moved(aPlace: TPlace);
@@ -2004,6 +1967,105 @@ begin
     workbook.Clear('DefinedNames');
 end;
 
+constructor TPivotPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+begin
+  inherited;
+  fPivots := TList<TPivotTable>.Create;
+end;
+
+destructor TPivotPlaces.Destroy;
+begin
+  fPivots.Free;
+  inherited;
+end;
+
+procedure TPivotPlaces.List;
+begin
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part, cPivotTable) do
+  begin
+    var pivot: TPivotTableDefinitionE := fBook.Package.Part<TPivotTableDefinitionE>(relationship.Part);
+    var area: TArea;
+    if (pivot = nil) or not TArea.TryParse(pivot.Location.Ref, area) then
+    begin
+      Refuse(Format('a pivot table that does not read (%s)', [relationship.Part]));
+      Exit;
+    end;
+    var item: TPivotTable;
+    item.Part := relationship.Part;
+    item.PageRows := 0;
+    if pivot.Location.RowPageCount > 0 then // the page fields and a blank row
+      item.PageRows := Min(area.Top - 1, integer(pivot.Location.RowPageCount) + 1);
+    Dec(area.Top, item.PageRows);
+    Add(fPivots.Add(item), area, TAreaRule.arMerged);
+  end;
+end;
+
+function TPivotPlaces.Refusal(aPlace: TPlace): string;
+begin
+  Result := '';
+  if (aPlace.RowsCut or aPlace.ColumnsCut) and not (aPlace.StartGone and aPlace.EndGone) then
+    Result := 'We can''t make this change for the selected cells because it will affect a PivotTable. Use the field list to ' +
+      'change the report. If you are trying to insert or delete cells, move the PivotTable and try again.'
+  else if aPlace.PushedOff or (aPlace.Now.Bottom - aPlace.Now.Top <> aPlace.Was.Bottom - aPlace.Was.Top) or
+    (aPlace.Now.Right - aPlace.Now.Left <> aPlace.Was.Right - aPlace.Was.Left) then // its last lines too
+    Result := cPushedOff;
+end;
+
+procedure TPivotPlaces.Moved(aPlace: TPlace);
+begin
+  var item: TPivotTable := fPivots[aPlace.Item];
+  var area: TArea := aPlace.Now;
+  Inc(area.Top, item.PageRows);
+  fBook.Package.EditPart<TPivotTableDefinitionE>(item.Part).Location.Ref := area.CellsAddress;
+end;
+
+procedure TPivotPlaces.Gone(aPlace: TPlace);
+begin
+  var part: string := fPivots[aPlace.Item].Part;
+  var folder: integer := part.LastIndexOf('/') + 1;
+  fBook.Package.RemovePart(part, part.Substring(0, folder) + '_rels/' + part.Substring(folder) + '.rels');
+  fBook.Package.RemovePart(fStore.Part, part);
+end;
+
+constructor TPivotSourcePlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+begin
+  inherited;
+  fCaches := TList<string>.Create;
+end;
+
+destructor TPivotSourcePlaces.Destroy;
+begin
+  fCaches.Free;
+  inherited;
+end;
+
+procedure TPivotSourcePlaces.List;
+begin
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
+  begin
+    var cache: TPivotCacheDefinitionE := fBook.Package.Part<TPivotCacheDefinitionE>(relationship.Part);
+    if cache = nil then
+      Refuse(Format('a pivot cache that does not read (%s)', [relationship.Part]))
+    else if cache.CacheSource.IsPresent('Consolidation') then // it names its ranges by sheet
+      Refuse('a pivot table consolidating ranges, which Calcite does not move yet')
+    else if cache.CacheSource.IsPresent('WorksheetSource') then
+    begin
+      var source: TWorksheetSourceCT := cache.CacheSource.WorksheetSource;
+      if (source.Name = '') and AnsiSameText(source.Sheet, fName) and not source.Present[@source.Id] then
+        Add(fCaches.Add(relationship.Part), source.Ref, TAreaRule.arPlain);
+    end;
+  end;
+end;
+
+procedure TPivotSourcePlaces.Moved(aPlace: TPlace);
+begin
+  fBook.Package.EditPart<TPivotCacheDefinitionE>(fCaches[aPlace.Item]).CacheSource.WorksheetSource.Ref := aPlace.Address;
+end;
+
+procedure TPivotSourcePlaces.Gone(aPlace: TPlace);
+begin
+end;
+
 constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
 begin
   inherited;
@@ -2177,10 +2239,6 @@ begin
 end;
 
 function TCommentPlaces.Refusal(aPlace: TPlace): string;
-const
-  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
-    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
-    'enough rows or columns to make room for what you want to insert and then try again.';
 begin
   Result := '';
   if aPlace.PushedOff then
@@ -2345,20 +2403,21 @@ begin
       end;
 end;
 
-// the parts first, in the order of their refusals; a kind known by an element and a part is listed once
+// the parts first, the sheet's and the workbook's, in the order of their refusals; a kind known by an element too is listed once
 function TPlacesHandler.Plan: string;
 begin
   fRun := TPlacesRun.Create(Change);
+  var package: TPackageOoxml := fBook.Package;
   var sheet: TWorksheetE := fStore.Objects(False);
   var kinds: TList<TXlsxPlacesClass> := TList<TXlsxPlacesClass>.Create;
   try
     for var known: TKnownKind in cParts do
-      if known.Places <> nil then
-        for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
-          if relationship.&Type.EndsWith('/' + known.Name) and not kinds.Contains(known.Places) then
-            kinds.Add(known.Places);
+      if (known.Places <> nil) and (known.Handler = ClassType) and not kinds.Contains(known.Places) and
+        ((package.Relationships(fStore.Part, '/' + known.Name) <> nil) or
+        (package.Relationships(fBook.WorkbookPart, '/' + known.Name) <> nil)) then
+        kinds.Add(known.Places);
     for var known: TKnownKind in cElements do
-      if (known.Places <> nil) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
+      if (known.Places <> nil) and (known.Handler = ClassType) and sheet.IsPresent(known.Name) and not kinds.Contains(known.Places) then
         kinds.Add(known.Places);
     for var kind: TXlsxPlacesClass in kinds do
       fRun.Add(kind.Create(fBook, fSheet));
@@ -2473,7 +2532,6 @@ begin
   for var kind: TXlsxHandlerClass in cShift do
     fHandlers.Add(kind.Create(Self));
   var cells: TCellsHandler := Handler<TCellsHandler>;
-  var pivots: TPivotsHandler := Handler<TPivotsHandler>;
   var tables: TTablesHandler := Handler<TTablesHandler>;
   var charts: TChartsHandler := Handler<TChartsHandler>;
   var formulas: TFormulasHandler := Handler<TFormulasHandler>;
@@ -2488,7 +2546,9 @@ begin
     names.Apply;
     formulas.ApplyRules;
     cells.Apply;
-    Handler<TPlacesHandler>.Apply;
+    for var item: TXlsxHandler in fHandlers do
+      if item is TPlacesHandler then
+        item.Apply;
     fSheet.Store.Forget;
     formulas.Apply;
     fSheet.Store.Forget;
@@ -2496,10 +2556,7 @@ begin
   end;
   tables.Apply;
   if fMap.Count <> 0 then
-  begin
-    pivots.Apply;
     charts.Apply;
-  end;
   for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now
     sheet.Store.Forget;
   fBook.ValueChanged;
@@ -2517,7 +2574,7 @@ begin
   var names: TNamesHandler := Handler<TNamesHandler>;
   var extensions: TExtensionsHandler := Handler<TExtensionsHandler>;
   var tables: TTablesHandler := Handler<TTablesHandler>;
-  var pivots: TPivotsHandler := Handler<TPivotsHandler>;
+  var caches: TPivotCachesHandler := Handler<TPivotCachesHandler>;
   var localNames: TLocalNamesHandler := Handler<TLocalNamesHandler>;
   tables.Complete(fMap);
   Mapped;
@@ -2531,7 +2588,7 @@ begin
   charts.Apply;
   tables.Apply;
   extensions.Apply;
-  pivots.Apply;
+  caches.Apply;
   deleted.Apply;
   fBook.ValueChanged;
   fBook.FormulaChanged;

@@ -198,6 +198,12 @@ type
     procedure Apply; override;
   end;
 
+const
+  // Excel's words
+  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
+    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
+    'enough rows or columns to make room for what you want to insert and then try again.';
+
 // an element kept as read with its f and sqref texts through aMap; False with aWhy when one naming aSheet does not read
 function MappedKeptXml(const aXml, aSheet: string; const aMap: TReferenceMap; out aResult, aWhy: string): boolean;
 
@@ -271,9 +277,6 @@ function TCellsHandler.Plan: string;
 const
   cLater = ', which Calcite does not move yet';
   cNotYet = ', which Calcite does not do yet';
-  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
-    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
-    'enough rows or columns to make room for what you want to insert and then try again.';
 
   function IsSpill(const aArea: TArea): boolean;
   begin
