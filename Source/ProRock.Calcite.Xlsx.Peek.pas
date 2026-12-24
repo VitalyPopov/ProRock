@@ -165,7 +165,7 @@ begin
   Result := (aAttribute.NameSize = 1) and (aAttribute.Name^ = aLetter);
 end;
 
-// the reader takes a prefixed attribute for a plain one
+// the reader takes a prefix of the class's own namespace for none
 function Prefixed(const aAttribute: TXmlAttribute; aLetter: char): boolean;
 begin
   Result := (aAttribute.NameSize >= 2) and (aAttribute.Name[aAttribute.NameSize - 1] = aLetter) and
