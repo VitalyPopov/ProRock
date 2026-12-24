@@ -445,13 +445,15 @@ How it reports:
 - Calcite refuses a write Excel would refuse: the cell keeps its value, and `Workbook.Issues` gets an Error.
 - `Insert`, `Delete` and `Sheet.Delete` raise `EInvalidOpException` with nothing changed where Excel refuses (and list an
   Error too): your next addresses would be wrong otherwise.
+- `Workbook.Issues` keeps the newest 1000. `TWorkbook.MaxIssues` sets another number for every workbook (0: no limit),
+  `Issues.Dropped` counts the older ones, and `OnIssue` gets every issue.
 - A programming mistake raises, as in a list: `Worksheets[9]` of three sheets, an address like `'B'`.
 
 ??? example "A refused write"
     ```pascal
     // a bracket missing: Calcite refuses it, as Excel would; an issue tells why
     sheet['A1'].Formula := '=SUM(B1:B3';
-    // Issues: every one since Open, the newest last
+    // Issues: since Open, the newest last
     Log(fWorkbook.Issues[fWorkbook.Issues.Count - 1].ToString);
     ```
 

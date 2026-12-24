@@ -210,7 +210,11 @@ type
     end;
   private
     fItems: TArray<TIssue>;
+    // dropped: how many, Errors among them, how many still in fItems; an array: a local record's plain integer starts as garbage
+    fDropped: TArray<integer>;
+    function First: integer;
     function GetCount: integer;
+    function GetDropped: integer;
     function GetItem(aIndex: integer): TIssue;
   public
     // called with each issue as it is added: a log as it happens, or a raise to stop at the first one
@@ -220,11 +224,16 @@ type
     procedure Add(aSeverity: TIssueSeverity; const aCode, aWhere, aMessage: string); overload;
     // OnIssue stays
     procedure Clear;
+    // the newest aCount stay
+    procedure KeepLast(aCount: cardinal);
+    // a dropped Error counts
     function HasErrors: boolean;
     // one issue a line
     function Text: string;
     function GetEnumerator: TEnumerator;
     property Count: integer read GetCount;
+    // how many older ones KeepLast took out since the last Clear
+    property Dropped: integer read GetDropped;
     property Items[aIndex: integer]: TIssue read GetItem; default;
   end;
   PIssues = ^TIssues;
@@ -295,14 +304,29 @@ end;
 
 { TIssues }
 
+// the oldest kept, in fItems
+function TIssues.First: integer;
+begin
+  Result := 0;
+  if fDropped <> nil then
+    Result := fDropped[2];
+end;
+
 function TIssues.GetCount: integer;
 begin
-  Result := Length(fItems);
+  Result := Length(fItems) - First;
+end;
+
+function TIssues.GetDropped: integer;
+begin
+  Result := 0;
+  if fDropped <> nil then
+    Result := fDropped[0];
 end;
 
 function TIssues.GetItem(aIndex: integer): TIssue;
 begin
-  Result := fItems[aIndex];
+  Result := fItems[First + aIndex];
 end;
 
 procedure TIssues.Add(const aIssue: TIssue);
@@ -325,11 +349,32 @@ end;
 procedure TIssues.Clear;
 begin
   fItems := nil;
+  fDropped := nil;
+end;
+
+// taken out of fItems when they are half of it: one by one the rest would move for each
+procedure TIssues.KeepLast(aCount: cardinal);
+begin
+  if Int64(GetCount) <= aCount then
+    Exit;
+  var extra: integer := GetCount - integer(aCount);
+  SetLength(fDropped, 3);
+  for var index := 0 to extra - 1 do
+    if GetItem(index).Severity = TIssueSeverity.isError then
+      Inc(fDropped[1]);
+  Inc(fDropped[0], extra);
+  Inc(fDropped[2], extra);
+  if fDropped[2] < GetCount then
+    Exit;
+  Delete(fItems, 0, fDropped[2]);
+  fDropped[2] := 0;
 end;
 
 function TIssues.HasErrors: boolean;
 begin
-  for var issue: TIssue in fItems do
+  if (fDropped <> nil) and (fDropped[1] > 0) then
+    Exit(True);
+  for var issue: TIssue in Self do
     if issue.Severity = TIssueSeverity.isError then
       Exit(True);
   Result := False;
@@ -339,7 +384,7 @@ function TIssues.Text: string;
 begin
   var lines: TStringBuilder := TStringBuilder.Create;
   try
-    for var issue: TIssue in fItems do
+    for var issue: TIssue in Self do
     begin
       if lines.Length > 0 then
         lines.AppendLine;
@@ -354,7 +399,7 @@ end;
 function TIssues.GetEnumerator: TEnumerator;
 begin
   Result.fItems := fItems;
-  Result.fIndex := -1;
+  Result.fIndex := First - 1;
 end;
 
 // own text <-> Double/Single, the RTL's are inexact (Win64 most): Eisel-Lemire reads, Schubfach writes (shortest even when tiny)

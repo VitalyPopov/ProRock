@@ -455,7 +455,7 @@ type
       function GetCount: integer;
       function GetItem(aIndex: integer): TColumn;
       function GetItemByName(const aName: string): TColumn;
-      procedure Moved(const aShown, aLetters, aBeside: string; aLast: integer);
+      procedure Moved(const aShown, aLetters, aBeside: string);
     public
       // False when there is none
       function Find(const aName: string; out aColumn: TColumn): boolean;
@@ -786,6 +786,8 @@ type
 
   TWorkbook = class
   private
+    class var fMaxIssues: cardinal;
+  private
     fError: string;
     fXlsx: TWorkbookXlsx;
     fProperties: TWorkbookProperties;
@@ -795,6 +797,7 @@ type
     fIssues: TIssues;
     fUnknownExtensions: TUnknownExtensions;
 
+    class constructor Create;
     // nothing open: Open's own workbook, its issues to aOnIssue as they come
     constructor CreateClosed(const aOnIssue: TIssueEvent);
     class procedure Swap<T>(var aLeft, aRight: T); static; inline;
@@ -804,6 +807,9 @@ type
     function LinesOf(const aSheet: string): TSheetMap;
     function Opened(const aFileName: string; aStream: TStream): boolean;
     function Load: boolean;
+    // every issue of a workbook comes through here: MaxIssues
+    procedure Tell(const aIssue: TIssue); overload;
+    procedure Tell(aSeverity: TIssueSeverity; const aCode, aWhere, aMessage: string); overload;
     function Fail(const aCode, aError: string): boolean;
     procedure Exchange(aOther: TWorkbook);
     procedure Saving;
@@ -840,6 +846,9 @@ type
     // since the last Open: writes refused (the cell keeps its value), what Open and Save could not do, values and parts read
     // not quite right. Save refuses only to keep the file valid with nothing lost: Issues.HasErrors tells the rest
     property Issues: TIssues read fIssues;
+    // how many issues each workbook keeps, the newest; Issues.Dropped counts the older ones, OnIssue gets every one. 1000 unless
+    // set, 0 - no limit; for every workbook, from its next issue on
+    class property MaxIssues: cardinal read fMaxIssues write fMaxIssues;
     // each issue as it comes
     property OnIssue: TIssueEvent read fIssues.OnIssue write fIssues.OnIssue;
     property Worksheets: TWorksheets read fSheets;
@@ -1233,11 +1242,11 @@ begin
     why := 'the workbook has no styles to add a number format to';
   if why <> '' then
   begin
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isError, 'NumberFormat', fSheet.fName + '!' + Address, why + ' - not written');
+    fSheet.fWorkbook.Tell(TIssueSeverity.isError, 'NumberFormat', fSheet.fName + '!' + Address, why + ' - not written');
     Exit;
   end;
   if local <> '' then
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'NumberFormat', fSheet.fName + '!' + Address, '"' + aValue + '": ' + local
+    fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'NumberFormat', fSheet.fName + '!' + Address, '"' + aValue + '": ' + local
       + ' - written as it is');
   change := FormatChange([asNumberFormat]);
   change.Value.NumberFormat := aValue;
@@ -1847,7 +1856,7 @@ end;
 // Excel's refusal: the cell keeps its value, the rest is done
 procedure TWorksheet.Refuse(aRow, aColumn: integer; const aCode, aWhy: string);
 begin
-  fWorkbook.fIssues.Add(TIssueSeverity.isError, aCode, fName + '!' + TUtility.CellName(aRow, aColumn), aWhy + ' - not written');
+  fWorkbook.Tell(TIssueSeverity.isError, aCode, fName + '!' + TUtility.CellName(aRow, aColumn), aWhy + ' - not written');
 end;
 
 // on a protected sheet, a cell its style does not unlock
@@ -1916,7 +1925,7 @@ begin
   else
   begin
     if unknown <> '' then
-      fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Function', fName + '!' + TUtility.CellName(aRow, aColumn),
+      fWorkbook.Tell(TIssueSeverity.isWarning, 'Function', fName + '!' + TUtility.CellName(aRow, aColumn),
         unknown + ' is not one of Excel''s functions (English)');
     Result := True;
   end;
@@ -1964,7 +1973,7 @@ begin
   if not fLockedWritten and IsLocked(aRow, aColumn) then
   begin
     fLockedWritten := True;
-    fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Locked', fName + '!' + TUtility.CellName(aRow, aColumn),
+    fWorkbook.Tell(TIssueSeverity.isWarning, 'Locked', fName + '!' + TUtility.CellName(aRow, aColumn),
       'a locked cell of a protected sheet, written: Excel lets its users change it only unprotected (reported once a sheet)');
   end;
   Result := True;
@@ -1995,7 +2004,7 @@ begin
       end;
     fStore.SetStyles(aRange.Area, newStyle, aExisting);
     if failed then
-      fWorkbook.fIssues.Add(TIssueSeverity.isError, 'NoStyles', fName + '!' + aRange.Address,
+      fWorkbook.Tell(TIssueSeverity.isError, 'NoStyles', fName + '!' + aRange.Address,
         'the workbook has no styles to change - not written');
   finally
     changed.Free;
@@ -2213,7 +2222,7 @@ begin
   if not Result then
   begin
     MergedAt(aRow, aColumn, area);
-    fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Merged', fName + '!' + TUtility.CellName(aRow, aColumn),
+    fWorkbook.Tell(TIssueSeverity.isWarning, 'Merged', fName + '!' + TUtility.CellName(aRow, aColumn),
       'covered by the merged area ' + area.Address + ', which shows only ' + TUtility.CellName(area.Top, area.Left) +
       ' - not written');
   end;
@@ -2253,7 +2262,7 @@ begin
     why := 'a pivot table, which Excel builds again';
   if why <> '' then
   begin
-    fWorkbook.fIssues.Add(TIssueSeverity.isError, 'Merge', fName + '!' + area.Address, 'over ' + why + ' - not merged');
+    fWorkbook.Tell(TIssueSeverity.isError, 'Merge', fName + '!' + area.Address, 'over ' + why + ' - not merged');
     Exit;
   end;
   // the merged areas met become part of this one
@@ -2359,7 +2368,7 @@ begin
   end;
   var why: string := fStore.PanesBlocker(not fFresh);
   if why <> '' then
-    fWorkbook.fIssues.Add(TIssueSeverity.isError, 'FreezePanes', fName, why + ' - not changed')
+    fWorkbook.Tell(TIssueSeverity.isError, 'FreezePanes', fName, why + ' - not changed')
   else
     fStore.Freeze(row, column);
 end;
@@ -2380,7 +2389,7 @@ end;
 // a refused change of the sheet's structure: an Error issue, then raised - the caller's next addresses would be wrong
 procedure TWorksheet.RefuseChange(const aCode, aMessage: string);
 begin
-  fWorkbook.fIssues.Add(TIssueSeverity.isError, aCode, fName, aMessage);
+  fWorkbook.Tell(TIssueSeverity.isError, aCode, fName, aMessage);
   raise EInvalidOpException.Create(aMessage);
 end;
 
@@ -2400,7 +2409,7 @@ begin
   try
     why := run.Run(mine, aChange);
     for var note: string in run.Notes do
-      fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fName, note);
+      fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fName, note);
   finally
     run.Free;
   end;
@@ -2594,7 +2603,7 @@ begin
     why := fWorkbook.SheetNameError(aValue, Self);
   if not why.IsEmpty then
   begin
-    fWorkbook.fIssues.Add(TIssueSeverity.isError, 'Rename', fName, why + ' - not renamed');
+    fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fName, why + ' - not renamed');
     Exit;
   end;
   fWorkbook.fBook.RenameSheet(fName, aValue);
@@ -2704,7 +2713,7 @@ begin
   try
     why := TXlsxTables.DeleteColumn(run, mine, fTable, at - table.Area.Left + 1, beside);
     for var note: string in run.Notes do
-      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
     run.Free;
   end;
@@ -2713,7 +2722,7 @@ begin
   var columns: TColumns;
   columns.fSheet := fSheet;
   columns.fTable := fTable;
-  columns.Moved(shown, TUtility.ColumnName(at), beside, fSheet.fWorkbook.fIssues.Count - 1);
+  columns.Moved(shown, TUtility.ColumnName(at), beside);
 end;
 
 function TTable.TColumn.GetBody: TRange;
@@ -2790,7 +2799,7 @@ begin
   else
   begin
     if unknown <> '' then
-      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Function', fSheet.fName + '!' + body.Address,
+      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Function', fSheet.fName + '!' + body.Address,
         unknown + ' is not one of Excel''s functions (English)');
     for var row := body.fTop to body.fBottom - Ord(empty) do
     begin
@@ -2853,20 +2862,20 @@ end;
 const
   cNamed = 'a name taken: table';
 
-// one warning for a run of calls that move the same table's neighbours; aLast: the last issue before the call's own
-procedure TTable.TColumns.Moved(const aShown, aLetters, aBeside: string; aLast: integer);
+// one warning for a run of calls that move the same table's neighbours
+procedure TTable.TColumns.Moved(const aShown, aLetters, aBeside: string);
 begin
   if aBeside = '' then
     Exit;
   var told: string := Format('columns of table %s of %s moved whole sheet columns: ', [aShown, fSheet.fName]);
-  var last: integer := aLast;
+  var last: integer := fSheet.fWorkbook.fIssues.Count - 1;
   while (last >= 0) and ((fSheet.fWorkbook.fIssues[last].Code = 'Extension') or
     fSheet.fWorkbook.fIssues[last].Message.StartsWith(cNamed)) do
     Dec(last);
   if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableColumns') and
     fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
     Exit;
-  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, aLetters, aLetters]),
+  fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, aLetters, aLetters]),
     told + Format('%s above or under the table moved too (Excel moves only the table''s rows)', [aBeside]));
 end;
 
@@ -2885,19 +2894,18 @@ begin
   try
     why := TXlsxTables.InsertColumn(run, mine, fTable, aIndex, aName, beside, taken);
     for var note: string in run.Notes do
-      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
     run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableColumns', Format('Column of table %s of %s not inserted: %s', [shown, fSheet.fName, why]));
   Result := GetItem(aIndex);
-  var last: integer := fSheet.fWorkbook.fIssues.Count - 1;
   if taken then
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
+    fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableColumns', Format('%s!%s:%s', [fSheet.fName, letters, letters]),
       Format('%s %s of %s has a column "%s" already: the new column is named %s, as Excel names one', [cNamed, shown, fSheet.fName,
       aName, Result.GetName]));
-  Moved(shown, letters, beside, last);
+  Moved(shown, letters, beside);
 end;
 
 { TTable.TRow }
@@ -2977,7 +2985,7 @@ begin
     else
       why := TXlsxTables.DeleteRows(run, mine, fTable, aIndex, aCount, beside);
     for var note: string in run.Notes do
-      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
     run.Free;
   end;
@@ -2991,7 +2999,7 @@ begin
     Dec(last);
   if (last >= 0) and (fSheet.fWorkbook.fIssues[last].Code = 'TableRows') and fSheet.fWorkbook.fIssues[last].Message.StartsWith(told) then
     Exit;
-  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableRows', Format('%s!%d:%d', [fSheet.fName, row, row]),
+  fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableRows', Format('%s!%d:%d', [fSheet.fName, row, row]),
     told + Format('%s beside the table moved too (Excel moves only the table''s columns)', [beside]));
 end;
 
@@ -3084,7 +3092,7 @@ begin
   var table: TXlsxTable := fSheet.TableOf(fId);
   var why: string := TXlsxTables.SetStyle(fSheet.fWorkbook.fBook, fSheet.fStore, fId, aValue);
   if why <> '' then
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableStyle', fSheet.fName + '!' + table.Area.CellsAddress,
+    fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableStyle', fSheet.fName + '!' + table.Area.CellsAddress,
       Format('the style of table %s not changed: %s', [table.Name, why]));
 end;
 
@@ -3117,14 +3125,14 @@ begin
   try
     why := TXlsxTables.ShowTotals(run, mine, fId, aValue, beside);
     for var note: string in run.Notes do
-      fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
     run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableTotals', Format('Totals row of table %s of %s not changed: %s', [shown, fSheet.fName, why]));
   if beside <> '' then
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableTotals', Format('%s!%d:%d', [fSheet.fName, row, row]),
+    fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableTotals', Format('%s!%d:%d', [fSheet.fName, row, row]),
       Format('the totals row of table %s moved whole sheet rows: %s beside the table moved too (Excel moves only the ' +
       'table''s columns)', [shown, beside]));
 end;
@@ -3204,7 +3212,7 @@ end;
 
 procedure TTable.NotSorted(const aWhy: string);
 begin
-  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
+  fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
     Format('table %s not sorted: %s', [GetName, aWhy]));
 end;
 
@@ -3240,7 +3248,7 @@ begin
   if why <> '' then
     NotSorted(why)
   else if stale then
-    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
+    fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
       'sorted by formulas'' results as the file holds them: cells were written since Excel calculated them');
 end;
 
@@ -3372,6 +3380,11 @@ end;
 
 { TWorkbook }
 
+class constructor TWorkbook.Create;
+begin
+  fMaxIssues := 1000;
+end;
+
 constructor TWorkbook.CreateClosed(const aOnIssue: TIssueEvent);
 begin
   inherited Create;
@@ -3425,7 +3438,7 @@ begin
   fBook.Package.OnIssue :=
     procedure(const aIssue: TIssue)
     begin
-      fIssues.Add(aIssue);
+      Tell(aIssue);
     end;
 end;
 
@@ -3437,10 +3450,23 @@ begin
   fSheets.fList[0].fFresh := True;
 end;
 
+procedure TWorkbook.Tell(const aIssue: TIssue);
+begin
+  Tell(aIssue.Severity, aIssue.Code, aIssue.Where, aIssue.Message);
+end;
+
+// room is made first: OnIssue may raise
+procedure TWorkbook.Tell(aSeverity: TIssueSeverity; const aCode, aWhere, aMessage: string);
+begin
+  if fMaxIssues > 0 then
+    fIssues.KeepLast(fMaxIssues - 1);
+  fIssues.Add(aSeverity, aCode, aWhere, aMessage);
+end;
+
 function TWorkbook.Fail(const aCode, aError: string): boolean;
 begin
   fError := aError;
-  fIssues.Add(TIssueSeverity.isError, aCode, '', aError);
+  Tell(TIssueSeverity.isError, aCode, '', aError);
   Result := False;
 end;
 
@@ -3564,11 +3590,11 @@ begin
     until SheetNameError(name, nil).IsEmpty;
   end;
   if not why.IsEmpty then
-    fIssues.Add(TIssueSeverity.isError, 'SheetName', aName, why + ' - the sheet is added as ' + name);
+    Tell(TIssueSeverity.isError, 'SheetName', aName, why + ' - the sheet is added as ' + name);
 
   if not fBook.CanAddParts then
   begin
-    fIssues.Add(TIssueSeverity.isError, 'NoContentTypes', '', 'The package has no content types: a sheet cannot be added');
+    Tell(TIssueSeverity.isError, 'NoContentTypes', '', 'The package has no content types: a sheet cannot be added');
     Exit(nil);
   end;
   var partName: string := fBook.AddSheet(name);
@@ -3637,7 +3663,7 @@ begin
     raise EArgumentException.CreateFmt('Not a date format Excel would open: "%s" (%s)', [aValue, why]);
   var local: string := LocalNotation(aValue);
   if local <> '' then
-    fIssues.Add(TIssueSeverity.isWarning, 'NumberFormat', '', '"' + aValue + '": ' + local + ' - taken as it is');
+    Tell(TIssueSeverity.isWarning, 'NumberFormat', '', '"' + aValue + '": ' + local + ' - taken as it is');
   fDateFormats[aIndex] := aValue;
 end;
 

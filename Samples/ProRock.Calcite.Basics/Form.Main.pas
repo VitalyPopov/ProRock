@@ -695,7 +695,7 @@ begin
   var sheet := FeatureSheet('Issues');
   // a bracket missing: Calcite refuses it, as Excel would; an issue tells why
   sheet['A1'].Formula := '=SUM(B1:B3';
-  // Issues: every one since Open, the newest last
+  // Issues: since Open, the newest last
   Log(fWorkbook.Issues[fWorkbook.Issues.Count - 1].ToString);
   Preview(sheet);
 end;
