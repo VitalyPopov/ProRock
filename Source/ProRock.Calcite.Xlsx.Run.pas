@@ -22,6 +22,9 @@ type
     // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
     procedure AddBooks(aSheetGone: boolean = False);
     procedure AddNames(aSheetGone: boolean = False);
+    // before anything is listed: an insert may take the end of a waiting formula's range to the sheet's last line, or off the sheet
+    procedure ReadPushed(const aChange: TSheetChange);
+    procedure Close;
     // lists them, before anything is asked; the change as it will be made (a table keeps a row)
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
     // the same for the sheet or its tables gone: the formulas alone
@@ -335,8 +338,31 @@ begin
   fPlaces.AddNames(names);
 end;
 
+procedure TXlsxRun.ReadPushed(const aChange: TSheetChange);
+begin
+  if not aChange.Inserted or (aChange.Count = 0) then
+    Exit;
+  var axis: TBandMap := fSheet.Store.Lines.Columns;
+  if aChange.ByRows then
+    axis := fSheet.Store.Lines.Rows;
+  for var sheet: TXlsxWalkSheet in fSheets do
+  begin
+    var rows: TXlsxRows := sheet.Store.RowList(False);
+    var last: integer := rows.LastNamed(aChange.ByRows);
+    if (last > 0) and (axis.Follows(last) + aChange.Count >= aChange.Limit) then
+      rows.ReadFormulas;
+  end;
+end;
+
+procedure TXlsxRun.Close;
+begin
+  FreeAndNil(fPlaces);
+  fBook.Formulas.Listed := False;
+end;
+
 function TXlsxRun.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
 begin
+  ReadPushed(aChange);
   fPlaces := TPlacesRun.Create(aChange, fSheet.Name);
   for var kind: TXlsxPlacesClass in TXlsxKinds.Places do
   begin
@@ -474,7 +500,7 @@ begin
   try
     Result := Shift(aChange, aInput);
   finally
-    FreeAndNil(fPlaces);
+    Close;
   end;
 end;
 
@@ -528,7 +554,7 @@ begin
   try
     Result := SheetGone(TFormulaMap.SheetDeleted(aSheet.Name, aSheets, TableNames(aSheet.Store)));
   finally
-    FreeAndNil(fPlaces);
+    Close;
   end;
 end;
 
@@ -543,7 +569,7 @@ begin
     fPlaces.Apply;
     Changed;
   finally
-    FreeAndNil(fPlaces);
+    Close;
   end;
 end;
 

@@ -5,7 +5,8 @@
 interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects,
+  ProRock.Calcite.Formulas;
 
 const
   // relationship types end in these names - Transitional and Strict differ only before them
@@ -58,6 +59,7 @@ type
     fDateStyleIds: TDictionary<UInt64, integer>; // DateStyle's answers: a style and a format, the style with it
     fDateStyles: TDictionary<cardinal, boolean>;
     fFormatIds: TDictionary<string, integer>; // FormatId's answers by the code asked for
+    fFormulas: TWaitingFormulas;
     fFormats: TDictionary<cardinal, TCellFormat>; // FormatOf's answers by style
     fValuesChanged: boolean;
     fFormulasWritten: boolean;
@@ -139,6 +141,8 @@ type
     function EditStyles: TStyleSheetE;
 
     property Package: TPackageOoxml read fPackage;
+    // those of rows without objects yet
+    property Formulas: TWaitingFormulas read fFormulas;
     property WorkbookPart: string read fWorkbookPart;
     // a formula was written since Open or New (a sheet's rename is refused then: a formula may name it)
     property FormulasWritten: boolean read fFormulasWritten;
@@ -402,6 +406,7 @@ end;
 constructor TXlsxBook.Create;
 begin
   inherited Create;
+  fFormulas := TWaitingFormulas.Create;
   fPackage := TPackageOoxml.Create;
   fPackage.PartLazy[TWorksheetE] := [TRowCT];
   fPackage.PartLazy[TSstE] := [TRstCT];
@@ -410,6 +415,7 @@ end;
 destructor TXlsxBook.Destroy;
 begin
   fPackage.Free;
+  fFormulas.Free;
   fStrings.Free;
   fStyleKeys.Free;
   fFontKeys.Free;

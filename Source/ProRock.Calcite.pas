@@ -792,7 +792,9 @@ type
     constructor CreateClosed(const aOnIssue: TIssueEvent);
     class procedure Swap<T>(var aLeft, aRight: T); static; inline;
     procedure NewPackage;
-    procedure ForwardIssues;
+    // the book asks this workbook: its issues' list, its sheets by name
+    procedure TakeBook;
+    function LinesOf(const aSheet: string): TSheetMap;
     function Opened(const aFileName: string; aStream: TStream): boolean;
     function Load: boolean;
     function Fail(const aCode, aError: string): boolean;
@@ -3341,7 +3343,7 @@ begin
   inherited Create;
   fIssues.OnIssue := aOnIssue;
   fBook := TXlsxBook.Create;
-  ForwardIssues;
+  TakeBook;
   fSheets := TWorksheets.Create;
   fSheets.fWorkbook := Self;
   fXlsx := TWorkbookXlsx.Create;
@@ -3374,9 +3376,18 @@ begin
   aRight := value;
 end;
 
-// the closure holds Self: set again when the package moves to another workbook
-procedure TWorkbook.ForwardIssues;
+function TWorkbook.LinesOf(const aSheet: string): TSheetMap;
 begin
+  for var sheet: TWorksheet in fSheets do
+    if AnsiSameText(sheet.fName, aSheet) then
+      Exit(sheet.fStore.Lines);
+  Result := nil;
+end;
+
+// both hold Self: set again when the book moves to another workbook
+procedure TWorkbook.TakeBook;
+begin
+  fBook.Formulas.LinesOf := LinesOf;
   fBook.Package.OnIssue :=
     procedure(const aIssue: TIssue)
     begin
@@ -3452,8 +3463,8 @@ begin
   Swap<TXlsxBook>(fBook, aOther.fBook);
   Swap<TWorksheets>(fSheets, aOther.fSheets);
   Swap<TIssues>(fIssues, aOther.fIssues);
-  ForwardIssues;
-  aOther.ForwardIssues;
+  TakeBook;
+  aOther.TakeBook;
   fSheets.fWorkbook := Self;
   aOther.fSheets.fWorkbook := aOther;
   for var sheet: TWorksheet in fSheets do

@@ -126,6 +126,7 @@ type
     // the rows looked at, by number; 0: a formula of it is no plain one, or names a cell. A formula's Item is its row's index here
     fPlain: TList<integer>;
     fShared: TObjectDictionary<cardinal, TList<TCellFormulaPlace>>; // the shared ones by their si
+    procedure WriteBehind;
     procedure WriteOne(aFormula: TCellFormulaPlace);
     procedure WriteShared(aMembers: TList<TCellFormulaPlace>);
     procedure FoldSpill(aFormula: TCellFormulaPlace);
@@ -904,7 +905,11 @@ end;
 
 procedure TCellFormulaPlaces.ListFormulas;
 begin
-  for var row: TGridRow in fStore.RowList(False).FormulaRows(TablesStay) do
+  var rows: TXlsxRows := fStore.RowList(False);
+  rows.LookAtFormulas;
+  if not TablesStay then
+    rows.ReadFormulas(NamesGone);
+  for var row: TGridRow in rows.FormulaRows(TablesStay) do
   begin
     var plain: boolean := True;
     for var at: TGridCell in row.Cells do
@@ -918,6 +923,7 @@ begin
       end;
     fPlain.Add(IfThen(plain, row.Number));
   end;
+  rows.FormulasListed;
 end;
 
 // a row found to name no cell is passed by from then on
@@ -1041,8 +1047,26 @@ begin
   cell.V := '#REF!';
 end;
 
+// the formulas of rows read since the listing, plain ones: as the others then wait
+procedure TCellFormulaPlaces.WriteBehind;
+begin
+  for var row: TRowCT in fStore.RowList(False).Behind do
+    for var cell: TCellCT in row.C do
+    begin
+      if not cell.IsPresent('F') then
+        Continue;
+      var text: string := DecodeText(cell.F.XmlValue);
+      var now: string := TextNow(text);
+      if now = text then
+        Continue;
+      fStore.Objects(True);
+      cell.F.XmlValue := EncodeText(now);
+    end;
+end;
+
 procedure TCellFormulaPlaces.TellFormulas;
 begin
+  WriteBehind;
   if Formulas.Count = 0 then
     Exit;
   for var formula: TFormulaPlace in Formulas do

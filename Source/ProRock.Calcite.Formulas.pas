@@ -56,6 +56,26 @@ type
     BookNames: TArray<string>; // a sheet deleted: the names it went through that sheet for, the workbook's now (Total of [0]!Total)
   end;
 
+  // a workbook's formulas in rows without objects yet: they stay as the file has them, every sheet's moves since are asked for them
+  TWaitingFormulas = class
+  private
+    fLinesOf: TLinesOfSheet;
+    fOwn: TSheetMap;
+    fMoved, fListed: boolean;
+    function LinesFor(const aSheet: string): TSheetMap;
+  public
+    // a formula of the file, on a sheet of aOwn's lines, as it is now
+    function Now(const aText: string; aOwn: TSheetMap): string;
+    // a sheet's lines moved
+    procedure Taken;
+    // the worksheet's lines by its name
+    property LinesOf: TLinesOfSheet write fLinesOf;
+    // lines moved since the file
+    property Moved: boolean read fMoved;
+    // a change has listed the formulas and moved no line yet: a row read now is behind it
+    property Listed: boolean read fListed write fListed;
+  end;
+
 // its references changed by aMap; False: it does not read as pieces
 function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aShifted: TShiftedFormula): boolean;
 
@@ -65,6 +85,9 @@ function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResu
 
 // False: it reads and names no cell for sure
 function MayNameCell(const aFormula: string): boolean;
+
+// all moves at once change it as one after another do; aLastRow, aLastColumn: raised to where its ranges end
+function MayWait(const aFormula: string; var aLastRow, aLastColumn: integer): boolean;
 
 // a reference to single rows or columns, aWas moved to aNow: each cell's index in the new one (-1: gone), its count; else False
 function MovedCells(const aWas, aNow: string; const aMap: TFormulaMap; out aIndexes: TArray<integer>; out aCount: integer): boolean;
@@ -1801,6 +1824,63 @@ begin
     if token.Kind = fkReference then
       Exit(True);
   Result := scanner.Error <> '';
+end;
+
+// one end of a range at the sheet's last line stays there whatever moves, so a range that comes to end there must know it does
+function MayWait(const aFormula: string; var aLastRow, aLastColumn: integer): boolean;
+
+  // a range over every line stays so
+  function Ends(aEnd, aEnd2, aLimit: integer; var aLast: integer): boolean;
+  begin
+    var last: integer := Max(aEnd, aEnd2);
+    if (Min(aEnd, aEnd2) = 1) and (last = aLimit) then
+      Exit(True);
+    aLast := Max(aLast, last);
+    Result := last < aLimit;
+  end;
+
+var
+  scanner: TFormulaScanner;
+  token: TFormulaToken;
+begin
+  scanner := TFormulaScanner.Create(aFormula);
+  while scanner.Next(token) do
+  begin
+    if (token.Kind <> fkReference) or not token.Reference.Range then
+      Continue;
+    var reference: TReference := token.Reference;
+    if (reference.Kind <> TReferenceKind.rkColumn) and not Ends(reference.Row, reference.Row2, TUtility.cMaxRow, aLastRow) or
+      (reference.Kind <> TReferenceKind.rkRow) and
+      not Ends(reference.Column, reference.Column2, TUtility.cMaxColumn, aLastColumn) then
+      Exit(False);
+  end;
+  Result := scanner.Error = '';
+end;
+
+{ TWaitingFormulas }
+
+function TWaitingFormulas.LinesFor(const aSheet: string): TSheetMap;
+begin
+  if aSheet = '' then
+    Result := fOwn
+  else
+    Result := fLinesOf(aSheet);
+end;
+
+function TWaitingFormulas.Now(const aText: string; aOwn: TSheetMap): string;
+begin
+  if not fMoved then
+    Exit(aText);
+  fOwn := aOwn;
+  var shifted: TShiftedFormula;
+  ShiftFormula(aText, TFormulaMap.SinceFile(LinesFor), shifted);
+  Result := shifted.Text;
+end;
+
+procedure TWaitingFormulas.Taken;
+begin
+  fMoved := True;
+  fListed := False;
 end;
 
 // the brackets of Excel's short spelling as a file holds them ('' - not short): [@], [@Qty], [@[Qty]:[Price]]

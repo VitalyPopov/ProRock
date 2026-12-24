@@ -181,6 +181,7 @@ type
     fWhy: string;
     fUnread: string; // why a formula of its does not read
     fTablesStay: boolean;
+    fMap: TFormulaMap; // the change as its formulas take it
     // its formulas through aMap
     procedure Shift(const aMap: TFormulaMap);
     // Moved and Gone for what changed, False: nothing did
@@ -202,6 +203,10 @@ type
     property Formulas: TObjectList<TFormulaPlace> read fFormulas;
     // in ListFormulas: rows or columns alone move, so one that names no cell needs no listing
     property TablesStay: boolean read fTablesStay;
+    // in ListFormulas: what is gone, a sheet or tables, changes a formula of the text, whatever lines move
+    function NamesGone(const aText: string): boolean;
+    // in TellFormulas: the text of a formula not listed through the change
+    function TextNow(const aText: string): string;
     // in List, ListFormulas or AllLooked: the change cannot be made whatever it is (a part that does not read); the first why stays
     procedure Refuse(const aWhy: string);
     // Add for each address of the changed sheet, the items in their order
@@ -701,6 +706,21 @@ begin
   end;
 end;
 
+function TPlaces.NamesGone(const aText: string): boolean;
+begin
+  var gone: TFormulaMap := fMap;
+  gone.Lines := nil;
+  var shifted: TShiftedFormula;
+  Result := not ShiftFormula(aText, gone, shifted) or (shifted.Text <> aText);
+end;
+
+function TPlaces.TextNow(const aText: string): string;
+begin
+  var shifted: TShiftedFormula;
+  ShiftFormula(aText, fMap, shifted);
+  Result := shifted.Text;
+end;
+
 procedure TPlaces.AllLooked(const aBookNames: TArray<string>);
 begin
 end;
@@ -957,6 +977,7 @@ begin
       map.OnSheet := feature.Sheet = map.Sheet; // the walk's own names, spelled the same
       map.InName := feature.Names;
       feature.Places.fTablesStay := not map.SheetGone and (map.GoneTables = nil);
+      feature.Places.fMap := map;
       feature.Places.ListFormulas;
       feature.Places.Shift(map);
       feature.Places.Looked;

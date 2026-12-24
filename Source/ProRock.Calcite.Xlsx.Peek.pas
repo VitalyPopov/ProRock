@@ -7,6 +7,9 @@ interface
 uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
 
 type
+  // pkUnknown: what is not looked into - the row's objects answer
+  TPeeked = (pkCell, pkEnd, pkUnknown);
+
   // a cell as its row's text tells it; Value points into that text
   TPeekCell = record
     Column: integer;
@@ -26,7 +29,22 @@ type
     Kind: TCellFormulaTypeST;
     Index: cardinal;
     Text: string;
+    // Text as the row's text has it, nil: none
+    Source: PChar;
+    SourceSize: integer;
   end;
+
+  // a row's formulas one after another, whatever its cells hold besides
+  TFormulaPeek = record
+  private
+    fCursor, fFinish: PChar;
+  public
+    procedure Start(aText: PChar; aLength: integer);
+    function Next(out aFormula: TPeekFormula): TPeeked;
+  end;
+
+  // a formula of the file (as FormulaIn gives it) as it is now
+  TFormulaNow = function(const aText: string): string of object;
 
   // a row's text at once
   TRowShape = record
@@ -47,9 +65,6 @@ type
     // column moves may have changed the row since: its cells are the text's as aColumns puts them
     function Moved(aColumns: TBandMap): boolean;
   end;
-
-  // pkUnknown: what is not looked into - the row's objects answer
-  TPeeked = (pkCell, pkEnd, pkUnknown);
 
   // a row's cells one after another
   TRowPeek = record
@@ -133,6 +148,9 @@ function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; cons
 function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
 // the formula of a cell that has one; False for what is not looked into: a data table, a word that is not known
 function FormulaIn(const aCell: TPeekCell; out aFormula: TPeekFormula): boolean;
+// a row's text with its formulas as they are now; aDry: nothing put; False: none changed
+function Reformulated(aText: PChar; aLength: integer; const aNow: TFormulaNow; aDry: boolean; var aInto: string;
+  out aSize: integer): boolean;
 // a shared string item's text: one t of plain characters, as the file holds it; False for what is not looked into
 function SharedText(aText: PChar; aLength: integer; out aValue: string): boolean;
 
@@ -491,6 +509,8 @@ begin
   aFormula.Kind := stcftNormal;
   aFormula.Index := 0;
   aFormula.Text := '';
+  aFormula.Source := nil;
+  aFormula.SourceSize := 0;
   var cursor: PChar := aCell.Formula;
   var finish: PChar := cursor + aCell.FormulaSize;
   var attribute: TXmlAttribute;
@@ -515,6 +535,8 @@ begin
     Exit(True);
   Inc(cursor);
   Dec(finish, Length('</f>'));
+  aFormula.Source := cursor;
+  aFormula.SourceSize := finish - cursor;
   SetString(aFormula.Text, cursor, finish - cursor);
   if aFormula.Text.IndexOf('&') >= 0 then
   begin
@@ -917,6 +939,71 @@ begin
   text.Put(tail, finish - tail);
   aSize := text.Size;
   Result := True;
+end;
+
+{ TFormulaPeek }
+
+procedure TFormulaPeek.Start(aText: PChar; aLength: integer);
+begin
+  fCursor := aText;
+  fFinish := aText + aLength;
+end;
+
+function TFormulaPeek.Next(out aFormula: TPeekFormula): TPeeked;
+begin
+  while fCursor < fFinish do
+  begin
+    Inc(fCursor);
+    if fCursor[-1] <> '<' then
+      Continue;
+    var name: PChar := fCursor;
+    while (fCursor < fFinish) and (fCursor^ > ' ') and (fCursor^ <> '/') and (fCursor^ <> '>') do
+      Inc(fCursor);
+    if (fCursor = name) or (fCursor[-1] <> 'f') or (fCursor - name > 1) and (fCursor[-2] <> ':') then
+      Continue;
+    if fCursor - name > 1 then
+      Exit(pkUnknown);
+    var cell: TPeekCell;
+    cell.Formula := fCursor;
+    if not FormulaPassed(fCursor, fFinish) then
+      Exit(pkUnknown);
+    cell.FormulaSize := fCursor - cell.Formula;
+    if not FormulaIn(cell, aFormula) then
+      Exit(pkUnknown);
+    Exit(pkCell);
+  end;
+  Result := pkEnd;
+end;
+
+function Reformulated(aText: PChar; aLength: integer; const aNow: TFormulaNow; aDry: boolean; var aInto: string;
+  out aSize: integer): boolean;
+begin
+  Result := False;
+  var text: TRewrite;
+  text.Into := @aInto;
+  text.Size := 0;
+  text.Dry := aDry;
+  var copied: PChar := aText;
+  var walk: TFormulaPeek;
+  walk.Start(aText, aLength);
+  var formula: TPeekFormula;
+  while walk.Next(formula) = pkCell do
+  begin
+    if formula.Source = nil then
+      Continue;
+    var now: string := aNow(formula.Text);
+    if now = formula.Text then
+      Continue;
+    Result := True;
+    if aDry then
+      Break;
+    text.Put(copied, formula.Source - copied);
+    text.PutText(TWriterXmlite.EscapeText(now));
+    copied := formula.Source + formula.SourceSize;
+  end;
+  if Result then
+    text.Put(copied, aText + aLength - copied);
+  aSize := text.Size;
 end;
 
 { TPeekPlace }

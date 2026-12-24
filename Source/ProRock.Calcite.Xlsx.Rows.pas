@@ -4,7 +4,8 @@
 
 interface
 
-uses ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Xlsx.Peek;
+uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands,
+  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Peek;
 
 type
   TXlsxRows = class;
@@ -33,7 +34,7 @@ type
     function Cells(aLeft: integer = 1; aRight: integer = TUtility.cMaxColumn): TGridRowCells;
   end;
 
-  // the rows a walk reads, the others passed by: with a cell in its columns; that may hold a formula, one naming a cell, an area
+  // the rows a walk gives, the others passed by: with a cell in its columns; read ones that may hold a formula, one naming a cell; an area
   TGridWalk = (gwRows, gwCells, gwFormulas, gwNamingCells, gwAreas);
 
   // rows from the top; the one just given may be deleted
@@ -60,6 +61,9 @@ type
     property Current: TGridCell read fCells.fCurrent;
   end;
 
+  // whether a formula of the file is asked for
+  TFormulaTest = function(const aText: string): boolean of object;
+
   // a worksheet's rows and cells by their numbers, the only code that touches SheetData.Row; inside, a row is its index in the list
   TXlsxRows = class
   private
@@ -73,7 +77,7 @@ type
     // from this row on a read row's cells may tell the row before a Shift (the column is right), until a save; cNone: nowhere
     fStaleFrom: integer;
     // the row written last, renumbered; fAsked: the sheet asks WriteRow
-    fBuffer: string;
+    fBuffer, fFormulaBuffer: string;
     fAsked: boolean;
     // where the last search ended
     fHint: integer;
@@ -87,6 +91,14 @@ type
     fBands: TBandMap;
     // an unread row drops its automatic height as it is read or written
     fFit: boolean;
+    // the workbook's, borrowed
+    fFormulas: TWaitingFormulas;
+    // LookAtFormulas was here: a row still unread has formulas that may wait
+    fLooked: boolean;
+    // where the waiting formulas' ranges end at most, on any sheet, in the file's numbers
+    fLastRow, fLastColumn: integer;
+    // the rows read since a change listed the formulas, theirs without it
+    fBehind: TList<TRowCT>;
     // where the last look at a row's text stopped; dropped with the objects: another text may stand at the same address
     fPlace: TPeekPlace;
     // where ColumnEntry found the last one
@@ -118,6 +130,14 @@ type
     procedure Delete(aIndex: integer);
     // what an unread row's text tells; False: read already, or not looked into
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
+    // a waiting row that may hold a formula, as the file has it
+    function FormulaWaits(aIndex: integer): boolean;
+    // every formula of a waiting row is one that may
+    function MayWaitOn(aIndex: integer): boolean;
+    function StoredNow(const aText: string): string;
+    procedure SettleFormulas(aRow: TRowCT);
+    // aLines' change into the sheet's own
+    procedure TakeLines(aLines: TSheetMap);
     // a waiting row's text is not what is written: WriteRow gives that, Read makes the row so
     function Late(aIndex: integer): boolean;
     // an unread row its entry answers for: column moves and new heights reach it as it is read
@@ -143,7 +163,7 @@ type
     function Shifted(aIndex, aFirst, aDelta: integer; var aEntry: TRowShape; out aReleased: integer): boolean;
     property Count: integer read GetCount;
   public
-    constructor Create;
+    constructor Create(aFormulas: TWaitingFormulas);
     destructor Destroy; override;
     // the sheet's rows from now on, a missing r filled; the sheet it has already: only the place kept in a text is dropped
     procedure Attach(aSheet: TWorksheetE);
@@ -153,7 +173,7 @@ type
     // walks: for var at: TGridCell in rows.Cells(area) do
     function Rows(aTop: integer = 1; aBottom: integer = MaxInt): TGridRows;
     function Cells(const aArea: TArea): TGridCells;
-    // the rows that may hold a formula; aNamingCells: without those told by FoundNoCell
+    // the rows that may hold a formula, but those waiting (LookAtFormulas); aNamingCells: without those told by FoundNoCell
     function FormulaRows(aNamingCells: boolean = False): TGridRows;
     // those that may hold an array formula, a data table, a shared formula's first cell
     function AreaRows: TGridRows;
@@ -175,6 +195,19 @@ type
     function UsedArea: TArea;
     // every formula of the row was looked at: plain ones, none names a cell
     procedure FoundNoCell(aRow: integer);
+    // before the formulas are listed: the rows of those that cannot wait are read, the others stay as the file has them
+    procedure LookAtFormulas;
+    // the waiting ones of which aAsked wants one read, nil: all
+    procedure ReadFormulas(const aAsked: TFormulaTest = nil);
+    // the last row (column) the waiting ones' ranges end at, in the file's numbers
+    function LastNamed(aByRows: boolean): integer;
+    // the formulas of the read rows are listed for a change: Behind gives the rows read before the lines move
+    procedure FormulasListed;
+    function Behind: TArray<TRowCT>;
+    // a formula of a waiting row's text as it is now
+    function FormulaNow(const aText: string): string;
+    // a waiting one is no longer as the file has it: the sheet must be written
+    function FormulasChanged: boolean;
     // around a save: every cell's address right again, an unread row's text put right as it is written until Saved
     procedure Saving;
     procedure Saved;
@@ -221,7 +254,7 @@ function MoveCells(aRow: TRowCT; const aColumns: TColumnMoves; aTouched: boolean
 
 implementation
 
-uses System.SysUtils, System.Math, System.Generics.Defaults, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx;
+uses System.SysUtils, System.Math, System.Types, System.Generics.Defaults, ProRock.Calcite.Xlsx;
 
 const
   cNone = MaxInt;
@@ -461,9 +494,9 @@ begin
     gwCells:
       Result := not Unread(aIndex, shape) or (shape.Last >= aWalk.fLeft) and (shape.First <= aWalk.fRight);
     gwFormulas:
-      Result := MayHoldFormula(aIndex);
+      Result := MayHoldFormula(aIndex) and not Waits(aIndex);
     gwNamingCells:
-      Result := MayHoldFormula(aIndex) and not NoCell(aIndex);
+      Result := MayHoldFormula(aIndex) and not Waits(aIndex) and not NoCell(aIndex);
     gwAreas:
       Result := MayHoldArea(aIndex);
   end;
@@ -631,9 +664,11 @@ begin
     Result := TArea.Make(Number(top), left, Number(bottom), right);
 end;
 
-constructor TXlsxRows.Create;
+constructor TXlsxRows.Create(aFormulas: TWaitingFormulas);
 begin
   inherited Create;
+  fFormulas := aFormulas;
+  fBehind := TList<TRowCT>.Create;
   fLines := TSheetMap.Create;
   fColumns.Bands := fLines.Columns;
   fColumns.StyleOf := ColumnStyle;
@@ -642,6 +677,7 @@ end;
 
 destructor TXlsxRows.Destroy;
 begin
+  fBehind.Free;
   fLines.Free;
   inherited;
 end;
@@ -660,6 +696,10 @@ begin
   fKept := False;
   fLines.Clear;
   fFit := False;
+  fLooked := False;
+  fLastRow := 0;
+  fLastColumn := 0;
+  fBehind.Clear;
   Fill;
 end;
 
@@ -719,7 +759,8 @@ begin
   fPlace.Text := nil;
   SettleRead;
   for var index: integer := 0 to fCount - 1 do
-    if Late(index) or Waits(index) and (Number(index) <> fEntries[index].Number) then
+    if Late(index) or Waits(index) and (Number(index) <> fEntries[index].Number) or
+      FormulaWaits(index) and (fFormulas.Moved or fFormulas.Listed) then
       Read(index);
   fFit := False;
   fHandedOut := True;
@@ -888,6 +929,7 @@ begin
   var stale: boolean := number <> fEntries[aIndex].Number;
   var moved: boolean := Self.Moved(aIndex);
   var fit: boolean := fFit;
+  var formulas: boolean := FormulaWaits(aIndex);
   Result := fList[aIndex];
   if fKept then
     fEntries[aIndex].Number := number;
@@ -900,11 +942,147 @@ begin
     MoveCells(Result, fColumns, True);
   if fit and Result.Present[@Result.Ht] and not Result.CustomHeight then
     Result.Clear(@Result.Ht);
+  if formulas then
+    SettleFormulas(Result);
 end;
 
 function TXlsxRows.Waits(aIndex: integer): boolean;
 begin
   Result := fKept and fList.IsUnread(aIndex);
+end;
+
+function TXlsxRows.FormulaWaits(aIndex: integer): boolean;
+begin
+  Result := Waits(aIndex) and fEntries[aIndex].MayHoldFormula;
+end;
+
+function TXlsxRows.FormulaNow(const aText: string): string;
+begin
+  Result := fFormulas.Now(aText, fLines);
+end;
+
+function TXlsxRows.StoredNow(const aText: string): string;
+begin
+  var text: string := DecodeText(aText);
+  Result := FormulaNow(text);
+  if Result = text then
+    Result := aText
+  else
+    Result := EncodeText(Result);
+end;
+
+procedure TXlsxRows.SettleFormulas(aRow: TRowCT);
+begin
+  if fFormulas.Listed then
+    fBehind.Add(aRow);
+  if not fFormulas.Moved then
+    Exit;
+  for var cell: TCellCT in aRow.C do
+    if cell.IsPresent('F') and (cell.F.T = stcftNormal) then
+    begin
+      var now: string := StoredNow(cell.F.XmlValue);
+      if now <> cell.F.XmlValue then
+        cell.F.XmlValue := now;
+    end;
+end;
+
+function TXlsxRows.MayWaitOn(aIndex: integer): boolean;
+begin
+  var text: PChar;
+  var size: integer;
+  if fEntries[aIndex].MayHoldArea or not Self.Text(aIndex, text, size) then
+    Exit(False);
+  var row: integer := fLastRow;
+  var column: integer := fLastColumn;
+  var walk: TFormulaPeek;
+  var formula: TPeekFormula;
+  walk.Start(text, size);
+  var state: TPeeked := walk.Next(formula);
+  while state = pkCell do
+  begin
+    // a line end is spelled anew as its row is written
+    if (formula.Kind <> stcftNormal) or (formula.Text.IndexOf(#13) >= 0) or
+      not MayWait(DecodeText(formula.Text), row, column) then
+      Exit(False);
+    state := walk.Next(formula);
+  end;
+  Result := state = pkEnd;
+  if not Result then
+    Exit;
+  fLastRow := row;
+  fLastColumn := column;
+end;
+
+procedure TXlsxRows.LookAtFormulas;
+begin
+  if fLooked then
+    Exit;
+  for var index: integer := 0 to Count - 1 do
+    if FormulaWaits(index) and not MayWaitOn(index) then
+      Read(index);
+  fLooked := fKept;
+end;
+
+procedure TXlsxRows.ReadFormulas(const aAsked: TFormulaTest);
+
+  function Asked(aIndex: integer): boolean;
+  begin
+    var text: PChar;
+    var size: integer;
+    Result := not Assigned(aAsked);
+    if Result or not Self.Text(aIndex, text, size) then
+      Exit;
+    var walk: TFormulaPeek;
+    var formula: TPeekFormula;
+    walk.Start(text, size);
+    while not Result and (walk.Next(formula) = pkCell) do
+      Result := aAsked(DecodeText(formula.Text));
+  end;
+
+begin
+  for var index: integer := 0 to Count - 1 do
+    if FormulaWaits(index) and Asked(index) then
+      Read(index);
+end;
+
+function TXlsxRows.LastNamed(aByRows: boolean): integer;
+begin
+  LookAtFormulas;
+  if aByRows then
+    Result := fLastRow
+  else
+    Result := fLastColumn;
+end;
+
+procedure TXlsxRows.FormulasListed;
+begin
+  fBehind.Clear;
+  fFormulas.Listed := True;
+end;
+
+function TXlsxRows.Behind: TArray<TRowCT>;
+begin
+  Result := fBehind.ToArray;
+end;
+
+function TXlsxRows.FormulasChanged: boolean;
+begin
+  Result := False;
+  if not fKept or not fFormulas.Moved then
+    Exit;
+  for var index: integer := 0 to fCount - 1 do
+  begin
+    var text: PChar;
+    var size: integer;
+    if FormulaWaits(index) and Self.Text(index, text, size) and Reformulated(text, size, StoredNow, True, fBuffer, size) then
+      Exit(True);
+  end;
+end;
+
+procedure TXlsxRows.TakeLines(aLines: TSheetMap);
+begin
+  fLines.TakeFrom(aLines);
+  fFormulas.Taken;
 end;
 
 function TXlsxRows.Moved(aIndex: integer): boolean;
@@ -1018,7 +1196,7 @@ begin
     if not fList.IsUnread(index) or (entry.Last < aFirst - Ord(aDelta > 0)) then
       Continue;
     var released: integer;
-    if entry.MayHoldFormula or not Shifted(index, aFirst, aDelta, entry, released) then
+    if not Shifted(index, aFirst, aDelta, entry, released) then
     begin
       Read(index);
       Continue;
@@ -1144,6 +1322,8 @@ end;
 
 procedure TXlsxRows.Delete(aIndex: integer);
 begin
+  if (fBehind.Count > 0) and not fList.IsUnread(aIndex) then
+    fBehind.RemoveItem(fList[aIndex], TDirection.FromEnd); // several go from the last to the first, as they were read
   fList.Delete(aIndex);
   if not fKept then
     Exit;
@@ -1206,7 +1386,7 @@ begin
       else
         Break;
   Shift(first, change.Delta);
-  fLines.TakeFrom(aLines);
+  TakeLines(aLines);
   if change.Inserted then
     InsertRows(change);
 end;
@@ -1218,7 +1398,7 @@ begin
   if not fKept then // all read before the first changes, as in MoveRows
     for var index: integer := 0 to Count - 1 do
       fList[index];
-  fLines.TakeFrom(aLines);
+  TakeLines(aLines);
   MoveColumnEntries(change.First, change.Delta);
   var move: TColumnMoves := fColumns;
   move.Bands := aLines.Columns;
@@ -1322,7 +1502,7 @@ begin
         Rewritten(text, size, Entry(index), fColumns, fFit, True, fBuffer, size)) then
         Read(index);
     end;
-  fAsked := (fSheet <> nil) and ((fBands.Still < MaxInt) or moved or fFit);
+  fAsked := (fSheet <> nil) and ((fBands.Still < MaxInt) or moved or fFit or fKept and fFormulas.Moved);
   if fAsked then
     fSheet.XmlOnWriteUnread := WriteRow;
 end;
@@ -1333,6 +1513,7 @@ begin
     fSheet.XmlOnWriteUnread := nil;
   fAsked := False;
   fBuffer := '';
+  fFormulaBuffer := '';
 end;
 
 procedure TXlsxRows.WriteRow(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer);
@@ -1345,10 +1526,18 @@ begin
   begin
     if not Rewritten(aText, aLength, Entry(aIndex), fColumns, fFit, False, fBuffer, size) then
       raise EInvalidOpException.CreateFmt('Row %d cannot be written', [number]);
+    aText := PChar(Pointer(fBuffer));
+    aLength := size;
   end
-  else if (number = fEntries[aIndex].Number) or not Renumbered(aText, aLength, number, fBuffer, size) then
+  else if (number <> fEntries[aIndex].Number) and Renumbered(aText, aLength, number, fBuffer, size) then
+  begin
+    aText := PChar(Pointer(fBuffer));
+    aLength := size;
+  end;
+  if not fFormulas.Moved or not FormulaWaits(aIndex) or
+    not Reformulated(aText, aLength, StoredNow, False, fFormulaBuffer, size) then
     Exit;
-  aText := PChar(Pointer(fBuffer));
+  aText := PChar(Pointer(fFormulaBuffer));
   aLength := size;
 end;
 
@@ -1516,6 +1705,8 @@ begin
         (shape.MayHoldArea <> entry.MayHoldArea) or
         (shape.FileLast <> entry.FileLast) or shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
+      if fLooked and entry.MayHoldFormula and not MayWaitOn(index) then
+        Exit(Format('the unread row at %d has a formula that cannot wait (row %d)', [index, entry.Number]));
       var walk: TMovedPeek;
       var cell: TPeekCell;
       var added: boolean;

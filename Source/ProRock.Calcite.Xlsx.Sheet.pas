@@ -100,6 +100,9 @@ type
     procedure Saving;
     procedure Saved;
 
+    // every move of its rows and columns since the file, borrowed
+    function Lines: TSheetMap;
+
     // the part's objects, a missing r filled on the first call; the rows only through RowList
     function Objects(aEdit: boolean): TWorksheetE;
     function RowList(aEdit: boolean): TXlsxRows;
@@ -274,7 +277,7 @@ begin
   inherited Create;
   fBook := aBook;
   fPart := aPart;
-  fRows := TXlsxRows.Create;
+  fRows := TXlsxRows.Create(aBook.Formulas);
   for var kind: TAreaKind := Low(TAreaKind) to High(TAreaKind) do
     fAreas[kind] := TAreaList.Create;
 end;
@@ -303,12 +306,19 @@ end;
 
 procedure TXlsxSheet.Saving;
 begin
+  if fRows.FormulasChanged then // else an untouched part goes out as its old bytes
+    Objects(True);
   fRows.Saving;
 end;
 
 procedure TXlsxSheet.Saved;
 begin
   fRows.Saved;
+end;
+
+function TXlsxSheet.Lines: TSheetMap;
+begin
+  Result := fRows.Lines;
 end;
 
 function TXlsxSheet.Objects(aEdit: boolean): TWorksheetE;
@@ -1278,6 +1288,8 @@ begin
         if FormulaIn(cell, aFormula) then
         begin
           aFormula.Text := DecodeText(aFormula.Text);
+          if aFormula.Kind = stcftNormal then
+            aFormula.Text := fRows.FormulaNow(aFormula.Text);
           Exit(True);
         end;
         cellObject := FindCell(aRow, aColumn);
