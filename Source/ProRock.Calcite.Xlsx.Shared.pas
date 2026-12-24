@@ -220,8 +220,13 @@ begin
   if not fWait then
     Exit;
   for var group: TGroup in fGroups.Values do
-    if ProRock.Calcite.Formulas.MayLose(fNow(group.Text), fNow(Filled(group, group.Area.Bottom, group.Area.Right)), aMap) then
+  begin
+    var first: string := fNow(group.Text);
+    var last: string := fNow(Filled(group, group.Area.Bottom, group.Area.Right));
+    // TRAP: a reference both ends lost before may still stand in the cells between
+    if first.Contains(cGone) or last.Contains(cGone) or ProRock.Calcite.Formulas.MayLose(first, last, aMap) then
       Exit(True);
+  end;
 end;
 
 function TSharedFormulas.Settle(const aCells: TArray<TSharedCell>; aShare: boolean; out aFirsts: TArray<integer>): boolean;
