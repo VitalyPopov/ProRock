@@ -7,7 +7,60 @@ interface
 uses ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Xlsx.Peek;
 
 type
-  // a worksheet's rows by their index in the list: the only code that touches SheetData.Row
+  TXlsxRows = class;
+
+  // a cell and the place it has now: its own r may tell an older one until a save
+  TGridCell = record
+    Row, Column: integer;
+    Cell: TCellCT;
+  end;
+
+  // a row's cells of some columns, from the left; the one just given may be removed
+  TGridRowCells = record
+  private
+    fRow: TRowCT;
+    fRight, fIndex: integer;
+    fCurrent: TGridCell;
+  public
+    function GetEnumerator: TGridRowCells;
+    function MoveNext: boolean;
+    property Current: TGridCell read fCurrent;
+  end;
+
+  TGridRow = record
+    Number: integer;
+    Row: TRowCT;
+    function Cells(aLeft: integer = 1; aRight: integer = TUtility.cMaxColumn): TGridRowCells;
+  end;
+
+  // the rows a walk reads, the others passed by: with a cell in its columns; that may hold a formula, one naming a cell, an area
+  TGridWalk = (gwRows, gwCells, gwFormulas, gwNamingCells, gwAreas);
+
+  // rows from the top; the one just given may be deleted
+  TGridRows = record
+  private
+    fRows: TXlsxRows;
+    fWalk: TGridWalk;
+    fBottom, fLeft, fRight, fIndex: integer;
+    fCurrent: TGridRow;
+  public
+    function GetEnumerator: TGridRows;
+    function MoveNext: boolean;
+    property Current: TGridRow read fCurrent;
+  end;
+
+  // an area's cells, row by row
+  TGridCells = record
+  private
+    fRows: TGridRows;
+    fCells: TGridRowCells;
+  public
+    function GetEnumerator: TGridCells;
+    function MoveNext: boolean;
+    property Current: TGridCell read fCells.fCurrent;
+  end;
+
+  // a worksheet's rows and cells by their numbers, the only code that touches SheetData.Row; inside, a row is its index in the list
   TXlsxRows = class
   private
     fSheet: TWorksheetE;
@@ -43,6 +96,21 @@ type
     procedure SettleRead;
     procedure WriteRow(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer);
     function GetCount: integer;
+    // the index of row aRow, or where it goes
+    function Find(aRow: integer; out aIndex: integer): boolean;
+    // the rows of aTop..aBottom: for var i := first to last do
+    procedure Span(aTop, aBottom: integer; out aFirst, aLast: integer);
+    function Number(aIndex: integer): integer;
+    // the first and last cell's columns, 0 without cells
+    procedure Ends(aIndex: integer; out aFirst, aLast: integer);
+    // False: the row has none; True: look
+    function MayHoldFormula(aIndex: integer): boolean;
+    function MayHoldArea(aIndex: integer): boolean;
+    function NoCell(aIndex: integer): boolean;
+    function Wanted(aIndex: integer; const aWalk: TGridRows): boolean;
+    function Walk(aWalk: TGridWalk; aTop, aBottom: integer): TGridRows;
+    function Insert(aIndex, aNumber: integer): TRowCT;
+    procedure Delete(aIndex: integer);
     // what an unread row's text tells; False: read already, or not looked into
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
     // a waiting row's text is not what is written: WriteRow gives that, Read makes the row so
@@ -63,39 +131,43 @@ type
     function MayHoldHeight(aIndex: integer): boolean;
     // a waiting row's entry after a column move; False: its text does not tell
     function Shifted(aIndex, aFirst, aDelta: integer; aShown: cardinal; var aEntry: TRowShape; out aReleased: integer): boolean;
+    property Count: integer read GetCount;
   public
     // the sheet's rows from now on, a missing r filled; the sheet it has already: only the place kept in a text is dropped
     procedure Attach(aSheet: TWorksheetE);
     // the user may change the objects at any time: the addresses are put right, the entries dropped for good
     procedure HandOut;
 
-    // the index of row aRow, or where it goes
-    function Find(aRow: integer; out aIndex: integer): boolean;
-    // the rows of aTop..aBottom: for var i := first to last do
-    procedure Span(aTop, aBottom: integer; out aFirst, aLast: integer);
-    function Number(aIndex: integer): integer;
-    // the first and last cell's columns, 0 without cells
-    procedure Ends(aIndex: integer; out aFirst, aLast: integer);
-    // False: the row has none; True: look
-    function MayHoldFormula(aIndex: integer): boolean;
-    // an array formula, a data table, a shared formula's first cell
-    function MayHoldArea(aIndex: integer): boolean;
-    // True: no insert or delete of rows or columns changes its formulas, unless a table goes with them
-    function NoCell(aIndex: integer): boolean;
-    // every formula of the row was looked at: plain ones, none names a cell
-    procedure FoundNoCell(aIndex: integer);
-    // the row's object: reads it
-    function Row(aIndex: integer): TRowCT;
+    // walks: for var at: TGridCell in rows.Cells(area) do
+    function Rows(aTop: integer = 1; aBottom: integer = MaxInt): TGridRows;
+    function Cells(const aArea: TArea): TGridCells;
+    // the rows that may hold a formula; aNamingCells: without those told by FoundNoCell
+    function FormulaRows(aNamingCells: boolean = False): TGridRows;
+    // those that may hold an array formula, a data table, a shared formula's first cell
+    function AreaRows: TGridRows;
 
-    function Insert(aIndex, aNumber: integer): TRowCT;
-    procedure Delete(aIndex: integer);
-    // this cell's address right now; its row is the one at aIndex
-    procedure SettleCell(aIndex: integer; aCell: TCellCT);
+    // nil: not there
+    function RowAt(aRow: integer): TRowCT;
+    function CellAt(aRow, aColumn: integer): TCellCT;
+    // a cell a walk gave before, where it stands now: once handed out the user may have moved it
+    function Now(const aCell: TGridCell): TGridCell;
+    // the rows aTop..aBottom, made where missing
+    function RowsFor(aTop, aBottom: integer): TArray<TGridRow>;
+    // the cell, made with aStyle where missing (aMade)
+    function CellFor(aRow, aColumn: integer; aStyle: cardinal; out aMade: boolean): TCellCT;
+    procedure DeleteRow(aRow: integer);
+    // the area's cells out of their rows, the caller's until PutCell; the place must be free
+    function TakeCells(const aArea: TArea): TArray<TGridCell>;
+    procedure PutCell(aRow, aColumn: integer; aCell: TCellCT);
+    // from the first cell to the last, no row read for it; 0 all over: no cells
+    function UsedArea: TArea;
+    // every formula of the row was looked at: plain ones, none names a cell
+    procedure FoundNoCell(aRow: integer);
     // around a save: every cell's address right again, an unread row's text put right as it is written until Saved
     procedure Saving;
     procedure Saved;
     // a formula was put into a cell of the row; aArea: an array formula, a data table, a shared formula's first cell
-    procedure FormulaAdded(aIndex: integer; aArea: boolean = False);
+    procedure FormulaAdded(aRow: integer; aArea: boolean = False);
 
     // whole rows moved, those of a delete (aDelta < 0) gone; the cells' shared strings that went with them. All are read first
     function MoveRows(aFirst, aDelta: integer): integer;
@@ -118,17 +190,16 @@ type
 
     // for the tests: how many rows have no objects yet
     function UnreadCount: integer;
+    // for the tests: how many are told by FoundNoCell
+    function NoCellCount: integer;
     // for the tests: where the entries and the rows differ, '' when nowhere; aSettled: no address may wait
     function Fault(aSettled: boolean): string;
 
-    property Count: integer read GetCount;
     property HandedOut: boolean read fHandedOut;
   end;
 
 // the <col> entry across aAt split there: ...aAt-1 and aAt...
 procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);
-// binary search: the cells of a row by column
-function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
 // the row's cells where aMap puts them; False: none changed; aTouched: spans is rewritten even so
 function MoveCells(aRow: TRowCT; const aMap: TColumnMap; aTouched: boolean = False): boolean;
 
@@ -192,6 +263,7 @@ begin
     end;
 end;
 
+// binary search: the cells of a row by column
 function FindInRow(aRow: TRowCT; aColumn: integer; out aIndex: integer): boolean;
 begin
   var cells: TCellCTList := aRow.C;
@@ -289,7 +361,270 @@ begin
   end;
 end;
 
+{ the walks }
+
+function TGridRowCells.GetEnumerator: TGridRowCells;
+begin
+  Result := Self;
+end;
+
+function TGridRowCells.MoveNext: boolean;
+begin
+  if fRow = nil then
+    Exit(False);
+  var cells: TCellCTList := fRow.C;
+  if fCurrent.Cell <> nil then
+    if (fIndex < cells.Count) and (cells[fIndex] = fCurrent.Cell) then
+      Inc(fIndex)
+    else // removed
+      FindInRow(fRow, fCurrent.Column + 1, fIndex);
+  if fIndex >= cells.Count then
+    Exit(False);
+  fCurrent.Cell := cells[fIndex];
+  fCurrent.Column := TUtility.ColumnOf(fCurrent.Cell.R);
+  Result := fCurrent.Column <= fRight;
+end;
+
+function TGridRow.Cells(aLeft, aRight: integer): TGridRowCells;
+begin
+  Result.fRow := Row;
+  Result.fRight := aRight;
+  Result.fCurrent.Row := Number;
+  Result.fCurrent.Cell := nil;
+  Result.fIndex := 0;
+  if aLeft > 1 then
+    FindInRow(Row, aLeft, Result.fIndex);
+end;
+
+function TGridRows.GetEnumerator: TGridRows;
+begin
+  Result := Self;
+end;
+
+function TGridRows.MoveNext: boolean;
+begin
+  if fCurrent.Row <> nil then
+    if (fIndex < fRows.Count) and not fRows.fList.IsUnread(fIndex) and (fRows.fList[fIndex] = fCurrent.Row) then
+      Inc(fIndex)
+    else // deleted
+      fRows.Find(fCurrent.Number + 1, fIndex);
+  while fIndex < fRows.Count do
+  begin
+    var number: integer := fRows.Number(fIndex);
+    if number > fBottom then
+      Exit(False);
+    if fRows.Wanted(fIndex, Self) then
+    begin
+      fCurrent.Number := number;
+      fCurrent.Row := fRows.Read(fIndex);
+      Exit(True);
+    end;
+    Inc(fIndex);
+  end;
+  Result := False;
+end;
+
+function TGridCells.GetEnumerator: TGridCells;
+begin
+  Result := Self;
+end;
+
+function TGridCells.MoveNext: boolean;
+begin
+  Result := fCells.MoveNext;
+  while not Result and fRows.MoveNext do
+  begin
+    fCells := fRows.fCurrent.Cells(fRows.fLeft, fRows.fRight);
+    Result := fCells.MoveNext;
+  end;
+end;
+
 { TXlsxRows }
+
+function TXlsxRows.Walk(aWalk: TGridWalk; aTop, aBottom: integer): TGridRows;
+begin
+  Result.fRows := Self;
+  Result.fWalk := aWalk;
+  Result.fBottom := aBottom;
+  Result.fLeft := 1;
+  Result.fRight := TUtility.cMaxColumn;
+  Result.fCurrent.Row := nil;
+  Result.fIndex := 0;
+  if aTop > 1 then
+    Find(aTop, Result.fIndex);
+end;
+
+function TXlsxRows.Wanted(aIndex: integer; const aWalk: TGridRows): boolean;
+begin
+  Result := True;
+  var shape: TRowShape;
+  case aWalk.fWalk of
+    gwCells:
+      Result := not Unread(aIndex, shape) or (shape.Last >= aWalk.fLeft) and (shape.First <= aWalk.fRight);
+    gwFormulas:
+      Result := MayHoldFormula(aIndex);
+    gwNamingCells:
+      Result := MayHoldFormula(aIndex) and not NoCell(aIndex);
+    gwAreas:
+      Result := MayHoldArea(aIndex);
+  end;
+end;
+
+function TXlsxRows.Rows(aTop, aBottom: integer): TGridRows;
+begin
+  Result := Walk(gwRows, aTop, aBottom);
+end;
+
+function TXlsxRows.Cells(const aArea: TArea): TGridCells;
+begin
+  Result.fRows := Walk(gwCells, aArea.Top, aArea.Bottom);
+  Result.fRows.fLeft := aArea.Left;
+  Result.fRows.fRight := aArea.Right;
+  Result.fCells.fRow := nil;
+end;
+
+function TXlsxRows.FormulaRows(aNamingCells: boolean): TGridRows;
+begin
+  if aNamingCells then
+    Result := Walk(gwNamingCells, 1, MaxInt)
+  else
+    Result := Walk(gwFormulas, 1, MaxInt);
+end;
+
+function TXlsxRows.AreaRows: TGridRows;
+begin
+  Result := Walk(gwAreas, 1, MaxInt);
+end;
+
+function TXlsxRows.RowAt(aRow: integer): TRowCT;
+begin
+  var index: integer;
+  if Find(aRow, index) then
+    Result := Read(index)
+  else
+    Result := nil;
+end;
+
+function TXlsxRows.CellAt(aRow, aColumn: integer): TCellCT;
+begin
+  var row: TRowCT := RowAt(aRow);
+  var index: integer;
+  if (row <> nil) and FindInRow(row, aColumn, index) then
+    Result := row.C[index]
+  else
+    Result := nil;
+end;
+
+function TXlsxRows.Now(const aCell: TGridCell): TGridCell;
+begin
+  Result := aCell;
+  var place: TArea;
+  if not fHandedOut or not TArea.TryParse(aCell.Cell.R, place) then
+    Exit;
+  Result.Row := place.Top;
+  Result.Column := place.Left;
+end;
+
+function TXlsxRows.RowsFor(aTop, aBottom: integer): TArray<TGridRow>;
+begin
+  SetLength(Result, aBottom - aTop + 1);
+  var index: integer;
+  Find(aTop, index);
+  for var number: integer := aTop to aBottom do
+  begin
+    Result[number - aTop].Number := number;
+    if (index < Count) and (Self.Number(index) = number) then
+      Result[number - aTop].Row := Read(index)
+    else
+      Result[number - aTop].Row := Insert(index, number);
+    Inc(index);
+  end;
+end;
+
+// the row's spans (optional, a hint for readers) cover the new cell
+procedure WidenSpans(aRow: TRowCT; aColumn: integer);
+begin
+  if aRow.Spans = '' then
+    Exit;
+  var first: integer := MaxInt;
+  var last: integer := 0;
+  for var span: string in string(aRow.Spans).Split([' ']) do
+  begin
+    var ends: TArray<string> := span.Split([':']);
+    if Length(ends) = 2 then
+    begin
+      first := Min(first, StrToIntDef(ends[0], first));
+      last := Max(last, StrToIntDef(ends[1], last));
+    end;
+  end;
+  if (aColumn < first) or (aColumn > last) then
+    aRow.Spans := Format('%d:%d', [Min(first, aColumn), Max(last, aColumn)]);
+end;
+
+function TXlsxRows.CellFor(aRow, aColumn: integer; aStyle: cardinal; out aMade: boolean): TCellCT;
+begin
+  var row: TRowCT;
+  var index: integer;
+  if Find(aRow, index) then
+    row := Read(index)
+  else
+    row := Insert(index, aRow);
+  aMade := not FindInRow(row, aColumn, index);
+  if not aMade then
+    Exit(row.C[index]);
+  Result := TCellCT.Create;
+  Result.R := TUtility.CellName(aRow, aColumn);
+  Result.S := aStyle;
+  row.C.Insert(index, Result);
+  WidenSpans(row, aColumn);
+end;
+
+procedure TXlsxRows.DeleteRow(aRow: integer);
+begin
+  var index: integer;
+  if Find(aRow, index) then
+    Delete(index);
+end;
+
+function TXlsxRows.TakeCells(const aArea: TArea): TArray<TGridCell>;
+begin
+  Result := nil;
+  for var row: TGridRow in Rows(aArea.Top, aArea.Bottom) do
+    for var at: TGridCell in row.Cells(aArea.Left, aArea.Right) do
+    begin
+      row.Row.C.Extract(at.Cell);
+      Result := Result + [at];
+    end;
+end;
+
+procedure TXlsxRows.PutCell(aRow, aColumn: integer; aCell: TCellCT);
+begin
+  var row: TRowCT := RowsFor(aRow, aRow)[0].Row;
+  row.Clear(@row.Spans); // a hint for readers, no longer true
+  aCell.R := TUtility.CellName(aRow, aColumn);
+  var index: integer;
+  FindInRow(row, aColumn, index);
+  row.C.Insert(index, aCell);
+  if aCell.IsPresent('F') then
+    FormulaAdded(aRow);
+end;
+
+function TXlsxRows.UsedArea: TArea;
+begin
+  Result := Default(TArea);
+  for var index: integer := 0 to Count - 1 do
+  begin
+    var first, last: integer;
+    Ends(index, first, last);
+    if last = 0 then
+      Continue;
+    var row: integer := Number(index);
+    if Result.Bottom = 0 then
+      Result := TArea.Make(row, first, row, last)
+    else
+      Result := TArea.Make(Min(Result.Top, row), Min(Result.Left, first), Max(Result.Bottom, row), Max(Result.Right, last));
+  end;
+end;
 
 procedure TXlsxRows.Attach(aSheet: TWorksheetE);
 begin
@@ -476,10 +811,11 @@ begin
   Result := fKept and fEntries[aIndex].NoCell;
 end;
 
-procedure TXlsxRows.FoundNoCell(aIndex: integer);
+procedure TXlsxRows.FoundNoCell(aRow: integer);
 begin
-  if fKept then
-    fEntries[aIndex].NoCell := True;
+  var index: integer;
+  if fKept and Find(aRow, index) then
+    fEntries[index].NoCell := True;
 end;
 
 function TXlsxRows.MayHoldHeight(aIndex: integer): boolean;
@@ -503,11 +839,6 @@ begin
   Result := fLooks[aIndex] < cMaxLooks;
   if Result then
     Inc(fLooks[aIndex]);
-end;
-
-function TXlsxRows.Row(aIndex: integer): TRowCT;
-begin
-  Result := Read(aIndex);
 end;
 
 function TXlsxRows.Read(aIndex: integer): TRowCT;
@@ -859,12 +1190,6 @@ begin
     fSheet.Cols.Clear;
 end;
 
-procedure TXlsxRows.SettleCell(aIndex: integer; aCell: TCellCT);
-begin
-  if aIndex >= fStaleFrom then
-    aCell.R := TUtility.CellName(Number(aIndex), TUtility.ColumnOf(aCell.R));
-end;
-
 procedure TXlsxRows.SettleRead;
 begin
   if fStaleFrom = cNone then
@@ -1026,13 +1351,22 @@ begin
       Inc(Result);
 end;
 
-procedure TXlsxRows.FormulaAdded(aIndex: integer; aArea: boolean = False);
+function TXlsxRows.NoCellCount: integer;
 begin
-  if not fKept then
+  Result := 0;
+  for var index: integer := 0 to Count - 1 do
+    if NoCell(index) then
+      Inc(Result);
+end;
+
+procedure TXlsxRows.FormulaAdded(aRow: integer; aArea: boolean = False);
+begin
+  var index: integer;
+  if not fKept or not Find(aRow, index) then
     Exit;
-  fEntries[aIndex].MayHoldFormula := True;
-  fEntries[aIndex].MayHoldArea := fEntries[aIndex].MayHoldArea or aArea;
-  fEntries[aIndex].NoCell := False;
+  fEntries[index].MayHoldFormula := True;
+  fEntries[index].MayHoldArea := fEntries[index].MayHoldArea or aArea;
+  fEntries[index].NoCell := False;
 end;
 
 function TXlsxRows.Fault(aSettled: boolean): string;

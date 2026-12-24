@@ -86,7 +86,6 @@ type
   private
     // where the row (column) stands after the change, 0: gone
     function LineNow(aLine: integer): integer;
-    function ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
     function NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
     procedure ShiftCells;
     function LiftSpills: TArray<TSpill>;
@@ -207,24 +206,19 @@ begin
       if moved + high - low > limit then
         Exit(Format('the dynamic array at %s spilled past the end of the worksheet (Excel shows #SPILL!)', [anchor]) +
           cNotYet);
-      for var index: integer := 0 to rows.Count - 1 do
-      begin
-        var number: integer := rows.Number(index);
-        if fChange.ByRows and ((LineNow(number) < moved) or (LineNow(number) > moved + high - low)) or
-          not fChange.ByRows and ((number < area.Top) or (number > area.Bottom)) then
-          Continue;
-        for var cell: TCellCT in rows.Row(index).C do
-          if HasValue(cell) and not area.Holds(number, TUtility.ColumnOf(cell.R)) then
-          begin
-            var along: integer := IfThen(fChange.ByRows, number, TUtility.ColumnOf(cell.R));
-            var across: integer := IfThen(fChange.ByRows, TUtility.ColumnOf(cell.R), number);
-            var place: integer := LineNow(along);
-            if (place >= moved) and (place <= moved + high - low) and (across >= IfThen(fChange.ByRows, area.Left, area.Top)) and
-              (across <= IfThen(fChange.ByRows, area.Right, area.Bottom)) then
-              Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) +
-                cNotYet);
-          end;
-      end;
+      var gone: integer := Max(-fChange.Delta, 0); // a cell further on does not reach the spill
+      var near: TArea := area;
+      if fChange.ByRows then
+        Inc(near.Bottom, gone)
+      else
+        Inc(near.Right, gone);
+      for var at: TGridCell in rows.Cells(near) do
+        if HasValue(at.Cell) and not area.Holds(at.Row, at.Column) then
+        begin
+          var place: integer := LineNow(IfThen(fChange.ByRows, at.Row, at.Column));
+          if (place >= moved) and (place <= moved + high - low) then
+            Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) + cNotYet);
+        end;
       Continue;
     end;
     if (fChange.Delta > 0) and (fChange.First > low) and (fChange.First <= high) or
@@ -234,30 +228,17 @@ begin
   if Length(fStore.Areas(akDataTable)) > 0 then
     Exit('a data table' + cLater);
   if fChange.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
-    for var index: integer := 0 to rows.Count - 1 do
-    begin
-      var left: integer;
-      var furthest: integer := rows.Number(index);
-      if not fChange.ByRows then
-        rows.Ends(index, left, furthest);
-      if furthest <= limit - fChange.Delta then
-        Continue;
-      for var cell: TCellCT in rows.Row(index).C do
-        if HasValue(cell) and (fChange.ByRows or (TUtility.ColumnOf(cell.R) > limit - fChange.Delta)) then
-          Exit(cPushedOff);
-    end;
+  begin
+    var edge: TArea := TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn);
+    if fChange.ByRows then
+      edge.Top := limit - fChange.Delta + 1
+    else
+      edge.Left := limit - fChange.Delta + 1;
+    for var at: TGridCell in rows.Cells(edge) do
+      if HasValue(at.Cell) then
+        Exit(cPushedOff);
+  end;
   Result := '';
-end;
-
-// the style aRow (nil: none) shows in the column
-function TCellsHandler.ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
-begin
-  var index: integer;
-  if (aRow <> nil) and FindInRow(aRow, aColumn, index) then
-    Exit(aRow.C[index].S);
-  if (aRow <> nil) and aRow.CustomFormat then
-    Exit(aRow.S);
-  Result := fStore.RowList(False).ColumnStyle(aColumn);
 end;
 
 // a row inserted as the row above; in the columns of the table it joins as the change says; nil when there is nothing to copy
@@ -281,14 +262,8 @@ var
   // the row above's cells in aLeft..aRight
   procedure CopyAbove(aLeft, aRight: integer);
   begin
-    if aAbove = nil then
-      Exit;
-    for var cell: TCellCT in aAbove.C do
-    begin
-      var column: integer := TUtility.ColumnOf(cell.R);
-      if (column >= aLeft) and (column <= aRight) then
-        Add(column, cell.S);
-    end;
+    for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(fChange.First - 1, aLeft, fChange.First - 1, aRight)) do
+      Add(at.Column, at.Cell.S);
   end;
 
 begin
@@ -316,7 +291,7 @@ begin
     CopyAbove(1, fChange.Table.Left - 1);
     if fChange.LeadsBody then
       for var column: integer := fChange.Table.Left to fChange.Table.Right do
-        Add(column, ShownStyle(aBelow, column));
+        Add(column, fStore.EffectiveStyle(fChange.First + fChange.Delta, column));
     CopyAbove(fChange.Table.Right + 1, TUtility.cMaxColumn);
   end
   else
@@ -337,13 +312,10 @@ begin
   fBook.SharedStringReleased(rows.MoveRows(fChange.First, fChange.Delta));
   if fChange.Delta < 0 then
     Exit;
-  var source: integer;
-  var above: TRowCT := nil;
-  if (fChange.First > 1) and rows.Find(fChange.First - 1, source) then
-    above := rows.Row(source);
+  var above: TRowCT := rows.RowAt(fChange.First - 1);
   var below: TRowCT := nil;
-  if fChange.LeadsBody and rows.Find(fChange.First + fChange.Delta, source) then
-    below := rows.Row(source);
+  if fChange.LeadsBody then
+    below := rows.RowAt(fChange.First + fChange.Delta);
   if (above = nil) and (below = nil) then
     Exit;
   var copies: TArray<TRowCT>;
@@ -364,32 +336,24 @@ begin
     var spill: TSpill;
     spill.Area := area;
     spill.Values := nil;
-    var first, last: integer;
-    rows.Span(area.Top, area.Bottom, first, last);
-    for var index: integer := first to last do
+    for var at: TGridCell in rows.Cells(area) do
     begin
-      var row: TRowCT := rows.Row(index);
-      for var i := row.C.Count - 1 downto 0 do
-      begin
-        var cell: TCellCT := row.C[i];
-        var column: integer := TUtility.ColumnOf(cell.R);
-        if (column < area.Left) or (column > area.Right) or (integer(row.R) = area.Top) and (column = area.Left) or
-          not cell.Present[@cell.V] or cell.IsPresent('F') or cell.IsPresent('Is') then
-          Continue;
-        fStore.Objects(True);
-        var value: TSpillValue;
-        value.Row := integer(row.R) - area.Top;
-        value.Column := column - area.Left;
-        value.Typed := cell.Present[@cell.T];
-        value.T := cell.T;
-        value.V := cell.V;
-        spill.Values := spill.Values + [value];
-        cell.Clear(@cell.V);
-        cell.Clear(@cell.T);
-        if not cell.Present[@cell.S] and not cell.Present[@cell.Cm] and not cell.Present[@cell.Vm] and
-          ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
-          row.C.Delete(i);
-      end;
+      var cell: TCellCT := at.Cell;
+      if not cell.Present[@cell.V] or cell.IsPresent('F') or cell.IsPresent('Is') then
+        Continue;
+      fStore.Objects(True);
+      var value: TSpillValue;
+      value.Row := at.Row - area.Top;
+      value.Column := at.Column - area.Left;
+      value.Typed := cell.Present[@cell.T];
+      value.T := cell.T;
+      value.V := cell.V;
+      spill.Values := spill.Values + [value];
+      cell.Clear(@cell.V);
+      cell.Clear(@cell.T);
+      if not cell.Present[@cell.S] and not cell.Present[@cell.Cm] and not cell.Present[@cell.Vm] and
+        ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
+        rows.RowAt(at.Row).Remove(cell);
     end;
     Result := Result + [spill];
   end;
@@ -432,14 +396,7 @@ procedure TCellsHandler.FitAgain;
 begin
   if fChange.ByRows then
     Exit;
-  var rows: TXlsxRows := fStore.RowList(False);
-  var moved: boolean := False;
-  for var index: integer := 0 to rows.Count - 1 do
-  begin
-    var left, right: integer;
-    rows.Ends(index, left, right);
-    moved := moved or (right >= fChange.First);
-  end;
+  var moved: boolean := fStore.RowList(False).UsedArea.Right >= fChange.First;
   if not moved and (fChange.Delta > 0) then
     for var area: TArea in fStore.Areas(akMerge) do
       if (area.Left < fChange.First) and (area.Right >= fChange.First) then
@@ -639,11 +596,9 @@ end;
 procedure TSheetHandler.Apply;
 begin
   ShowAnother;
-  var rows: TXlsxRows := fStore.RowList(False);
-  for var index: integer := 0 to rows.Count - 1 do
-    for var cell: TCellCT in rows.Row(index).C do
-      if (cell.T = stctS) and cell.Present[@cell.V] then
-        fBook.SharedStringReleased;
+  for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn)) do
+    if (at.Cell.T = stctS) and at.Cell.Present[@at.Cell.V] then
+      fBook.SharedStringReleased;
   var caches: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
   try
     ListCaches(caches);

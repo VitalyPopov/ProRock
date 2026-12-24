@@ -2139,52 +2139,41 @@ procedure TWorksheet.AutoFit(const aRange: TRange);
 begin
   var widths: TArray<Double>;
   SetLength(widths, aRange.fRight - aRange.fLeft + 1);
-  var rows: TXlsxRows := fStore.RowList(False);
-  var first, last: integer;
-  rows.Span(aRange.fTop, aRange.fBottom, first, last);
-  for var rowIndex: integer := first to last do
+  for var at: TGridCell in fStore.RowList(False).Cells(aRange.Area) do
   begin
-    var row: TRowCT := rows.Row(rowIndex);
-    var cellIndex: integer;
-    FindInRow(row, aRange.fLeft, cellIndex);
-    while (cellIndex < row.C.Count) and (TUtility.ColumnOf(row.C[cellIndex].R) <= aRange.fRight) do
-    begin
-      var cell: TCellCT := row.C[cellIndex];
-      var value: Variant;
-      var text: string := '';
-      var margin: integer := 0;
-      var format: TCellFormat := fWorkbook.fBook.FormatOf(cell.S);
-      case fStore.ValueOf(cell, value) of
-        cvText, cvError:
-          text := value;
-        cvBoolean:
-          if value then
-            text := 'TRUE'
-          else
-            text := 'FALSE';
-        cvNumber, cvDate:
+    var value: Variant;
+    var text: string := '';
+    var margin: integer := 0;
+    var format: TCellFormat := fWorkbook.fBook.FormatOf(at.Cell.S);
+    case fStore.ValueOf(at.Cell, value) of
+      cvText, cvError:
+        text := value;
+      cvBoolean:
+        if value then
+          text := 'TRUE'
+        else
+          text := 'FALSE';
+      cvNumber, cvDate:
+        begin
+          var number: Double;
+          if TUtility.TryFloatFromText(string(at.Cell.V).Trim, number) then
           begin
-            var number: Double;
-            if TUtility.TryFloatFromText(string(cell.V).Trim, number) then
-            begin
-              var code: string := format.NumberFormat;
-              // the built-in dates show in the reader's own order: measured at their widest, two digits each
-              if (code = 'm/d/yyyy') or (code = 'm/d/yyyy h:mm') then
-                code := StringReplace(StringReplace(code, 'm/d', 'mm/dd', []), ' h:', ' hh:', []);
-              text := ShownNumber(number, code);
-            end;
-            margin := TUtility.cDigitPixels; // too narrow, a number shows ####, where text only runs over
+            var code: string := format.NumberFormat;
+            // the built-in dates show in the reader's own order: measured at their widest, two digits each
+            if (code = 'm/d/yyyy') or (code = 'm/d/yyyy h:mm') then
+              code := StringReplace(StringReplace(code, 'm/d', 'mm/dd', []), ' h:', ' hh:', []);
+            text := ShownNumber(number, code);
           end;
-      end;
-      if text <> '' then
-      begin
-        var scale: Double := 1;
-        if format.FontSize > 0 then
-          scale := format.FontSize / 11;
-        var index: integer := TUtility.ColumnOf(cell.R) - aRange.fLeft;
-        widths[index] := Max(widths[index], TUtility.TextPixels(text, format.FontName, format.Bold) * scale + margin);
-      end;
-      Inc(cellIndex);
+          margin := TUtility.cDigitPixels; // too narrow, a number shows ####, where text only runs over
+        end;
+    end;
+    if text <> '' then
+    begin
+      var scale: Double := 1;
+      if format.FontSize > 0 then
+        scale := format.FontSize / 11;
+      var index: integer := at.Column - aRange.fLeft;
+      widths[index] := Max(widths[index], TUtility.TextPixels(text, format.FontName, format.Bold) * scale + margin);
     end;
   end;
   for var i := 0 to High(widths) do

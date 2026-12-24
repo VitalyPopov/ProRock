@@ -41,7 +41,7 @@ type
     // found on the first need (fFound), until Forget: the areas by kind (the writes here keep them), shared formulas' first cells by si
     fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
-    fShared: TDictionary<cardinal, TCellCT>;
+    fShared: TDictionary<cardinal, TGridCell>;
     // the table parts in Excel's order as KnowTables found them, valid as fObjects is (handed out: TablesStillListed)
     fTables: TArray<TXlsxTable>;
     fTablesListed: integer;
@@ -59,6 +59,8 @@ type
     function TablesFault: string;
     procedure KnowTables(aEdit: boolean);
     function IsSpilled(aCell: TCellCT): boolean;
+    // the shared formula's first cell: its text, the group's area
+    function SharedFirst(aIndex: cardinal; out aFirst: TGridCell): boolean;
     procedure ForgetFormula(aCell: TCellCT);
     procedure ForgetFormulas;
     // a change made here may go into the known areas; False: found again on the next need (the user may hold the objects)
@@ -94,7 +96,7 @@ type
     // each cell of the area given aNewStyle of its style, a whole column's or row's own style too; aExisting: only the cells there already
     procedure SetStyles(const aArea: TArea; const aNewStyle: TFunc<cardinal, cardinal>; aExisting: boolean);
     function ColumnEntries(aLeft, aRight: integer): TArray<TColCT>;
-    function RowEntries(aTop, aBottom: integer): TArray<TRowCT>;
+    function RowEntries(aTop, aBottom: integer): TArray<TGridRow>;
     // those of aTop..aBottom that are hidden
     procedure ShowRows(aTop, aBottom: integer);
     // from the first cell to the last one; A1 when there are none
@@ -294,11 +296,7 @@ end;
 
 function TXlsxSheet.FindCell(aRow, aColumn: integer): TCellCT;
 begin
-  Result := nil;
-  var rows: TXlsxRows := RowList(False);
-  var rowIndex, cellIndex: integer;
-  if rows.Find(aRow, rowIndex) and FindInRow(rows.Row(rowIndex), aColumn, cellIndex) then
-    Result := rows.Row(rowIndex).C[cellIndex];
+  Result := RowList(False).CellAt(aRow, aColumn);
 end;
 
 // the style a new cell takes, as in Excel: a formatted row's, else its column's
@@ -320,47 +318,13 @@ function TXlsxSheet.CellForStyle(aRow, aColumn: integer): TCellCT;
 begin
   var style: cardinal := EffectiveStyle(aRow, aColumn);
   var sheet: TWorksheetE := Objects(True);
-  var rows: TXlsxRows := RowList(True);
-  var rowIndex: integer;
-  var row: TRowCT;
-  if rows.Find(aRow, rowIndex) then
-    row := rows.Row(rowIndex)
-  else
-    row := rows.Insert(rowIndex, aRow);
-  var cellIndex: integer;
-  if FindInRow(row, aColumn, cellIndex) then
-    Result := row.C[cellIndex]
-  else
-  begin
-    Result := TCellCT.Create;
-    Result.R := TUtility.CellName(aRow, aColumn);
-    Result.S := style;
-    row.C.Insert(cellIndex, Result);
-    // spans (optional, a hint for readers) and the sheet's dimension cover the new cell
-    if row.Spans <> '' then
-    begin
-      var first: integer := MaxInt;
-      var last: integer := 0;
-      for var span: string in string(row.Spans).Split([' ']) do
-      begin
-        var ends: TArray<string> := span.Split([':']);
-        if Length(ends) = 2 then
-        begin
-          first := Min(first, StrToIntDef(ends[0], first));
-          last := Max(last, StrToIntDef(ends[1], last));
-        end;
-      end;
-      if (aColumn < first) or (aColumn > last) then
-        row.Spans := Format('%d:%d', [Min(first, aColumn), Max(last, aColumn)]);
-    end;
-    if sheet.IsPresent('Dimension') then
-    begin
-      var dimension: TArea;
-      if TArea.TryParse(sheet.Dimension.Ref, dimension) and not dimension.Holds(aRow, aColumn) then
-        sheet.Dimension.Ref := TArea.Make(Min(dimension.Top, aRow), Min(dimension.Left, aColumn), Max(dimension.Bottom, aRow),
-          Max(dimension.Right, aColumn)).CellsAddress;
-    end;
-  end;
+  var made: boolean;
+  Result := RowList(True).CellFor(aRow, aColumn, style, made);
+  var dimension: TArea;
+  if made and sheet.IsPresent('Dimension') and TArea.TryParse(sheet.Dimension.Ref, dimension) and
+    not dimension.Holds(aRow, aColumn) then
+    sheet.Dimension.Ref := TArea.Make(Min(dimension.Top, aRow), Min(dimension.Left, aColumn), Max(dimension.Bottom, aRow),
+      Max(dimension.Right, aColumn)).CellsAddress;
 end;
 
 {$REGION 'the axis table: rows and columns as Excel reads and writes them'}
@@ -400,12 +364,11 @@ function TXlsxSheet.AxisOf(aByRows: boolean; aIndex: integer): TAxisFormat;
 begin
   if aByRows then
   begin
-    var rows: TXlsxRows := RowList(False);
-    var rowIndex: integer;
-    if not rows.Find(aIndex, rowIndex) then
+    var row: TRowCT := RowList(False).RowAt(aIndex);
+    if row = nil then
       Result := AxisDefault(True)
     else
-      Result := RowAxis(rows.Row(rowIndex), AxisDefault(True));
+      Result := RowAxis(row, AxisDefault(True));
   end
   else
   begin
@@ -427,9 +390,8 @@ begin
     if aByRows then
     begin
       default := AxisDefault(True);
-      var rows: TXlsxRows := RowList(False);
-      for var index: integer := 0 to rows.Count - 1 do
-        entries.Add(TPair<integer, TAxisFormat>.Create(rows.Number(index), RowAxis(rows.Row(index), default)));
+      for var row: TGridRow in RowList(False).Rows do
+        entries.Add(TPair<integer, TAxisFormat>.Create(row.Number, RowAxis(row.Row, default)));
     end
     else
     begin
@@ -456,13 +418,9 @@ begin
   var entries: boolean := (axSize in aspects) or ((axHidden in aspects) and aChange.Value.Hidden)
     or ((aspects = [axHidden]) and aByRows and AxisDefault(True).Hidden);
   if aByRows and not entries then
-  begin
-    var rows: TXlsxRows := RowList(False);
-    var first, last: integer;
-    rows.Span(aFirst, aLast, first, last);
-    for var rowIndex: integer := first to last do
+    for var at: TGridRow in RowList(False).Rows(aFirst, aLast) do
     begin
-      var row: TRowCT := rows.Row(rowIndex);
+      var row: TRowCT := at.Row;
       if (axDefaultSize in aspects) and (row.Present[@row.Ht] or row.CustomHeight) then
       begin
         Objects(True);
@@ -474,11 +432,11 @@ begin
         Objects(True);
         row.Clear(@row.Hidden);
       end;
-    end;
-  end
+    end
   else if aByRows then
-    for var row: TRowCT in RowEntries(aFirst, aLast) do
+    for var at: TGridRow in RowEntries(aFirst, aLast) do
     begin
+      var row: TRowCT := at.Row;
       if axSize in aspects then
       begin
         row.Ht := aChange.Value.Size;
@@ -531,7 +489,6 @@ end;
 
 procedure TXlsxSheet.SetStyles(const aArea: TArea; const aNewStyle: TFunc<cardinal, cardinal>; aExisting: boolean);
 begin
-  var rows: TXlsxRows := RowList(True);
   var wholeColumns: boolean := (aArea.Top = 1) and (aArea.Bottom = TUtility.cMaxRow);
   var wholeRows: boolean := (aArea.Left = 1) and (aArea.Right = TUtility.cMaxColumn);
   if wholeColumns or wholeRows or aExisting then
@@ -545,8 +502,9 @@ begin
         column.SetPresent(@column.Style);
       end
     else
-      for var row: TRowCT in RowEntries(aArea.Top, aArea.Bottom) do
+      for var at: TGridRow in RowEntries(aArea.Top, aArea.Bottom) do
       begin
+        var row: TRowCT := at.Row;
         if row.CustomFormat then
           row.S := aNewStyle(row.S)
         else
@@ -554,20 +512,12 @@ begin
         row.CustomFormat := True;
       end;
     // the cells there already
-    var first, last: integer;
-    rows.Span(aArea.Top, aArea.Bottom, first, last);
-    for var rowIndex: integer := first to last do
+    for var row: TGridRow in RowList(True).Rows(aArea.Top, aArea.Bottom) do
     begin
-      var row: TRowCT := rows.Row(rowIndex);
-      if wholeColumns and wholeRows and row.CustomFormat and not aExisting then
-        row.S := aNewStyle(row.S); // the whole sheet: a formatted row's empty cells too
-      var cellIndex: integer;
-      FindInRow(row, aArea.Left, cellIndex);
-      while (cellIndex < row.C.Count) and (TUtility.ColumnOf(row.C[cellIndex].R) <= aArea.Right) do
-      begin
-        row.C[cellIndex].S := aNewStyle(row.C[cellIndex].S);
-        Inc(cellIndex);
-      end;
+      if wholeColumns and wholeRows and row.Row.CustomFormat and not aExisting then
+        row.Row.S := aNewStyle(row.Row.S); // the whole sheet: a formatted row's empty cells too
+      for var at: TGridCell in row.Cells(aArea.Left, aArea.Right) do
+        at.Cell.S := aNewStyle(at.Cell.S);
     end;
   end
   else
@@ -616,49 +566,21 @@ end;
 
 procedure TXlsxSheet.ShowRows(aTop, aBottom: integer);
 begin
-  for var row: TRowCT in RowEntries(aTop, aBottom) do
-    row.Clear(@row.Hidden);
+  for var row: TGridRow in RowEntries(aTop, aBottom) do
+    row.Row.Clear(@row.Row.Hidden);
 end;
 
 // the <row> entries of aTop..aBottom, made where missing
-function TXlsxSheet.RowEntries(aTop, aBottom: integer): TArray<TRowCT>;
+function TXlsxSheet.RowEntries(aTop, aBottom: integer): TArray<TGridRow>;
 begin
-  var rows: TXlsxRows := RowList(True);
-  SetLength(Result, aBottom - aTop + 1);
-  var rowIndex: integer;
-  rows.Find(aTop, rowIndex);
-  for var number := aTop to aBottom do
-  begin
-    if (rowIndex < rows.Count) and (rows.Number(rowIndex) = number) then
-      Result[number - aTop] := rows.Row(rowIndex)
-    else
-      Result[number - aTop] := rows.Insert(rowIndex, number);
-    Inc(rowIndex);
-  end;
+  Result := RowList(True).RowsFor(aTop, aBottom);
 end;
 
 function TXlsxSheet.UsedRange: TArea;
 begin
-  var top: integer := MaxInt;
-  var left: integer := MaxInt;
-  var bottom: integer := 0;
-  var right: integer := 0;
-  var rows: TXlsxRows := RowList(False);
-  for var index: integer := 0 to rows.Count - 1 do
-  begin
-    var first, last: integer;
-    rows.Ends(index, first, last);
-    if last = 0 then
-      Continue;
-    top := Min(top, rows.Number(index));
-    bottom := Max(bottom, rows.Number(index));
-    left := Min(left, first);
-    right := Max(right, last);
-  end;
-  if bottom = 0 then
-    Result := TArea.Make(1, 1, 1, 1)
-  else
-    Result := TArea.Make(top, left, bottom, right);
+  Result := RowList(False).UsedArea;
+  if Result.Bottom = 0 then
+    Result := TArea.Make(1, 1, 1, 1);
 end;
 
 {$REGION 'the areas by kind'}
@@ -683,38 +605,32 @@ begin
   var arrays: TList<TArea> := TList<TArea>.Create;
   var spills: TList<TArea> := TList<TArea>.Create;
   var dataTables: TList<TArea> := TList<TArea>.Create;
-  var shared: TDictionary<cardinal, TCellCT> := TDictionary<cardinal, TCellCT>.Create;
+  var shared: TDictionary<cardinal, TGridCell> := TDictionary<cardinal, TGridCell>.Create;
   try
-    var rows: TXlsxRows := RowList(False);
-    for var index: integer := 0 to rows.Count - 1 do
-    begin
-      if not rows.MayHoldArea(index) then
-        Continue;
-      for var cell: TCellCT in rows.Row(index).C do
-        if cell.IsPresent('F') and (cell.F.T <> stcftNormal) then
+    for var row: TGridRow in RowList(False).AreaRows do
+      for var at: TGridCell in row.Cells do
+      begin
+        var cell: TCellCT := at.Cell;
+        if not cell.IsPresent('F') or (cell.F.T = stcftNormal) then
+          Continue;
+        if cell.F.T = stcftShared then
         begin
-          rows.SettleCell(index, cell); // its place is taken from its address, a shared one's later
-          if cell.F.T = stcftShared then
-          begin
-            if cell.F.Ref <> '' then // the first cell: its text, the group's area
-              shared.AddOrSetValue(cell.F.Si, cell);
-          end
-          else
-          begin
-            var area: TArea;
-            if not TArea.TryParse(cell.F.Ref, area) then
-              TArea.TryParse(cell.R, area);
-            if cell.F.T = stcftArray then
-            begin
-              arrays.Add(area);
-              if IsSpilled(cell) then
-                spills.Add(area);
-            end
-            else
-              dataTables.Add(area);
-          end;
+          if cell.F.Ref <> '' then // the first cell: its text, the group's area
+            shared.AddOrSetValue(cell.F.Si, at);
+          Continue;
         end;
-    end;
+        var area: TArea;
+        if not TArea.TryParse(cell.F.Ref, area) then
+          area := TArea.Make(at.Row, at.Column, at.Row, at.Column);
+        if cell.F.T <> stcftArray then
+          dataTables.Add(area)
+        else
+        begin
+          arrays.Add(area);
+          if IsSpilled(cell) then
+            spills.Add(area);
+        end;
+      end;
     fAreas[akArray].Assign(arrays.ToArray);
     fAreas[akSpill].Assign(spills.ToArray);
     fAreas[akDataTable].Assign(dataTables.ToArray);
@@ -1301,6 +1217,14 @@ begin
     aFormula.Text := DecodeText(cellObject.F.XmlValue);
 end;
 
+function TXlsxSheet.SharedFirst(aIndex: cardinal; out aFirst: TGridCell): boolean;
+begin
+  Find(akArray);
+  Result := fShared.TryGetValue(aIndex, aFirst);
+  if Result then
+    aFirst := fRows.Now(aFirst);
+end;
+
 function TXlsxSheet.FormulaText(aRow, aColumn: integer; out aText: string): boolean;
 begin
   aText := '';
@@ -1308,15 +1232,11 @@ begin
   if FormulaOf(aRow, aColumn, formula) then
     if (formula.Kind = stcftShared) and (formula.Text = '') then
     begin
-      Find(akArray);
-      var first: TCellCT;
-      var at: TArea;
-      if fShared.TryGetValue(formula.Index, first) and TArea.TryParse(first.R, at) then
-      begin
-        var why: string;
-        if not FillFormula(DecodeText(first.F.XmlValue), aRow - at.Top, aColumn - at.Left, aText, why) then
-          aText := '';
-      end;
+      var first: TGridCell;
+      var why: string;
+      if SharedFirst(formula.Index, first) and not FillFormula(DecodeText(first.Cell.F.XmlValue), aRow - first.Row,
+        aColumn - first.Column, aText, why) then
+        aText := '';
     end
     else
       aText := formula.Text;
@@ -1332,35 +1252,26 @@ end;
 
 function TXlsxSheet.Unshare(aIndex: cardinal): boolean;
 begin
-  Find(akArray);
-  var first: TCellCT;
+  var first: TGridCell;
   var area: TArea;
-  if not fShared.TryGetValue(aIndex, first) then
+  if not SharedFirst(aIndex, first) then
     Exit(True); // no first cell: nothing the others could be read from
-  var text: string := DecodeText(first.F.XmlValue);
+  var text: string := DecodeText(first.Cell.F.XmlValue);
   var checked, why, unknown: string;
-  if not TArea.TryParse(first.F.Ref, area) or
+  if not TArea.TryParse(first.Cell.F.Ref, area) or
     not StoredFormula(text, checked, why, unknown) then
     Exit(False);
-  var at: TArea;
-  TArea.TryParse(first.R, at);
-  var rows: TXlsxRows := RowList(True);
-  var firstRow, lastRow: integer;
-  rows.Span(area.Top, area.Bottom, firstRow, lastRow);
-  for var rowIndex: integer := firstRow to lastRow do
-  begin
-    var row: TRowCT := rows.Row(rowIndex);
-    for var cell: TCellCT in row.C do
-      if cell.IsPresent('F') and (cell.F.T = stcftShared) and (cell.F.Si = aIndex) then
-      begin
-        var moved: string;
-        FillFormula(text, integer(row.R) - at.Top, TUtility.ColumnOf(cell.R) - at.Left, moved, why);
-        cell.F.Clear('T');
-        cell.F.Clear('Si');
-        cell.F.Clear('Ref');
-        cell.F.XmlValue := EncodeText(moved);
-      end;
-  end;
+  for var at: TGridCell in RowList(True).Cells(TArea.Make(area.Top, 1, area.Bottom, TUtility.cMaxColumn)) do
+    if at.Cell.IsPresent('F') and (at.Cell.F.T = stcftShared) and (at.Cell.F.Si = aIndex) then
+    begin
+      var formula: TCellFormulaCT := at.Cell.F;
+      var moved: string;
+      FillFormula(text, at.Row - first.Row, at.Column - first.Column, moved, why);
+      formula.Clear('T');
+      formula.Clear('Si');
+      formula.Clear('Ref');
+      formula.XmlValue := EncodeText(moved);
+    end;
   ForgetFormulas;
   fBook.FormulaChanged;
   Result := True;
@@ -1412,10 +1323,7 @@ end;
 function TXlsxSheet.CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
 begin
   Result := CellForValue(aRow, aColumn);
-  var rows: TXlsxRows := RowList(True);
-  var rowIndex: integer;
-  if rows.Find(aRow, rowIndex) then
-    rows.FormulaAdded(rowIndex, aArea);
+  RowList(True).FormulaAdded(aRow, aArea);
   fBook.FormulaChanged;
 end;
 
@@ -1483,71 +1391,45 @@ end;
 
 function TXlsxSheet.FirstValue(const aArea: TArea; out aRow, aColumn: integer): TCellCT;
 begin
+  for var at: TGridCell in RowList(False).Cells(aArea) do
+    if HasValue(at.Cell) then
+    begin
+      aRow := at.Row;
+      aColumn := at.Column;
+      Exit(at.Cell);
+    end;
   aRow := 0;
   aColumn := 0;
-  var rows: TXlsxRows := RowList(False);
-  var first, last: integer;
-  rows.Span(aArea.Top, aArea.Bottom, first, last);
-  for var rowIndex: integer := first to last do
-  begin
-    var cellIndex: integer;
-    FindInRow(rows.Row(rowIndex), aArea.Left, cellIndex);
-    var cells: TCellCTList := rows.Row(rowIndex).C;
-    while (cellIndex < cells.Count) and (TUtility.ColumnOf(cells[cellIndex].R) <= aArea.Right) do
-    begin
-      if HasValue(cells[cellIndex]) then
-      begin
-        aRow := rows.Number(rowIndex);
-        aColumn := TUtility.ColumnOf(cells[cellIndex].R);
-        Exit(cells[cellIndex]);
-      end;
-      Inc(cellIndex);
-    end;
-  end;
   Result := nil;
 end;
 
 procedure TXlsxSheet.ClearValues(const aArea: TArea; const aClearable: TFunc<integer, integer, boolean>);
 begin
   var rows: TXlsxRows := RowList(False);
-  var rowIndex, last: integer;
-  rows.Span(aArea.Top, aArea.Bottom, rowIndex, last);
-  while rowIndex <= last do
+  for var row: TGridRow in rows.Rows(aArea.Top, aArea.Bottom) do
   begin
-    var row: TRowCT := rows.Row(rowIndex);
-    var cellIndex: integer;
-    FindInRow(row, aArea.Left, cellIndex);
-    while (cellIndex < row.C.Count) and (TUtility.ColumnOf(row.C[cellIndex].R) <= aArea.Right) do
+    for var at: TGridCell in row.Cells(aArea.Left, aArea.Right) do
     begin
-      var cell: TCellCT := row.C[cellIndex];
-      if HasValue(cell) then
+      if HasValue(at.Cell) then
       begin
-        if not aClearable(row.R, TUtility.ColumnOf(cell.R)) then
-        begin
-          Inc(cellIndex);
+        if not aClearable(at.Row, at.Column) then
           Continue;
-        end;
         Objects(True);
-        RemoveValue(cell);
+        RemoveValue(at.Cell);
         fBook.ValueChanged;
       end;
-      if IsBare(cell, ['S', 'Ph', 'ExtLst']) then
+      if IsBare(at.Cell, ['S', 'Ph', 'ExtLst']) then
       begin
         Objects(True);
-        row.Remove(cell);
-      end
-      else
-        Inc(cellIndex);
+        row.Row.Remove(at.Cell);
+      end;
     end;
-    if (row.C.Count = 0) and IsBare(row, ['S', 'CustomFormat', 'Ht', 'Hidden', 'CustomHeight', 'OutlineLevel', 'Collapsed',
+    if (row.Row.C.Count = 0) and IsBare(row.Row, ['S', 'CustomFormat', 'Ht', 'Hidden', 'CustomHeight', 'OutlineLevel', 'Collapsed',
       'ThickTop', 'ThickBot', 'Ph', 'ExtLst']) then
     begin
       Objects(True);
-      rows.Delete(rowIndex);
-      Dec(last);
-    end
-    else
-      Inc(rowIndex);
+      rows.DeleteRow(row.Number);
+    end;
   end;
 end;
 

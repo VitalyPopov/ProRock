@@ -394,10 +394,8 @@ end;
 procedure ClearCells(aStore: TXlsxSheet; const aArea: TArea);
 begin
   aStore.Objects(True);
-  for var row: TRowCT in aStore.RowEntries(aArea.Top, aArea.Bottom) do
-    for var cell: TCellCT in row.C do
-      if aArea.Holds(row.R, TUtility.ColumnOf(cell.R)) then
-        cell.Clear(@cell.S);
+  for var at: TGridCell in aStore.RowList(True).Cells(aArea) do
+    at.Cell.Clear(@at.Cell.S);
   aStore.ClearValues(aArea,
     function(aRow, aColumn: integer): boolean
     begin
@@ -921,14 +919,10 @@ end;
 function UnshareIn(aStore: TXlsxSheet; const aArea: TArea): boolean;
 begin
   var shared: TArray<cardinal> := nil;
-  var rows: TXlsxRows := aStore.RowList(False);
-  var first, last: integer;
-  rows.Span(aArea.Top, aArea.Bottom, first, last);
-  for var rowIndex: integer := first to last do
-    for var cell: TCellCT in rows.Row(rowIndex).C do
-      if cell.IsPresent('F') and (cell.F.T = stcftShared) and aArea.Holds(aArea.Top, TUtility.ColumnOf(cell.R)) and
-        ((shared = nil) or (shared[High(shared)] <> cell.F.Si)) then
-        shared := shared + [cell.F.Si];
+  for var at: TGridCell in aStore.RowList(False).Cells(aArea) do
+    if at.Cell.IsPresent('F') and (at.Cell.F.T = stcftShared) and
+      ((shared = nil) or (shared[High(shared)] <> at.Cell.F.Si)) then
+      shared := shared + [at.Cell.F.Si];
   for var index: cardinal in shared do
     if not aStore.Unshare(index) then
       Exit(False);
@@ -952,7 +946,7 @@ begin
   Result := False;
   var rows: TXlsxRows := aStore.RowList(True);
   var styles: TArray<TArray<cardinal>>;
-  var cells: TArray<TArray<TCellCT>>;
+  var cells: TArray<TArray<TGridCell>>;
   var hidden: TArray<boolean>;
   SetLength(styles, Length(aRows));
   SetLength(cells, Length(aRows));
@@ -967,37 +961,19 @@ begin
         styles[index][column - aArea.Left] := aStore.EffectiveStyle(source, column);
     end;
   for var index := 0 to High(aRows) do
-  begin
-    var rowIndex, first: integer;
-    if (aRows[index].Row = aTargets[index]) or not rows.Find(aRows[index].Row, rowIndex) then
-      Continue;
-    var row: TRowCT := rows.Row(rowIndex);
-    FindInRow(row, aArea.Left, first);
-    while (first < row.C.Count) and (TUtility.ColumnOf(row.C[first].R) <= aArea.Right) do
-      cells[index] := cells[index] + [row.C.Extract(row.C[first])];
-  end;
+    if aRows[index].Row <> aTargets[index] then
+      cells[index] := rows.TakeCells(TArea.Make(aRows[index].Row, aArea.Left, aRows[index].Row, aArea.Right));
   for var index := 0 to High(aRows) do
   begin
     var target: integer := aTargets[index];
-    if cells[index] <> nil then
+    for var at: TGridCell in cells[index] do
     begin
-      var row: TRowCT := aStore.RowEntries(target, target)[0];
-      row.Clear('Spans'); // a hint for readers, no longer true
-      for var cell: TCellCT in cells[index] do
+      if at.Cell.IsPresent('F') then
       begin
-        var column: integer := TUtility.ColumnOf(cell.R);
-        var at: integer;
-        cell.R := TUtility.CellName(target, column);
-        if cell.IsPresent('F') then
-        begin
-          MoveFormula(cell, target - aRows[index].Row);
-          if rows.Find(target, at) then
-            rows.FormulaAdded(at);
-          Result := True;
-        end;
-        FindInRow(row, column, at);
-        row.C.Insert(at, cell);
+        MoveFormula(at.Cell, target - at.Row);
+        Result := True;
       end;
+      rows.PutCell(target, at.Column, at.Cell);
     end;
     if aRows[index].Row = target then
       Continue;

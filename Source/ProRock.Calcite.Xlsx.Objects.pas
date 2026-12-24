@@ -134,10 +134,11 @@ type
     function Plan: string; override;
   end;
 
-  // the cells' formulas, plain, shared and arrays', each with its row's index in the sheet's list; a data table has no text
+  // the cells' formulas, plain, shared and arrays', a data table has no text
   TCellFormulaPlaces = class(TXlsxPlaces)
   private
-    fPlain: TArray<boolean>; // by the row's index: every formula of it is listed and plain
+    // the rows looked at, by number; 0: a formula of it is no plain one, or names a cell. A formula's Item is its row's index here
+    fPlain: TList<integer>;
     fShared: TObjectDictionary<cardinal, TList<TCellFormulaPlace>>; // the shared ones by their si
     procedure WriteOne(aFormula: TCellFormulaPlace);
     procedure WriteShared(aMembers: TList<TCellFormulaPlace>);
@@ -944,10 +945,12 @@ constructor TCellFormulaPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
 begin
   inherited;
   fShared := TObjectDictionary<cardinal, TList<TCellFormulaPlace>>.Create([doOwnsValues]);
+  fPlain := TList<integer>.Create;
 end;
 
 destructor TCellFormulaPlaces.Destroy;
 begin
+  fPlain.Free;
   fShared.Free;
   inherited;
 end;
@@ -959,24 +962,19 @@ end;
 
 procedure TCellFormulaPlaces.ListFormulas;
 begin
-  var rows: TXlsxRows := fStore.RowList(False);
-  SetLength(fPlain, rows.Count);
-  for var index: integer := 0 to rows.Count - 1 do
+  for var row: TGridRow in fStore.RowList(False).FormulaRows(TablesStay) do
   begin
-    if not rows.MayHoldFormula(index) or TablesStay and rows.NoCell(index) then
-      Continue;
     var plain: boolean := True;
-    for var cell: TCellCT in rows.Row(index).C do
-      if cell.IsPresent('F') then
+    for var at: TGridCell in row.Cells do
+      if at.Cell.IsPresent('F') then
       begin
-        var row: integer := rows.Number(index);
-        var column: integer := TUtility.ColumnOf(cell.R);
+        var formula: TCellFormulaCT := at.Cell.F;
         var text: string := '';
-        if (cell.F.T <> stcftDataTable) and fStore.FormulaText(row, column, text) then
-          AddCellFormula(cell, index, text, row, column, cell.F.Ref);
-        plain := plain and (cell.F.T = stcftNormal);
+        if (formula.T <> stcftDataTable) and fStore.FormulaText(at.Row, at.Column, text) then
+          AddCellFormula(at.Cell, fPlain.Count, text, at.Row, at.Column, formula.Ref);
+        plain := plain and (formula.T = stcftNormal);
       end;
-    fPlain[index] := plain;
+    fPlain.Add(IfThen(plain, row.Number));
   end;
 end;
 
@@ -986,7 +984,7 @@ begin
   for var formula: TFormulaPlace in Formulas do
   begin
     if formula.NamesCell then
-      fPlain[formula.Item] := False;
+      fPlain[formula.Item] := 0;
     var cell: TCellCT := TCellCT(formula.Owner);
     if cell.F.T <> stcftShared then
       Continue;
@@ -999,9 +997,9 @@ begin
     members.Add(TCellFormulaPlace(formula));
   end;
   var rows: TXlsxRows := fStore.RowList(False);
-  for var index: integer := 0 to High(fPlain) do
-    if fPlain[index] then
-      rows.FoundNoCell(index);
+  for var row: integer in fPlain do
+    if row > 0 then
+      rows.FoundNoCell(row);
 end;
 
 function TCellFormulaPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
@@ -1067,10 +1065,7 @@ begin
     formula.XmlValue := EncodeText(member.Now);
     if shared then
     begin
-      var rows: TXlsxRows := fStore.RowList(False);
-      var at: integer;
-      if rows.Find(first.Row, at) then
-        rows.FormulaAdded(at, True); // the group's first cell may be another row's now
+      fStore.RowList(False).FormulaAdded(first.Row, True); // the group's first cell may be another row's now
       formula.Ref := area.CellsAddress;
       Continue;
     end;
@@ -1088,16 +1083,14 @@ begin
   var area: TArea;
   if (cell.F.T <> stcftArray) or (cell.Cm = 0) or not fBook.IsDynamicArray(cell.Cm) or not TArea.TryParse(cell.F.Ref, area) then
     Exit;
-  for var row: TRowCT in fStore.RowEntries(area.Top, area.Bottom) do
-    for var index: integer := row.C.Count - 1 downto 0 do
+  for var row: TGridRow in fStore.RowEntries(area.Top, area.Bottom) do
+    for var at: TGridCell in row.Cells(area.Left, area.Right) do
     begin
-      var spilled: TCellCT := row.C[index];
-      var column: integer := TUtility.ColumnOf(spilled.R);
-      if (spilled = cell) or (column < area.Left) or (column > area.Right) then
+      if at.Cell = cell then
         Continue;
-      fStore.RemoveValue(spilled);
-      if IsBare(spilled, ['S', 'Ph', 'ExtLst']) then
-        row.Remove(spilled);
+      fStore.RemoveValue(at.Cell);
+      if IsBare(at.Cell, ['S', 'Ph', 'ExtLst']) then
+        row.Row.Remove(at.Cell);
     end;
   cell.F.Ref := TUtility.CellName(aFormula.Row, aFormula.Column);
   if not TRegEx.IsMatch(aFormula.Now, '^(?:(?:''(?:[^'']|'''')*''|[^''!]+)!)?#REF!$') then
@@ -1915,10 +1908,8 @@ begin
       fStore.PutText(fPlace.Now.Top, column, DecodeText(string(table.TableColumns.TableColumn[column - fPlace.Now.Left].Name)), True);
   if not fPlace.Emptied then
     Exit;
-  for var row: TRowCT in fStore.RowEntries(body.Top, body.Top) do
-    for var cell: TCellCT in row.C do
-      if (TUtility.ColumnOf(cell.R) >= body.Left) and (TUtility.ColumnOf(cell.R) <= body.Right) then
-        fStore.RemoveValue(cell);
+  for var at: TGridCell in fStore.RowEntries(body.Top, body.Top)[0].Cells(body.Left, body.Right) do
+    fStore.RemoveValue(at.Cell);
 end;
 
 constructor TPivotPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
