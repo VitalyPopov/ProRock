@@ -623,7 +623,7 @@ type
     fXlsx: TWorksheetXlsx;
     fName: string;
     fLockedWritten: boolean; // reported once a sheet
-    fToldOnce: TDictionary<string, boolean>; // TellOnce's, nil until the first
+    fToldOnce: TDictionary<string, integer>; // TellOnce's: the issue's number since Clear; nil until the first
     fFresh: boolean; // made here, a new workbook's or added: nothing outside Calcite can name it yet
 
     function GetXlsx: TWorksheetXlsx;
@@ -657,6 +657,7 @@ type
     function TableOf(aId: integer): TXlsxTable;
     procedure SetName(const aValue: string);
     procedure ApplyStyle(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean = False);
+    function Styled(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean): boolean;
     function MergedAt(aRow, aColumn: integer; out aArea: TArea): boolean;
     function IsCovered(aRow, aColumn: integer): boolean;
     function Uncovered(aRow, aColumn: integer): boolean;
@@ -1077,7 +1078,8 @@ begin
     cvBoolean:
       Result := Ord(boolean(value));
   else
-    if not TUtility.TryFloatFromText(string(value).Trim, Result) then
+    // XML's NaN and INF are no numbers in Excel, 1e400 is none a Double holds
+    if not TUtility.TryFloatFromText(string(value).Trim, Result) or IsNan(Result) or IsInfinite(Result) then
     begin
       Result := 0;
       NotRead(string(value), 'not a number', '0');
@@ -1107,6 +1109,18 @@ begin
 end;
 
 function TRange.GetAsDateTime: TDateTime;
+
+  // the RTL's raises for some texts, an offset of +99:99
+  function IsDate(const aText: string; out aDate: TDateTime): boolean;
+  begin
+    try
+      Result := TryISO8601ToDate(aText, aDate, False);
+    except
+      on EConvertError do
+        Result := False;
+    end;
+  end;
+
 begin
   var value: Variant;
   case fSheet.fStore.ValueAt(fTop, fLeft, value) of
@@ -1117,7 +1131,7 @@ begin
     cvDate:
       Result := VarToDateTime(value);
   else
-    if not TryISO8601ToDate(string(value), Result, False) then
+    if not IsDate(string(value), Result) then
     begin
       Result := 0;
       NotRead(string(value), 'not a date', '0');
@@ -1441,6 +1455,7 @@ begin
 end;
 
 const
+  cNoStyles = 'the workbook has no styles to change';
   cHiddenWhole = 'Hidden is for whole rows or columns (EntireRow.Hidden)';
 
 // what Hidden reads and writes: the range's rows when it spans whole rows, else its whole columns; False: neither
@@ -2042,6 +2057,13 @@ end;
 // aChange written to each cell of the range, a whole column's or row's own style too; aExisting: only the cells there already
 procedure TWorksheet.ApplyStyle(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean);
 begin
+  if not Styled(aRange, aChange, aExisting) then
+    NotSet('NoStyles', aRange, cNoStyles);
+end;
+
+// False: the workbook has no styles, nothing changed
+function TWorksheet.Styled(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean): boolean;
+begin
   var changed: TDictionary<cardinal, integer> := TDictionary<cardinal, integer>.Create;
   try
     var failed: boolean := False;
@@ -2063,8 +2085,7 @@ begin
           Result := style;
       end;
     fStore.SetStyles(aRange.Area, newStyle, aExisting);
-    if failed then
-      NotSet('NoStyles', aRange, 'the workbook has no styles to change');
+    Result := not failed;
   finally
     changed.Free;
   end;
@@ -2106,6 +2127,7 @@ begin
     beInsideHorizontal in aEdges);
   var columns: TArray<TBand> := Bands(aRange.fLeft, aRange.fRight, beLeft in aEdges, beRight in aEdges,
     beInsideVertical in aEdges);
+  var done: boolean := True;
   change := aChange;
   for var rowBand: TBand in rows do
     for var columnBand: TBand in columns do
@@ -2120,29 +2142,31 @@ begin
       if columnBand.High then
         Include(change.Sides, beRight);
       if change.Sides <> [] then
-        ApplyStyle(MakeRange(rowBand.First, columnBand.First, rowBand.Last, columnBand.Last), change);
+        done := Styled(MakeRange(rowBand.First, columnBand.First, rowBand.Last, columnBand.Last), change, False) and done;
     end;
   clear := FormatChange([asLineStyle]); // lsNone
   if (beLeft in aEdges) and (aRange.fLeft > 1) then
   begin
     clear.Sides := [beRight];
-    ApplyStyle(MakeRange(aRange.fTop, aRange.fLeft - 1, aRange.fBottom, aRange.fLeft - 1), clear, True);
+    done := Styled(MakeRange(aRange.fTop, aRange.fLeft - 1, aRange.fBottom, aRange.fLeft - 1), clear, True) and done;
   end;
   if (beRight in aEdges) and (aRange.fRight < TUtility.cMaxColumn) then
   begin
     clear.Sides := [beLeft];
-    ApplyStyle(MakeRange(aRange.fTop, aRange.fRight + 1, aRange.fBottom, aRange.fRight + 1), clear, True);
+    done := Styled(MakeRange(aRange.fTop, aRange.fRight + 1, aRange.fBottom, aRange.fRight + 1), clear, True) and done;
   end;
   if (beTop in aEdges) and (aRange.fTop > 1) then
   begin
     clear.Sides := [beBottom];
-    ApplyStyle(MakeRange(aRange.fTop - 1, aRange.fLeft, aRange.fTop - 1, aRange.fRight), clear, True);
+    done := Styled(MakeRange(aRange.fTop - 1, aRange.fLeft, aRange.fTop - 1, aRange.fRight), clear, True) and done;
   end;
   if (beBottom in aEdges) and (aRange.fBottom < TUtility.cMaxRow) then
   begin
     clear.Sides := [beTop];
-    ApplyStyle(MakeRange(aRange.fBottom + 1, aRange.fLeft, aRange.fBottom + 1, aRange.fRight), clear, True);
+    done := Styled(MakeRange(aRange.fBottom + 1, aRange.fLeft, aRange.fBottom + 1, aRange.fRight), clear, True) and done;
   end;
+  if not done then
+    NotSet('NoStyles', aRange, cNoStyles);
 end;
 
 // a cell's side with a line, as Excel reads it: its own, else the neighbour's facing one; nil when neither has one
@@ -2441,6 +2465,7 @@ end;
 // the workbook's worksheets for a run, aMine aSheet's
 function RunOf(aSheet: TWorksheet; out aMine: TXlsxNamedSheet): TXlsxRun;
 begin
+  FreeAndNil(aSheet.fToldOnce); // its cells move: another one stands at an address told
   Result := TXlsxRun.Create(aSheet.fWorkbook.fBook);
   Result.UnknownExtensions := aSheet.fWorkbook.fUnknownExtensions;
   aMine := nil;
@@ -2482,14 +2507,23 @@ begin
   var where: string := fName + '!' + aRange.Address;
   var key: string := where + ': ' + aMessage;
   if fToldOnce = nil then
-    fToldOnce := TDictionary<string, boolean>.Create;
-  if fToldOnce.ContainsKey(key) then
-    Exit;
-  fToldOnce.Add(key, True); // before it is told: OnIssue may read the cell
+    fToldOnce := TDictionary<string, integer>.Create;
+  var number: integer;
+  if fToldOnce.TryGetValue(key, number) then
+  begin
+    // still in the list, or dropped by MaxIssues; not when the list was cleared since
+    number := number - fWorkbook.fIssues.Dropped;
+    if (number < 0) or (number < fWorkbook.fIssues.Count) and (fWorkbook.fIssues[number].Where = where) and
+      (fWorkbook.fIssues[number].Message = aMessage) then
+      Exit;
+  end;
+  // before it is told: OnIssue may read the cell
+  fToldOnce.AddOrSetValue(key, fWorkbook.fIssues.Dropped + fWorkbook.fIssues.Count);
   try
     fWorkbook.Tell(TIssueSeverity.isWarning, aCode, where, aMessage);
   except
-    fToldOnce.Remove(key);
+    if fToldOnce <> nil then // OnIssue may have moved the cells
+      fToldOnce.Remove(key);
     raise;
   end;
 end;
@@ -2534,6 +2568,11 @@ end;
 procedure TWorksheet.WriteDate(aRow, aColumn: integer; aValue: TDateTime; const aTarget: TRange);
 begin
   var serial: Double;
+  if IsNan(aValue) or IsInfinite(aValue) then
+  begin
+    Refuse(aRow, aColumn, 'Value', 'Excel holds no NaN or infinity');
+    Exit;
+  end;
   if not TUtility.DateToSerial(aValue, fWorkbook.fBook.Date1904, serial) then
   begin
     Refuse(aRow, aColumn, 'Value', 'a date before the first one Excel has (' + DateToISO8601(aValue) + ')');
@@ -2575,6 +2614,23 @@ begin
 end;
 
 procedure TWorksheet.WriteValue(aRow, aColumn: integer; const aValue: Variant; const aTarget: TRange);
+
+  // a TSQLTimeStamp may hold a time without a date, which the RTL does not convert
+  procedure WriteTimeStamp;
+  begin
+    var date: TDateTime;
+    try
+      date := VarToDateTime(aValue);
+    except
+      on E: Exception do
+      begin
+        Refuse(aRow, aColumn, 'Value', 'a date and time that is none (' + E.Message + ')');
+        Exit;
+      end;
+    end;
+    WriteDate(aRow, aColumn, date, aTarget);
+  end;
+
 begin
   case VarType(aValue) of
     varEmpty, varNull:
@@ -2595,7 +2651,7 @@ begin
     if TUtility.IsVariantOf(aValue, 'TFMTBcd') then
       WriteNumber(aRow, aColumn, aValue, aTarget)
     else if TUtility.IsVariantOf(aValue, 'TSQLTimeStamp') then
-      WriteDate(aRow, aColumn, VarToDateTime(aValue), aTarget)
+      WriteTimeStamp
     else
       Refuse(aRow, aColumn, 'Value', Format('a cell takes a number, a date, a string or a Boolean, not a Variant of type %d',
       [VarType(aValue)]));

@@ -396,13 +396,11 @@ conditional formats, validation, tables, charts and notes move as Excel moves th
 
     ```pascal
     var sheet := fWorkbook.Worksheets[fWorkbook.Worksheets.Count];
-    try
-      sheet.Visible := svHidden;
-      Log(sheet.Name + ' hidden');
-    except
-      on E: EInvalidOpException do
-        Log(E.Message); // the last visible sheet stays, as in Excel
-    end;
+    sheet.Visible := svHidden;
+    if sheet.Visible = svHidden then
+      Log(sheet.Name + ' hidden')
+    else
+      Log(sheet.Name + ' stays: the last visible sheet, as in Excel'); // a warning in Issues
     ```
 
 ??? example "Delete a sheet"
