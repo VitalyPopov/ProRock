@@ -70,10 +70,8 @@ type
     fCount: integer;
     // False: the rows themselves answer - the objects are handed out, or Fill did not end (the user's OnIssue may raise)
     fKept, fHandedOut: boolean;
-    // from here on the cells' addresses may tell the row before a Shift (the column is right), until a save; cNone: nowhere
+    // from this row on a read row's cells may tell the row before a Shift (the column is right), until a save; cNone: nowhere
     fStaleFrom: integer;
-    // from here on an unread row's text may tell its number before a Shift, its entry the true one; cNone: nowhere
-    fTextStale: integer;
     // the row written last, renumbered; fAsked: the sheet asks WriteRow
     fBuffer: string;
     fAsked: boolean;
@@ -83,15 +81,18 @@ type
     fLooks: TArray<byte>;
     // the column moves since the file: an unread row gets them as it is read or written
     fColumns: TColumnMoves;
+    // the row moves since the file: an unread row's entry has the file's number, a read one's the number now
+    fBands: TBandMap;
     // an unread row drops its automatic height as it is read or written
     fFit: boolean;
     // where the last look at a row's text stopped; dropped with the objects: another text may stand at the same address
     fPlace: TPeekPlace;
     // where ColumnEntry found the last one
     fColumnAt: integer;
-    procedure Fill;
+    // aAll: every row is read
+    procedure Fill(aAll: boolean = False);
     procedure OpenEntries(aIndex, aCount: integer);
-    // the row's object, made with the number its entry tells
+    // the row's object, made with the number it has now
     function Read(aIndex: integer): TRowCT;
     procedure SettleRead;
     procedure WriteRow(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer);
@@ -101,6 +102,8 @@ type
     // the rows of aTop..aBottom: for var i := first to last do
     procedure Span(aTop, aBottom: integer; out aFirst, aLast: integer);
     function Number(aIndex: integer): integer;
+    // the entry with the number now
+    function Entry(aIndex: integer): TRowShape;
     // the first and last cell's columns, 0 without cells
     procedure Ends(aIndex: integer; out aFirst, aLast: integer);
     // False: the row has none; True: look
@@ -125,8 +128,8 @@ type
     function Text(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
     // Text, to walk it from its start; False too for a row walked often: its objects are faster then
     function Look(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
-    // the rows from aFrom on are aDelta further; their cells' addresses wait: take a cell's row from Number
-    procedure Shift(aFrom, aDelta: integer);
+    // the rows from aFirst on, at aIndex, are aDelta further; their cells' addresses wait: take a cell's row from Number
+    procedure Shift(aIndex, aFirst, aDelta: integer);
     // whole columns moved, the waiting rows' part, before the <col> entries': their deleted cells with a shared string
     function ColumnsMoved(aFirst, aDelta: integer): integer;
     procedure MoveColumnEntries(aFirst, aDelta: integer);
@@ -400,12 +403,11 @@ begin
       fRows.Find(fCurrent.Number + 1, fIndex);
   while fIndex < fRows.Count do
   begin
-    var number: integer := fRows.Number(fIndex);
-    if number > fBottom then
+    if (fBottom < MaxInt) and (fRows.Number(fIndex) > fBottom) then
       Exit(False);
     if fRows.Wanted(fIndex, Self) then
     begin
-      fCurrent.Number := number;
+      fCurrent.Number := fRows.Number(fIndex);
       fCurrent.Row := fRows.Read(fIndex);
       Exit(True);
     end;
@@ -602,18 +604,24 @@ end;
 function TXlsxRows.UsedArea: TArea;
 begin
   Result := Default(TArea);
+  var top: integer := -1;
+  var bottom: integer := -1;
+  var left: integer := MaxInt;
+  var right: integer := 0;
   for var index: integer := 0 to Count - 1 do
   begin
     var first, last: integer;
     Ends(index, first, last);
     if last = 0 then
       Continue;
-    var row: integer := Number(index);
-    if Result.Bottom = 0 then
-      Result := TArea.Make(row, first, row, last)
-    else
-      Result := TArea.Make(Min(Result.Top, row), Min(Result.Left, first), Max(Result.Bottom, row), Max(Result.Right, last));
+    if top < 0 then
+      top := index;
+    bottom := index;
+    left := Min(left, first);
+    right := Max(right, last);
   end;
+  if top >= 0 then
+    Result := TArea.Make(Number(top), left, Number(bottom), right);
 end;
 
 constructor TXlsxRows.Create;
@@ -621,10 +629,12 @@ begin
   inherited Create;
   fColumns.Bands := TBandMap.Create(TUtility.cMaxColumn);
   fColumns.StyleOf := ColumnStyle;
+  fBands := TBandMap.Create(TUtility.cMaxRow);
 end;
 
 destructor TXlsxRows.Destroy;
 begin
+  fBands.Free;
   fColumns.Bands.Free;
   inherited;
 end;
@@ -639,16 +649,16 @@ begin
   fHint := 0;
   fLooks := nil;
   fStaleFrom := cNone;
-  fTextStale := cNone;
   fHandedOut := False;
   fKept := False;
   fColumns.Bands.Clear;
+  fBands.Clear;
   fFit := False;
   Fill;
 end;
 
 // r is optional (other writers leave it out): the next row, the next column - the part stays unchanged
-procedure TXlsxRows.Fill;
+procedure TXlsxRows.Fill(aAll: boolean);
 begin
   var entries: TArray<TRowShape>;
   SetLength(entries, fList.Count);
@@ -657,7 +667,9 @@ begin
   begin
     var text: PChar;
     var size: integer;
-    if fList.UnreadText(index, text, size) and RowNumbered(text, size, entries[index]) then
+    // one below the sheet is read: the bands would lose it
+    if not aAll and fList.UnreadText(index, text, size) and RowNumbered(text, size, entries[index]) and
+      (entries[index].Number <= TUtility.cMaxRow) then
     begin
       number := entries[index].Number;
       Continue;
@@ -683,6 +695,14 @@ begin
   end;
   if fHandedOut then
     Exit;
+  // rows out of order go by their place in the list, the bands go by number: none is left unread
+  if not aAll then
+    for var index: integer := 1 to High(entries) do
+      if entries[index].Number <= entries[index - 1].Number then
+      begin
+        Fill(True);
+        Exit;
+      end;
   fEntries := entries;
   fCount := Length(entries);
   fKept := True;
@@ -693,9 +713,8 @@ begin
   fPlace.Text := nil;
   SettleRead;
   for var index: integer := 0 to fCount - 1 do
-    if (index >= fTextStale) or Late(index) then
+    if Late(index) or Waits(index) and (Number(index) <> fEntries[index].Number) then
       Read(index);
-  fTextStale := cNone;
   fFit := False;
   fHandedOut := True;
   fKept := False;
@@ -723,7 +742,12 @@ end;
 function TXlsxRows.Number(aIndex: integer): integer;
 begin
   if fKept then
-    Exit(fEntries[aIndex].Number);
+  begin
+    Result := fEntries[aIndex].Number;
+    if (Result > fBands.Still) and fList.IsUnread(aIndex) then
+      Result := fBands.Now(Result);
+    Exit;
+  end;
   Result := 0;
   var text: PChar;
   var size: integer;
@@ -732,6 +756,12 @@ begin
     Result := walk.Start(text, size);
   if Result = 0 then
     Result := NumberOf(Read(aIndex));
+end;
+
+function TXlsxRows.Entry(aIndex: integer): TRowShape;
+begin
+  Result := fEntries[aIndex];
+  Result.Number := Number(aIndex);
 end;
 
 function TXlsxRows.Find(aRow: integer; out aIndex: integer): boolean;
@@ -848,14 +878,16 @@ begin
   if not Waits(aIndex) then
     Exit(fList[aIndex]);
   // taken before the row is read: a handler called in there may hand the objects out
-  var entry: TRowShape := fEntries[aIndex];
-  var stale: boolean := aIndex >= fTextStale;
+  var number: integer := Self.Number(aIndex);
+  var stale: boolean := number <> fEntries[aIndex].Number;
   var moved: boolean := Self.Moved(aIndex);
   var fit: boolean := fFit;
   Result := fList[aIndex];
-  if stale and (NumberOf(Result) <> entry.Number) then
+  if fKept then
+    fEntries[aIndex].Number := number;
+  if stale then
   begin
-    Result.R := entry.Number;
+    Result.R := number;
     SetAddresses(Result);
   end;
   if moved then
@@ -998,7 +1030,12 @@ begin
   end;
   if not fKept then // a handler took the objects as a row was read: the rows themselves are moved
     Exit(0);
-  fEntries := entries;
+  // the rest of an entry may have changed as rows were read
+  for var index: integer := 0 to fCount - 1 do
+  begin
+    fEntries[index].First := entries[index].First;
+    fEntries[index].Last := entries[index].Last;
+  end;
   MoveBands(fColumns.Bands, aFirst, aDelta);
 end;
 
@@ -1011,8 +1048,6 @@ begin
     Move(fEntries[aIndex], fEntries[aIndex + aCount], (fCount - aIndex) * SizeOf(TRowShape));
   FillChar(fEntries[aIndex], aCount * SizeOf(TRowShape), 0);
   Inc(fCount, aCount);
-  if (aIndex <= fStaleFrom) and (fStaleFrom <> cNone) then
-    Inc(fStaleFrom, aCount);
 end;
 
 function TXlsxRows.Insert(aIndex, aNumber: integer): TRowCT;
@@ -1049,22 +1084,18 @@ begin
   if not fKept then
     Exit;
   Dec(fCount);
-  if (aIndex < fStaleFrom) and (fStaleFrom <> cNone) then
-    Dec(fStaleFrom);
-  if (aIndex < fTextStale) and (fTextStale <> cNone) then
-    Dec(fTextStale);
   if aIndex < fCount then
     Move(fEntries[aIndex + 1], fEntries[aIndex], (fCount - aIndex) * SizeOf(TRowShape));
 end;
 
-procedure TXlsxRows.Shift(aFrom, aDelta: integer);
+procedure TXlsxRows.Shift(aIndex, aFirst, aDelta: integer);
 begin
   if not fKept then
   begin
     // all read before the first changes: the user's OnIssue may raise, or take the objects
-    for var index: integer := aFrom to Count - 1 do
+    for var index: integer := aIndex to Count - 1 do
       fList[index];
-    for var index: integer := aFrom to Count - 1 do
+    for var index: integer := aIndex to Count - 1 do
     begin
       var moved: TRowCT := fList[index];
       moved.R := integer(moved.R) + aDelta;
@@ -1072,16 +1103,15 @@ begin
     end;
     Exit;
   end;
-  // an unread row stays so: its entry tells the number, its text gets it as it is written or read
-  for var index: integer := aFrom to fCount - 1 do
-  begin
-    Inc(fEntries[index].Number, aDelta);
-    if fList.IsUnread(index) then
-      fTextStale := Min(fTextStale, index)
-    else
+  // an unread row stays so: the bands tell its number, its text gets it as it is written or read
+  for var index: integer := aIndex to fCount - 1 do
+    if not fList.IsUnread(index) then
+    begin
+      Inc(fEntries[index].Number, aDelta);
       fList[index].R := fEntries[index].Number;
-  end;
-  fStaleFrom := Min(fStaleFrom, aFrom);
+      fStaleFrom := Min(fStaleFrom, fEntries[index].Number);
+    end;
+  MoveBands(fBands, aFirst, aDelta);
 end;
 
 function TXlsxRows.MoveRows(aFirst, aDelta: integer): integer;
@@ -1101,9 +1131,11 @@ begin
     Find(aFirst, first);
     for var index: integer := Count - 1 downto first do
       if Number(index) + aDelta > TUtility.cMaxRow then // only formats there: the caller has looked
-        Delete(index);
+        Delete(index)
+      else
+        Break;
   end;
-  Shift(first, aDelta);
+  Shift(first, aFirst, aDelta);
 end;
 
 function TXlsxRows.MoveColumns(aFirst, aDelta: integer): integer;
@@ -1200,8 +1232,8 @@ procedure TXlsxRows.SettleRead;
 begin
   if fStaleFrom = cNone then
     Exit;
-  for var index: integer := fStaleFrom to fCount - 1 do
-    if not fList.IsUnread(index) then
+  for var index: integer := 0 to fCount - 1 do
+    if (fEntries[index].Number >= fStaleFrom) and not fList.IsUnread(index) then
       SetAddresses(fList[index]);
   fStaleFrom := cNone;
 end;
@@ -1217,10 +1249,10 @@ begin
       var text: PChar;
       var size: integer;
       if Late(index) and not (fList.UnreadText(index, text, size) and
-        Rewritten(text, size, fEntries[index], fColumns, fFit, True, fBuffer, size)) then
+        Rewritten(text, size, Entry(index), fColumns, fFit, True, fBuffer, size)) then
         Read(index);
     end;
-  fAsked := (fSheet <> nil) and ((fTextStale <> cNone) or moved or fFit);
+  fAsked := (fSheet <> nil) and ((fBands.Still < MaxInt) or moved or fFit);
   if fAsked then
     fSheet.XmlOnWriteUnread := WriteRow;
 end;
@@ -1236,14 +1268,15 @@ end;
 procedure TXlsxRows.WriteRow(aList: TObject; aIndex: integer; var aText: PChar; var aLength: integer);
 begin
   var size: integer;
-  if aList <> fList then
+  if (aList <> fList) or not fKept then
     Exit;
+  var number: integer := Self.Number(aIndex);
   if Late(aIndex) then
   begin
-    if not Rewritten(aText, aLength, fEntries[aIndex], fColumns, fFit, False, fBuffer, size) then
-      raise EInvalidOpException.CreateFmt('Row %d cannot be written', [fEntries[aIndex].Number]);
+    if not Rewritten(aText, aLength, Entry(aIndex), fColumns, fFit, False, fBuffer, size) then
+      raise EInvalidOpException.CreateFmt('Row %d cannot be written', [number]);
   end
-  else if (aIndex < fTextStale) or not Renumbered(aText, aLength, fEntries[aIndex].Number, fBuffer, size) then
+  else if (number = fEntries[aIndex].Number) or not Renumbered(aText, aLength, number, fBuffer, size) then
     Exit;
   aText := PChar(Pointer(fBuffer));
   aLength := size;
@@ -1382,26 +1415,22 @@ begin
   if not fKept then
     Exit;
   if aSettled and (fStaleFrom <> cNone) then
-    Exit(Format('the addresses from the row at %d on are not put right', [fStaleFrom]));
+    Exit(Format('the addresses from row %d on are not put right', [fStaleFrom]));
   if fCount <> Count then
     Exit(Format('%d entries, %d rows', [fCount, Count]));
+  var before: integer := 0;
   for var index: integer := 0 to fCount - 1 do
   begin
-    var entry: TRowShape := fEntries[index];
-    if (index > 0) and (entry.Number <= fEntries[index - 1].Number) then
-      Exit(Format('row %d stands after row %d', [entry.Number, fEntries[index - 1].Number]));
+    var entry: TRowShape := Self.Entry(index);
+    if entry.Number <= before then
+      Exit(Format('row %d stands after row %d', [entry.Number, before]));
+    before := entry.Number;
     var source: PChar;
     var size: integer;
     var shape: TRowShape;
     if fList.UnreadText(index, source, size) then
     begin
-      var count: integer;
-      if (index >= fTextStale) and Renumbered(source, size, entry.Number, fBuffer, count) then
-      begin
-        source := PChar(Pointer(fBuffer));
-        size := count;
-      end;
-      if not RowNumbered(source, size, shape) or (shape.Number <> entry.Number) or (shape.Height <> entry.Height) or
+      if not RowNumbered(source, size, shape) or (shape.Number <> fEntries[index].Number) or (shape.Height <> entry.Height) or
         (shape.MayHoldArea <> entry.MayHoldArea) or
         (shape.FileLast <> entry.FileLast) or shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
@@ -1441,7 +1470,7 @@ begin
     if entry.NoCell and NamesCell(there) then
       Exit(Format('row %d holds a formula that names a cell, its entry none', [entry.Number]));
     for var cell: TCellCT in there.C do
-      if (index < fStaleFrom) and not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
+      if (entry.Number < fStaleFrom) and not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
         Exit(Format('the cell %s is in row %d', [cell.R, entry.Number]));
   end;
 end;

@@ -30,6 +30,7 @@ type
 
   // a row's text at once
   TRowShape = record
+    // a waiting row's: as the text tells it
     Number: integer;
     // its first and last cell's columns, 0 without cells; a waiting row's: as they stand now
     First, Last: word;
@@ -125,7 +126,7 @@ type
 function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
 // a numbered row's text as row aNumber, its first aSize characters of aInto; False: it tells so already
 function Renumbered(aText: PChar; aLength, aNumber: integer; var aInto: string; out aSize: integer): boolean;
-// a row's text as its entry and aColumns tell it now, aFit: an automatic ht left out; aDry: nothing put; False: not looked into
+// a row's text as aEntry (the number now) and aColumns tell it, aFit: an automatic ht left out; aDry: nothing put; False: not looked into
 function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aColumns: TColumnMoves; aFit, aDry: boolean;
   var aInto: string; out aSize: integer): boolean;
 // the style a row gives its empty cells, aFormatted False: none; False for what is not looked into

@@ -83,6 +83,8 @@ type
     fBands: TList<TBand>;
     // the lines before it stand where they did, and so does every area that ends before it; MaxInt: nothing moved
     fStill: integer;
+    // the band Now found last, looked at first: lines are mostly asked for in order; may be any after a change
+    fNear: integer;
     procedure FindStill;
     // the first band that ends at aLine or after it
     function IndexOf(aLine: integer): integer;
@@ -545,12 +547,20 @@ end;
 function TBandMap.Now(aFile: integer): integer;
 begin
   Result := 0;
+  var start: integer; // no copy of the band: asked for each reference of a formula
+  if fNear < fBands.Count then
+  begin
+    start := fBands.List[fNear].FileFirst;
+    if (start > 0) and (start <= aFile) and (aFile - start < fBands.List[fNear].Count) then
+      Exit(fBands.List[fNear].First + aFile - start);
+  end;
   // the new lines right after a deleted line have its number as their Above
   for var index: integer := IndexOfFile(aFile) to fBands.Count - 1 do
   begin
-    var start: integer := fBands.List[index].FileFirst; // no copy of the band: asked for each reference of a formula
+    start := fBands.List[index].FileFirst;
     if start = 0 then
       Continue;
+    fNear := index;
     if start <= aFile then
       Result := fBands.List[index].First + aFile - start;
     Exit;
