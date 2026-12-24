@@ -6,7 +6,7 @@ interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
   ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
-  ProRock.Calcite.Xlsx.Rows;
+  ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared;
 
 type
   // the areas Excel writes only by their own rules; akSpill: a dynamic array's, akTableRow: a table's header and totals rows
@@ -84,6 +84,7 @@ type
     function CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
     // the cell's own formula, Text as FormulaText gives it
     function FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula): boolean;
+    procedure SettleShared;
     function LiftSpills: TArray<TSpill>;
     procedure PlaceSpills(aLines: TSheetMap; const aSpills: TArray<TSpill>);
     procedure FitAgain(const aChange: TSheetChange);
@@ -100,6 +101,8 @@ type
     procedure Saving;
     procedure Saved;
 
+    // the waiting formulas of which aAsked wants one read, the shared ones all then; nil: all
+    procedure ReadFormulas(const aAsked: TFormulaTest = nil);
     // every move of its rows and columns since the file, borrowed
     function Lines: TSheetMap;
 
@@ -304,8 +307,25 @@ begin
   fRows.HandOut;
 end;
 
+procedure TXlsxSheet.SettleShared;
+begin
+  if not RowList(False).SettleShared then
+    Exit;
+  Objects(True);
+  ForgetFormulas; // another cell may be a group's first now
+end;
+
+procedure TXlsxSheet.ReadFormulas(const aAsked: TFormulaTest);
+begin
+  if RowList(False).Shared.Asked(aAsked) then
+    SettleShared;
+  fRows.ReadFormulas(aAsked);
+end;
+
 procedure TXlsxSheet.Saving;
 begin
+  if fBook.Formulas.Moved and fRows.Shared.Wait then
+    SettleShared;
   if fRows.FormulasChanged then // else an untouched part goes out as its old bytes
     Objects(True);
   fRows.Saving;
@@ -1319,7 +1339,9 @@ begin
   aText := '';
   var formula: TPeekFormula;
   if FormulaOf(aRow, aColumn, formula) then
-    if (formula.Kind = stcftShared) and (formula.Text = '') then
+    if (formula.Kind = stcftShared) and fRows.Shared.Wait then
+      aText := fRows.Shared.TextAt(formula.Index, aRow, aColumn)
+    else if (formula.Kind = stcftShared) and (formula.Text = '') then
     begin
       var first: TGridCell;
       var why: string;
@@ -1341,6 +1363,7 @@ end;
 
 function TXlsxSheet.Unshare(aIndex: cardinal): boolean;
 begin
+  SettleShared;
   var first: TGridCell;
   var area: TArea;
   if not SharedFirst(aIndex, first) then

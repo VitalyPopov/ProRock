@@ -24,10 +24,11 @@ type
     function ValueText: string;
   end;
 
-  // a cell's own formula; Text '': a shared one's, told by the group's first cell; Index: its si
+  // a cell's own formula; Text '': a shared one's, told by the group's first cell; Index: its si; Ref: the area it fills, '' none
   TPeekFormula = record
     Kind: TCellFormulaTypeST;
     Index: cardinal;
+    Ref: string;
     Text: string;
     // Text as the row's text has it, nil: none
     Source: PChar;
@@ -508,6 +509,7 @@ begin
   Result := False;
   aFormula.Kind := stcftNormal;
   aFormula.Index := 0;
+  aFormula.Ref := '';
   aFormula.Text := '';
   aFormula.Source := nil;
   aFormula.SourceSize := 0;
@@ -529,7 +531,9 @@ begin
       if not IndexIn(attribute, aFormula.Index) then
         Exit;
     end
-    else if Prefixed(attribute, 't') or EndsWith(attribute, ':si') then
+    else if Spelled(attribute.Name, attribute.NameSize, 'ref') then
+      SetString(aFormula.Ref, attribute.Value, attribute.ValueSize)
+    else if Prefixed(attribute, 't') or EndsWith(attribute, ':si') or EndsWith(attribute, ':ref') then
       Exit;
   if cursor^ = '/' then
     Exit(True);

@@ -97,7 +97,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, System.RegularExpressions, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
 
@@ -908,7 +908,7 @@ begin
   var rows: TXlsxRows := fStore.RowList(False);
   rows.LookAtFormulas;
   if not TablesStay then
-    rows.ReadFormulas(NamesGone);
+    fStore.ReadFormulas(NamesGone);
   for var row: TGridRow in rows.FormulaRows(TablesStay) do
   begin
     var plain: boolean := True;
@@ -917,7 +917,8 @@ begin
       begin
         var formula: TCellFormulaCT := at.Cell.F;
         var text: string := '';
-        if (formula.T <> stcftDataTable) and fStore.FormulaText(at.Row, at.Column, text) then
+        var waits: boolean := (formula.T = stcftShared) and rows.Shared.Wait;
+        if (formula.T <> stcftDataTable) and not waits and fStore.FormulaText(at.Row, at.Column, text) then
           AddCellFormula(at.Cell, fPlain.Count, text, at.Row, at.Column, formula.Ref);
         plain := plain and (formula.T = stcftNormal);
       end;
@@ -981,45 +982,30 @@ end;
 procedure TCellFormulaPlaces.WriteShared(aMembers: TList<TCellFormulaPlace>);
 begin
   var changed: boolean := False;
-  var first: TCellFormulaPlace := nil;
+  var cells: TArray<TSharedCell>;
+  SetLength(cells, aMembers.Count);
+  var count: integer := 0;
   var area: TArea := Default(TArea);
   for var member: TCellFormulaPlace in aMembers do
   begin
     changed := changed or member.Changed;
     if member.Ref <> '' then // the area is told by a cell gone too
       member.AreaNow(area);
-    if (first = nil) and not member.IsGone then
-      first := member;
-  end;
-  if not changed or (first = nil) then
-    Exit;
-  fStore.Objects(True);
-  var shared: boolean := (area.Top > 0) and not first.Now.Contains('#REF!');
-  for var member: TCellFormulaPlace in aMembers do
-  begin
-    var filled, why: string;
-    shared := shared and (member.IsGone or FillFormula(first.Now, member.Row - first.Row, member.Column - first.Column, filled, why) and
-      (filled = member.Now));
-  end;
-  for var member: TCellFormulaPlace in aMembers do
-  begin
     if member.IsGone then
       Continue;
-    var formula: TCellFormulaCT := TCellCT(member.Owner).F;
-    formula.Clear('Ref');
-    formula.XmlValue := '';
-    if shared and (member <> first) then
-      Continue;
-    formula.XmlValue := EncodeText(member.Now);
-    if shared then
-    begin
-      fStore.RowList(False).FormulaAdded(first.Row, True); // the group's first cell may be another row's now
-      formula.Ref := area.CellsAddress;
-      Continue;
-    end;
-    formula.Clear('T');
-    formula.Clear('Si');
+    cells[count].Cell := TCellCT(member.Owner);
+    cells[count].Row := member.Row;
+    cells[count].Column := member.Column;
+    cells[count].Text := member.Now;
+    Inc(count);
   end;
+  SetLength(cells, count);
+  if not changed or (cells = nil) then
+    Exit;
+  fStore.Objects(True);
+  var row: integer := WriteSharedCells(cells, area);
+  if row > 0 then
+    fStore.RowList(False).FormulaAdded(row, True); // the group's first cell may be another row's now
 end;
 
 // a dynamic array whose formula now names #REF!: its spill folded into its cell
@@ -1047,13 +1033,13 @@ begin
   cell.V := '#REF!';
 end;
 
-// the formulas of rows read since the listing, plain ones: as the others then wait
+// the formulas of rows read since the listing, plain ones: as the others then wait; the shared ones wait on
 procedure TCellFormulaPlaces.WriteBehind;
 begin
   for var row: TRowCT in fStore.RowList(False).Behind do
     for var cell: TCellCT in row.C do
     begin
-      if not cell.IsPresent('F') then
+      if not cell.IsPresent('F') or (cell.F.T = stcftShared) then
         Continue;
       var text: string := DecodeText(cell.F.XmlValue);
       var now: string := TextNow(text);

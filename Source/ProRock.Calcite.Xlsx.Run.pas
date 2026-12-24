@@ -350,7 +350,7 @@ begin
     var rows: TXlsxRows := sheet.Store.RowList(False);
     var last: integer := rows.LastNamed(aChange.ByRows);
     if (last > 0) and (axis.Follows(last) + aChange.Count >= aChange.Limit) then
-      rows.ReadFormulas;
+      sheet.Store.ReadFormulas;
   end;
 end;
 

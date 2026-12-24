@@ -5,7 +5,7 @@
 interface
 
 uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Peek;
+  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Peek, ProRock.Calcite.Xlsx.Shared;
 
 type
   TXlsxRows = class;
@@ -61,9 +61,6 @@ type
     property Current: TGridCell read fCells.fCurrent;
   end;
 
-  // whether a formula of the file is asked for
-  TFormulaTest = function(const aText: string): boolean of object;
-
   // a worksheet's rows and cells by their numbers, the only code that touches SheetData.Row; inside, a row is its index in the list
   TXlsxRows = class
   private
@@ -95,6 +92,9 @@ type
     fFormulas: TWaitingFormulas;
     // LookAtFormulas was here: a row still unread has formulas that may wait
     fLooked: boolean;
+    fShared: TSharedFormulas;
+    // a row read since the file took a formula that changed: no waiting text tells of it any more
+    fSettled: boolean;
     // where the waiting formulas' ranges end at most, on any sheet, in the file's numbers
     fLastRow, fLastColumn: integer;
     // the rows read since a change listed the formulas, theirs without it
@@ -132,8 +132,11 @@ type
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
     // a waiting row that may hold a formula, as the file has it
     function FormulaWaits(aIndex: integer): boolean;
-    // every formula of a waiting row is one that may
-    function MayWaitOn(aIndex: integer): boolean;
+    // every formula of a waiting row is one that may; aShared: it has a shared one, which the row does not tell of
+    function MayWaitOn(aIndex: integer; out aShared: boolean): boolean;
+    // the row's shared formulas for the look
+    procedure AddShared(aIndex: integer);
+    function HoldsShared(aIndex: integer): boolean;
     function StoredNow(const aText: string): string;
     procedure SettleFormulas(aRow: TRowCT);
     // aLines' change into the sheet's own
@@ -197,8 +200,11 @@ type
     procedure FoundNoCell(aRow: integer);
     // before the formulas are listed: the rows of those that cannot wait are read, the others stay as the file has them
     procedure LookAtFormulas;
-    // the waiting ones of which aAsked wants one read, nil: all
+    // the waiting ones of which aAsked wants one read, nil: all; TRAP: not the shared ones (SettleShared)
     procedure ReadFormulas(const aAsked: TFormulaTest = nil);
+    // the end of the shared ones' wait: their rows read, their texts as they are now; False: none changed
+    function SettleShared: boolean;
+    property Shared: TSharedFormulas read fShared;
     // the last row (column) the waiting ones' ranges end at, in the file's numbers
     function LastNamed(aByRows: boolean): integer;
     // the formulas of the read rows are listed for a change: Behind gives the rows read before the lines move
@@ -206,7 +212,7 @@ type
     function Behind: TArray<TRowCT>;
     // a formula of a waiting row's text as it is now
     function FormulaNow(const aText: string): string;
-    // a waiting one is no longer as the file has it: the sheet must be written
+    // one that waits, or did, is no longer as the file has it: the sheet must be written
     function FormulasChanged: boolean;
     // around a save: every cell's address right again, an unread row's text put right as it is written until Saved
     procedure Saving;
@@ -673,10 +679,12 @@ begin
   fColumns.Bands := fLines.Columns;
   fColumns.StyleOf := ColumnStyle;
   fBands := fLines.Rows;
+  fShared := TSharedFormulas.Create(fLines, FormulaNow);
 end;
 
 destructor TXlsxRows.Destroy;
 begin
+  fShared.Free;
   fBehind.Free;
   fLines.Free;
   inherited;
@@ -699,6 +707,8 @@ begin
   fLooked := False;
   fLastRow := 0;
   fLastColumn := 0;
+  fShared.Clear;
+  fSettled := False;
   fBehind.Clear;
   Fill;
 end;
@@ -758,6 +768,9 @@ procedure TXlsxRows.HandOut;
 begin
   fPlace.Text := nil;
   SettleRead;
+  if fFormulas.Moved or fFormulas.Listed then
+    SettleShared;
+  fShared.Clear;
   for var index: integer := 0 to fCount - 1 do
     if Late(index) or Waits(index) and (Number(index) <> fEntries[index].Number) or
       FormulaWaits(index) and (fFormulas.Moved or fFormulas.Listed) then
@@ -981,16 +994,19 @@ begin
     if cell.IsPresent('F') and (cell.F.T = stcftNormal) then
     begin
       var now: string := StoredNow(cell.F.XmlValue);
-      if now <> cell.F.XmlValue then
-        cell.F.XmlValue := now;
+      if now = cell.F.XmlValue then
+        Continue;
+      cell.F.XmlValue := now;
+      fSettled := True;
     end;
 end;
 
-function TXlsxRows.MayWaitOn(aIndex: integer): boolean;
+function TXlsxRows.MayWaitOn(aIndex: integer; out aShared: boolean): boolean;
 begin
+  aShared := False;
   var text: PChar;
   var size: integer;
-  if fEntries[aIndex].MayHoldArea or not Self.Text(aIndex, text, size) then
+  if not Self.Text(aIndex, text, size) then
     Exit(False);
   var row: integer := fLastRow;
   var column: integer := fLastColumn;
@@ -1001,7 +1017,9 @@ begin
   while state = pkCell do
   begin
     // a line end is spelled anew as its row is written
-    if (formula.Kind <> stcftNormal) or (formula.Text.IndexOf(#13) >= 0) or
+    if formula.Kind = stcftShared then
+      aShared := True
+    else if (formula.Kind <> stcftNormal) or (formula.Text.IndexOf(#13) >= 0) or
       not MayWait(DecodeText(formula.Text), row, column) then
       Exit(False);
     state := walk.Next(formula);
@@ -1013,14 +1031,114 @@ begin
   fLastColumn := column;
 end;
 
+procedure TXlsxRows.AddShared(aIndex: integer);
+begin
+  var number: integer := Self.Number(aIndex);
+  var text: PChar;
+  var size: integer;
+  if not Self.Text(aIndex, text, size) then
+  begin
+    for var cell: TCellCT in fList[aIndex].C do
+      if cell.IsPresent('F') and (cell.F.T = stcftShared) then
+        fShared.Add(cell.F.Si, DecodeText(cell.F.XmlValue), cell.F.Ref, number, TUtility.ColumnOf(cell.R));
+    Exit;
+  end;
+  var walk: TRowPeek;
+  walk.Start(text, size);
+  var cell: TPeekCell;
+  var state: TPeeked := walk.Next(cell);
+  while state = pkCell do
+  begin
+    var formula: TPeekFormula;
+    if cell.Formula <> nil then
+      if not FormulaIn(cell, formula) then
+        fShared.Refuse
+      else if formula.Kind = stcftShared then
+        fShared.Add(formula.Index, DecodeText(formula.Text), formula.Ref, number, cell.Column);
+    state := walk.Next(cell);
+  end;
+  if state = pkUnknown then
+    fShared.Refuse;
+end;
+
+function TXlsxRows.HoldsShared(aIndex: integer): boolean;
+begin
+  Result := False;
+  if not MayHoldFormula(aIndex) then
+    Exit;
+  var text: PChar;
+  var size: integer;
+  if not Self.Text(aIndex, text, size) then
+  begin
+    for var cell: TCellCT in fList[aIndex].C do
+      if cell.IsPresent('F') and (cell.F.T = stcftShared) then
+        Exit(True);
+    Exit;
+  end;
+  var walk: TFormulaPeek;
+  var formula: TPeekFormula;
+  walk.Start(text, size);
+  while not Result and (walk.Next(formula) = pkCell) do
+    Result := formula.Kind = stcftShared;
+end;
+
 procedure TXlsxRows.LookAtFormulas;
 begin
-  if fLooked then
+  if fLooked or not fKept then
     Exit;
+  fShared.Clear;
+  if fFormulas.Moved then // a sheet made since: its texts are later than the lines
+    fShared.Refuse;
   for var index: integer := 0 to Count - 1 do
-    if FormulaWaits(index) and not MayWaitOn(index) then
+  begin
+    var shared: boolean := True;
+    if FormulaWaits(index) and not MayWaitOn(index, shared) then
       Read(index);
+    if not fKept then // a handler has the objects now
+      Exit;
+    if MayHoldFormula(index) and (shared or not Waits(index)) then
+      AddShared(index);
+  end;
+  if not fShared.Looked(fLastRow, fLastColumn) then
+    for var index: integer := 0 to Count - 1 do
+      if FormulaWaits(index) and HoldsShared(index) then
+        Read(index);
   fLooked := fKept;
+end;
+
+function TXlsxRows.SettleShared: boolean;
+begin
+  Result := fShared.Wait;
+  if not Result then
+    Exit;
+  var cells: TList<TSharedCell> := TList<TSharedCell>.Create;
+  try
+    for var index: integer := 0 to Count - 1 do
+      if HoldsShared(index) then
+      begin
+        var listed: boolean := fFormulas.Listed and not Waits(index);
+        var row: TRowCT := Read(index);
+        if not fShared.Wait then // a handler settled them
+          Exit;
+        if listed and not fBehind.Contains(row) then // the change passed its shared ones by
+          fBehind.Add(row);
+        var member: TSharedCell;
+        member.Row := Number(index);
+        for var cell: TCellCT in row.C do
+          if cell.IsPresent('F') and (cell.F.T = stcftShared) then
+          begin
+            member.Cell := cell;
+            member.Column := TUtility.ColumnOf(cell.R);
+            cells.Add(member);
+          end;
+      end;
+    var firsts: TArray<integer>;
+    Result := fShared.Settle(cells.ToArray, not fFormulas.Listed, firsts);
+    for var row: integer in firsts do
+      FormulaAdded(row, True);
+  finally
+    cells.Free;
+  end;
 end;
 
 procedure TXlsxRows.ReadFormulas(const aAsked: TFormulaTest);
@@ -1067,8 +1185,8 @@ end;
 
 function TXlsxRows.FormulasChanged: boolean;
 begin
-  Result := False;
-  if not fKept or not fFormulas.Moved then
+  Result := fSettled;
+  if Result or not fKept or not fFormulas.Moved then
     Exit;
   for var index: integer := 0 to fCount - 1 do
   begin
@@ -1705,7 +1823,8 @@ begin
         (shape.MayHoldArea <> entry.MayHoldArea) or
         (shape.FileLast <> entry.FileLast) or shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
-      if fLooked and entry.MayHoldFormula and not MayWaitOn(index) then
+      var shared: boolean := False;
+      if fLooked and entry.MayHoldFormula and (not MayWaitOn(index, shared) or shared and not fShared.Wait) then
         Exit(Format('the unread row at %d has a formula that cannot wait (row %d)', [index, entry.Number]));
       var walk: TMovedPeek;
       var cell: TPeekCell;
@@ -1742,6 +1861,11 @@ begin
       Exit(Format('row %d holds an array or shared formula, its entry none', [entry.Number]));
     if entry.NoCell and NamesCell(there) then
       Exit(Format('row %d holds a formula that names a cell, its entry none', [entry.Number]));
+    if fShared.Wait then
+      for var cell: TCellCT in there.C do
+        if cell.IsPresent('F') and (cell.F.T = stcftShared) and
+          not fShared.Holds(cell.F.Si, entry.Number, TUtility.ColumnOf(cell.R)) then
+          Exit(Format('a shared formula of row %d is not where the file has it', [entry.Number]));
     for var cell: TCellCT in there.C do
       if (entry.Number < fStaleFrom) and not SameText(cell.R, TUtility.CellName(entry.Number, TUtility.ColumnOf(cell.R))) then
         Exit(Format('the cell %s is in row %d', [cell.R, entry.Number]));
