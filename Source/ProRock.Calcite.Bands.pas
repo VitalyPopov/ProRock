@@ -101,6 +101,8 @@ type
     // aLimit: the sheet's last row or column
     constructor Create(aLimit: integer);
     destructor Destroy; override;
+    // nothing moved
+    procedure Clear;
     // aGrown: the areas that take the new lines in besides those around them; aFirst from 1 to the limit
     procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds> = nil); overload;
     procedure Insert(aFirst, aCount: integer; const aGrown: TArray<TAreaBounds>; const aLook: TBandLook); overload;
@@ -123,6 +125,21 @@ type
     function Moved(var aFirst, aLast: integer; aRule: TAreaRule; aAcrossFirst: integer = 1; aAcrossLast: integer = MaxInt): boolean;
     // how many bands it takes
     function Count: integer;
+    // up to it every line stands where it did, new ones may stand right after it; MaxInt: nothing moved
+    property Still: integer read fStill;
+  end;
+
+  // the file's lines asked one after another, from the first: as TBandMap.Now, no search for each
+  TBandWalk = record
+  private
+    fMap: TBandMap;
+    fIndex, fFile, fAdded, fTaken: integer;
+  public
+    procedure Start(aMap: TBandMap);
+    // where it stands now, 0: gone
+    function Now(aFile: integer): integer;
+    // the next of the new lines whose Source is the one asked last, gone or not; 0: no more
+    function Added: integer;
   end;
 
   // a table's rows (Top its header, Bottom its totals, if shown) and columns before the change
@@ -364,9 +381,15 @@ begin
   inherited Create;
   fLimit := aLimit;
   fBands := TList<TBand>.Create;
+  Clear;
+end;
+
+procedure TBandMap.Clear;
+begin
+  fBands.Clear;
   var every: TBand := Default(TBand);
   every.First := 1;
-  every.Count := aLimit;
+  every.Count := fLimit;
   every.FileFirst := 1;
   fBands.Add(every);
   FindStill;
@@ -659,6 +682,51 @@ end;
 function TBandMap.Count: integer;
 begin
   Result := fBands.Count;
+end;
+
+{ TBandWalk }
+
+procedure TBandWalk.Start(aMap: TBandMap);
+begin
+  fMap := aMap;
+  fIndex := 0;
+  fFile := 0;
+end;
+
+function TBandWalk.Now(aFile: integer): integer;
+begin
+  Result := 0;
+  while (fIndex < fMap.fBands.Count) and (fMap.fBands.List[fIndex].LastAbove < aFile) do
+    Inc(fIndex);
+  fFile := aFile;
+  fAdded := fIndex;
+  fTaken := 0;
+  if fIndex = fMap.fBands.Count then
+    Exit;
+  var start: integer := fMap.fBands.List[fIndex].FileFirst;
+  if start = 0 then // the line is gone, the new ones after it are not
+    Exit;
+  Inc(fAdded);
+  if start <= aFile then
+    Result := fMap.fBands.List[fIndex].First + aFile - start;
+end;
+
+function TBandWalk.Added: integer;
+begin
+  Result := 0;
+  if fFile = 0 then
+    Exit;
+  while (fAdded < fMap.fBands.Count) and (fMap.fBands.List[fAdded].FileFirst = 0) and (fMap.fBands.List[fAdded].Above = fFile) do
+  begin
+    if fTaken < fMap.fBands.List[fAdded].Count then
+    begin
+      Result := fMap.fBands.List[fAdded].First + fTaken;
+      Inc(fTaken);
+      Exit;
+    end;
+    Inc(fAdded);
+    fTaken := 0;
+  end;
 end;
 
 { TSheetMap }

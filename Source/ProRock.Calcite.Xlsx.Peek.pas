@@ -4,7 +4,7 @@
 
 interface
 
-uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility;
+uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
 
 type
   // a cell as its row's text tells it; Value points into that text
@@ -31,8 +31,10 @@ type
   // a row's text at once
   TRowShape = record
     Number: integer;
-    // its first and last cell's columns, 0 without cells
+    // its first and last cell's columns, 0 without cells; a waiting row's: as they stand now
     First, Last: word;
+    // the last one's as the text tells it
+    FileLast: word;
     // False: it has none
     MayHoldFormula: boolean;
     // False: no array formula, no data table, no shared formula's first cell
@@ -41,8 +43,8 @@ type
     NoCell: boolean;
     // an ht or a customHeight
     Height: boolean;
-    // not from the text: column moves changed the row since, its cells are the text's as the moves put them
-    Moved: boolean;
+    // column moves may have changed the row since: its cells are the text's as aColumns puts them
+    function Moved(aColumns: TBandMap): boolean;
   end;
 
   // pkUnknown: what is not looked into - the row's objects answer
@@ -80,32 +82,51 @@ type
     function Find(aColumn: integer; out aCell: TPeekCell): TPeeked;
   end;
 
-  // a row's cells as a map of column moves puts them, left to right: those of deleted columns left out, the added columns' in
+  // a sheet's columns after its column moves, and the style each gives its empty cells now
+  TColumnMoves = record
+    Bands: TBandMap;
+    StyleOf: function(aColumn: integer): cardinal of object;
+  end;
+
+  // where the moves put a row's cells, told one after another from the left, and which added column has one
+  TCellMoves = record
+  private
+    fColumns: TColumnMoves;
+    fWalk: TBandWalk;
+    fFormatted: boolean;
+    fRowStyle, fStyle: cardinal;
+  public
+    // aFormatted: the row has a style of its own, aStyle
+    procedure Start(const aColumns: TColumnMoves; aFormatted: boolean; aStyle: cardinal);
+    // the column of the row's next cell now, 0: gone; aStyle: the cell's
+    function Take(aColumn: integer; aStyle: cardinal): integer;
+    // the next added column that has a cell as the one taken last, for its style is not shown there anyway; 0: no more
+    function Added: integer;
+    // the style an empty cell of the row shows in a column of aStyle
+    function Shown(aStyle: cardinal): cardinal;
+    // of the cell taken last
+    property Style: cardinal read fStyle;
+  end;
+
+  // a row's cells as column moves put them, left to right: those of deleted columns left out, the added columns' in
   TMovedPeek = record
   private
     fWalk: TRowPeek;
-    fMap: TColumnMap;
-    fNext: integer;
-    fSource: integer;
-    fSourceStyle, fRowStyle: cardinal;
-    fFormatted: boolean;
+    fMoves: TCellMoves;
   public
     // False: the row's start tag is not looked into
-    function Start(aText: PChar; aLength: integer; const aMap: TColumnMap): boolean;
+    function Start(aText: PChar; aLength: integer; const aColumns: TColumnMoves): boolean;
     // aCell.Column: where it stands now; aAdded: an added column's cell, its style only
     function Next(out aCell: TPeekCell; out aAdded: boolean): TPeeked;
-    // the style an empty cell of the row shows in a column of aStyle
     function Shown(aStyle: cardinal): cardinal;
-    // the column in the text of the cell told last, or of the one an added cell has its style from
-    property Source: integer read fSource;
   end;
 
 // a row's text: every row and c has an r that reads, cells in column order; False too for what is not looked into
 function RowNumbered(aText: PChar; aLength: integer; out aShape: TRowShape): boolean;
 // a numbered row's text as row aNumber, its first aSize characters of aInto; False: it tells so already
 function Renumbered(aText: PChar; aLength, aNumber: integer; var aInto: string; out aSize: integer): boolean;
-// a row's text as its entry and aMap tell it now, aFit: an automatic ht left out; aDry: nothing put; False: not looked into
-function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aMap: TColumnMap; aFit, aDry: boolean;
+// a row's text as its entry and aColumns tell it now, aFit: an automatic ht left out; aDry: nothing put; False: not looked into
+function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aColumns: TColumnMoves; aFit, aDry: boolean;
   var aInto: string; out aSize: integer): boolean;
 // the style a row gives its empty cells, aFormatted False: none; False for what is not looked into
 function RowStyle(aText: PChar; aLength: integer; out aFormatted: boolean; out aStyle: cardinal): boolean;
@@ -296,6 +317,7 @@ begin
         aShape.First := number;
     end;
   end;
+  aShape.FileLast := aShape.Last;
   aShape.MayHoldFormula := formula;
   Result := True;
 end;
@@ -668,18 +690,38 @@ begin
   Result := pkCell;
 end;
 
-{ TMovedPeek }
+{ TRowShape }
 
-function TMovedPeek.Start(aText: PChar; aLength: integer; const aMap: TColumnMap): boolean;
+// the last cell is right of a moved column, or an added one right after it got a cell
+function TRowShape.Moved(aColumns: TBandMap): boolean;
 begin
-  fMap := aMap;
-  fNext := 0;
-  fSource := 0;
-  fSourceStyle := 0;
-  Result := RowStyle(aText, aLength, fFormatted, fRowStyle) and (fWalk.Start(aText, aLength) > 0);
+  Result := (FileLast > aColumns.Still) or (FileLast <> Last);
 end;
 
-function TMovedPeek.Shown(aStyle: cardinal): cardinal;
+{ TCellMoves }
+
+procedure TCellMoves.Start(const aColumns: TColumnMoves; aFormatted: boolean; aStyle: cardinal);
+begin
+  fColumns := aColumns;
+  fWalk.Start(aColumns.Bands);
+  fFormatted := aFormatted;
+  fRowStyle := aStyle;
+end;
+
+function TCellMoves.Take(aColumn: integer; aStyle: cardinal): integer;
+begin
+  fStyle := aStyle;
+  Result := fWalk.Now(aColumn);
+end;
+
+function TCellMoves.Added: integer;
+begin
+  repeat
+    Result := fWalk.Added;
+  until (Result = 0) or (fStyle <> Shown(fColumns.StyleOf(Result)));
+end;
+
+function TCellMoves.Shown(aStyle: cardinal): cardinal;
 begin
   if fFormatted then
     Result := fRowStyle
@@ -687,35 +729,45 @@ begin
     Result := aStyle;
 end;
 
+{ TMovedPeek }
+
+function TMovedPeek.Start(aText: PChar; aLength: integer; const aColumns: TColumnMoves): boolean;
+begin
+  var formatted: boolean;
+  var style: cardinal;
+  Result := RowStyle(aText, aLength, formatted, style) and (fWalk.Start(aText, aLength) > 0);
+  fMoves.Start(aColumns, formatted, style);
+end;
+
+function TMovedPeek.Shown(aStyle: cardinal): cardinal;
+begin
+  Result := fMoves.Shown(aStyle);
+end;
+
 function TMovedPeek.Next(out aCell: TPeekCell; out aAdded: boolean): TPeeked;
 begin
-  while True do
+  var column: integer := fMoves.Added;
+  aAdded := column > 0;
+  while column = 0 do
   begin
-    // the added columns right of a cell come after it, those of a later cell later
-    while (fNext < Length(fMap.Added)) and (fMap.Added[fNext].Source <= fSource) do
-    begin
-      var column: TAddedColumn := fMap.Added[fNext];
-      Inc(fNext);
-      if (column.Source <> fSource) or (fSource = 0) or (fSourceStyle = Shown(column.Shown)) then
-        Continue;
-      aCell := Default(TPeekCell);
-      aCell.Column := column.Column;
-      aCell.Style := fSourceStyle;
-      aCell.Kind := stctN;
-      aCell.ValueSize := -1;
-      aAdded := True;
-      Exit(pkCell);
-    end;
-    aAdded := False;
     Result := fWalk.Next(aCell);
     if Result <> pkCell then
       Exit;
-    fSource := aCell.Column;
-    fSourceStyle := aCell.Style;
-    aCell.Column := fMap.Moved(fSource);
-    if aCell.Column > 0 then
-      Exit;
+    column := fMoves.Take(aCell.Column, aCell.Style);
+    if column > 0 then
+      Break;
+    column := fMoves.Added; // a deleted column's cell gives its style on
+    aAdded := column > 0;
   end;
+  if aAdded then
+  begin
+    aCell := Default(TPeekCell);
+    aCell.Style := fMoves.Style;
+    aCell.Kind := stctN;
+    aCell.ValueSize := -1;
+  end;
+  aCell.Column := column;
+  Result := pkCell;
 end;
 
 type
@@ -763,7 +815,7 @@ begin
 end;
 
 // a row's start tag to before its end: r, spans and ht as Rewritten tells; aCursor from after the name to that end
-function TagRewritten(aText: PChar; var aCursor: PChar; aFinish: PChar; const aEntry: TRowShape; aFit: boolean;
+function TagRewritten(aText: PChar; var aCursor: PChar; aFinish: PChar; const aEntry: TRowShape; aMoved, aFit: boolean;
   var aOut: TRewrite): boolean;
 begin
   Result := False;
@@ -781,7 +833,7 @@ begin
   begin
     var value: PChar := attribute.Value;
     var valueEnd: PChar := value + attribute.ValueSize;
-    var spans: boolean := aEntry.Moved and Spelled(attribute.Name, attribute.NameSize, 'spans');
+    var spans: boolean := aMoved and Spelled(attribute.Name, attribute.NameSize, 'spans');
     if Named(attribute, 'r') or spans and (aEntry.First > 0) then
     begin
       aOut.Put(copied, value - copied);
@@ -804,7 +856,7 @@ begin
   Result := True;
 end;
 
-function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aMap: TColumnMap; aFit, aDry: boolean;
+function Rewritten(aText: PChar; aLength: integer; const aEntry: TRowShape; const aColumns: TColumnMoves; aFit, aDry: boolean;
   var aInto: string; out aSize: integer): boolean;
 begin
   Result := False;
@@ -816,15 +868,12 @@ begin
   text.Number := IntToStr(aEntry.Number);
   var finish: PChar := aText + aLength;
   var walk: TMovedPeek;
-  var map: TColumnMap := aMap;
-  if not aEntry.Moved then
-    map.Clear;
-  if not walk.Start(aText, aLength, map) then
+  if not walk.Start(aText, aLength, aColumns) then
     Exit;
   var cursor: PChar := aText;
   while not NameEnds(cursor, finish) do
     Inc(cursor);
-  if not TagRewritten(aText, cursor, finish, aEntry, aFit, text) then
+  if not TagRewritten(aText, cursor, finish, aEntry, aEntry.Moved(aColumns.Bands), aFit, text) then
     Exit;
   if cursor^ = '/' then
   begin

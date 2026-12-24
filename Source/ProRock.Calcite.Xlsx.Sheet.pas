@@ -499,11 +499,14 @@ begin
     if aExisting then
       // the cells there already, below
     else if wholeColumns then
+    begin
+      RowList(True).ReadMoved;
       for var column: TColCT in ColumnEntries(aArea.Left, aArea.Right) do
       begin
         column.Style := aNewStyle(column.Style);
         column.SetPresent(@column.Style);
-      end
+      end;
+    end
     else
       for var at: TGridRow in RowEntries(aArea.Top, aArea.Bottom) do
       begin

@@ -4,7 +4,7 @@
 
 interface
 
-uses ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Xlsx.Peek;
+uses ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Xlsx.Peek;
 
 type
   TXlsxRows = class;
@@ -81,8 +81,8 @@ type
     fHint: integer;
     // by index, how often Look let the row's text be walked; not moved with the rows: it decides the speed only
     fLooks: TArray<byte>;
-    // the column moves the unread rows have not seen: one with Moved in its entry gets them as it is read or written
-    fColumns: TColumnMap;
+    // the column moves since the file: an unread row gets them as it is read or written
+    fColumns: TColumnMoves;
     // an unread row drops its automatic height as it is read or written
     fFit: boolean;
     // where the last look at a row's text stopped; dropped with the objects: another text may stand at the same address
@@ -115,8 +115,10 @@ type
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
     // a waiting row's text is not what is written: WriteRow gives that, Read makes the row so
     function Late(aIndex: integer): boolean;
-    // an unread row its entry answers for: a column move and new heights reach it as it is read
+    // an unread row its entry answers for: column moves and new heights reach it as it is read
     function Waits(aIndex: integer): boolean;
+    // a waiting row whose text is not in the columns as they stand now
+    function Moved(aIndex: integer): boolean;
     // the column in an unread row's text that stands at aColumn; 0: none, -1: the row's objects answer
     function TextColumn(aIndex, aColumn: integer): integer;
     // an unread row's text; False: the row is read already
@@ -125,14 +127,16 @@ type
     function Look(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
     // the rows from aFrom on are aDelta further; their cells' addresses wait: take a cell's row from Number
     procedure Shift(aFrom, aDelta: integer);
-    // whole columns inserted or deleted (aDelta < 0), the waiting rows' part; aReleased: their deleted cells with a shared string
-    procedure ColumnsMoved(aFirst, aDelta: integer; aShown: cardinal; out aReleased: integer);
+    // whole columns moved, the waiting rows' part, before the <col> entries': their deleted cells with a shared string
+    function ColumnsMoved(aFirst, aDelta: integer): integer;
     procedure MoveColumnEntries(aFirst, aDelta: integer);
     function MayHoldHeight(aIndex: integer): boolean;
     // a waiting row's entry after a column move; False: its text does not tell
-    function Shifted(aIndex, aFirst, aDelta: integer; aShown: cardinal; var aEntry: TRowShape; out aReleased: integer): boolean;
+    function Shifted(aIndex, aFirst, aDelta: integer; var aEntry: TRowShape; out aReleased: integer): boolean;
     property Count: integer read GetCount;
   public
+    constructor Create;
+    destructor Destroy; override;
     // the sheet's rows from now on, a missing r filled; the sheet it has already: only the place kept in a text is dropped
     procedure Attach(aSheet: TWorksheetE);
     // the user may change the objects at any time: the addresses are put right, the entries dropped for good
@@ -175,6 +179,8 @@ type
     function MoveColumns(aFirst, aDelta: integer): integer;
     // new rows from row aNumber on, where none stand
     procedure InsertRows(aNumber: integer; const aRows: TArray<TRowCT>);
+    // before a <col> entry gets another style: the cells of added columns are made by the one they have now
+    procedure ReadMoved;
     // the automatic heights dropped: Excel fits them on open
     procedure FitHeights;
 
@@ -200,8 +206,8 @@ type
 
 // the <col> entry across aAt split there: ...aAt-1 and aAt...
 procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);
-// the row's cells where aMap puts them; False: none changed; aTouched: spans is rewritten even so
-function MoveCells(aRow: TRowCT; const aMap: TColumnMap; aTouched: boolean = False): boolean;
+// the row's cells where aColumns puts them; False: none changed; aTouched: spans is rewritten even so
+function MoveCells(aRow: TRowCT; const aColumns: TColumnMoves; aTouched: boolean = False): boolean;
 
 implementation
 
@@ -289,54 +295,38 @@ begin
   Result := False;
 end;
 
-function MoveCells(aRow: TRowCT; const aMap: TColumnMap; aTouched: boolean): boolean;
+function MoveCells(aRow: TRowCT; const aColumns: TColumnMoves; aTouched: boolean): boolean;
 begin
   Result := False;
+  var moves: TCellMoves;
+  moves.Start(aColumns, aRow.CustomFormat, aRow.S);
   var cells: TCellCTList := aRow.C;
-  // before anything moves: the cells left of the added columns are found where the row has them now
-  var fresh: TArray<TCellCT> := nil;
-  var asked: integer := 0;
-  var found: boolean := False;
-  var source: integer := 0;
-  for var added: TAddedColumn in aMap.Added do
+  var index: integer;
+  FindInRow(aRow, aColumns.Bands.Still, index);
+  while index < cells.Count do
   begin
-    if added.Source <> asked then // the columns of one insert share it
-    begin
-      asked := added.Source;
-      found := (asked > 0) and FindInRow(aRow, asked, source);
-    end;
-    if not found then
-      Continue;
-    var shown: cardinal := added.Shown;
-    if aRow.CustomFormat then
-      shown := aRow.S;
-    if cells[source].S = shown then
-      Continue;
-    var cell: TCellCT := TCellCT.Create;
-    cell.R := TUtility.CellName(aRow.R, added.Column);
-    cell.S := cells[source].S;
-    fresh := fresh + [cell];
-  end;
-  var index: integer := cells.Count;
-  if aMap.First > 0 then
-    FindInRow(aRow, aMap.First, index);
-  for var i := cells.Count - 1 downto index do
-  begin
-    var column: integer := TUtility.ColumnOf(cells[i].R);
-    var moved: integer := aMap.Moved(column);
-    if moved = column then
-      Continue;
-    Result := True;
-    if moved = 0 then
-      cells.Delete(i)
+    var column: integer := TUtility.ColumnOf(cells[index].R);
+    var stands: integer := moves.Take(column, cells[index].S);
+    if stands = 0 then
+      cells.Delete(index)
     else
-      cells[i].R := TUtility.CellName(aRow.R, moved);
-  end;
-  for var cell: TCellCT in fresh do
-  begin
-    FindInRow(aRow, TUtility.ColumnOf(cell.R), index);
-    cells.Insert(index, cell);
-    Result := True;
+    begin
+      if stands <> column then
+        cells[index].R := TUtility.CellName(aRow.R, stands);
+      Inc(index);
+    end;
+    Result := Result or (stands <> column);
+    stands := moves.Added;
+    while stands > 0 do
+    begin
+      var cell: TCellCT := TCellCT.Create;
+      cell.R := TUtility.CellName(aRow.R, stands);
+      cell.S := moves.Style;
+      cells.Insert(index, cell);
+      Inc(index);
+      Result := True;
+      stands := moves.Added;
+    end;
   end;
   if not Result and not aTouched or not aRow.Present[@aRow.Spans] then
     Exit;
@@ -626,6 +616,19 @@ begin
   end;
 end;
 
+constructor TXlsxRows.Create;
+begin
+  inherited Create;
+  fColumns.Bands := TBandMap.Create(TUtility.cMaxColumn);
+  fColumns.StyleOf := ColumnStyle;
+end;
+
+destructor TXlsxRows.Destroy;
+begin
+  fColumns.Bands.Free;
+  inherited;
+end;
+
 procedure TXlsxRows.Attach(aSheet: TWorksheetE);
 begin
   fPlace.Text := nil;
@@ -639,7 +642,7 @@ begin
   fTextStale := cNone;
   fHandedOut := False;
   fKept := False;
-  fColumns.Clear;
+  fColumns.Bands.Clear;
   fFit := False;
   Fill;
 end;
@@ -693,7 +696,6 @@ begin
     if (index >= fTextStale) or Late(index) then
       Read(index);
   fTextStale := cNone;
-  fColumns.Clear;
   fFit := False;
   fHandedOut := True;
   fKept := False;
@@ -848,7 +850,7 @@ begin
   // taken before the row is read: a handler called in there may hand the objects out
   var entry: TRowShape := fEntries[aIndex];
   var stale: boolean := aIndex >= fTextStale;
-  var columns: TColumnMap := fColumns;
+  var moved: boolean := Self.Moved(aIndex);
   var fit: boolean := fFit;
   Result := fList[aIndex];
   if stale and (NumberOf(Result) <> entry.Number) then
@@ -856,8 +858,8 @@ begin
     Result.R := entry.Number;
     SetAddresses(Result);
   end;
-  if entry.Moved then
-    MoveCells(Result, columns, True);
+  if moved then
+    MoveCells(Result, fColumns, True);
   if fit and Result.Present[@Result.Ht] and not Result.CustomHeight then
     Result.Clear(@Result.Ht);
 end;
@@ -867,9 +869,21 @@ begin
   Result := fKept and fList.IsUnread(aIndex);
 end;
 
+function TXlsxRows.Moved(aIndex: integer): boolean;
+begin
+  Result := Waits(aIndex) and fEntries[aIndex].Moved(fColumns.Bands);
+end;
+
 function TXlsxRows.Late(aIndex: integer): boolean;
 begin
-  Result := Waits(aIndex) and (fEntries[aIndex].Moved or fFit and fEntries[aIndex].Height);
+  Result := Waits(aIndex) and (fEntries[aIndex].Moved(fColumns.Bands) or fFit and fEntries[aIndex].Height);
+end;
+
+procedure TXlsxRows.ReadMoved;
+begin
+  for var index: integer := 0 to Count - 1 do
+    if Moved(index) then
+      Read(index);
 end;
 
 procedure TXlsxRows.FitHeights;
@@ -887,12 +901,16 @@ end;
 
 function TXlsxRows.TextColumn(aIndex, aColumn: integer): integer;
 begin
-  Result := aColumn;
-  if (aColumn >= 1) and (aColumn <= TUtility.cMaxColumn) and Waits(aIndex) and fEntries[aIndex].Moved then
-    Result := fColumns.Was(aColumn);
+  if not Moved(aIndex) then
+    Exit(aColumn);
+  if (aColumn < fEntries[aIndex].First) or (aColumn > fEntries[aIndex].Last) then
+    Exit(0);
+  Result := fColumns.Bands.InFile(aColumn);
+  if Result = 0 then // an added column: only the walk from the row's start tells whether it has a cell there
+    Result := -1;
 end;
 
-function TXlsxRows.Shifted(aIndex, aFirst, aDelta: integer; aShown: cardinal; var aEntry: TRowShape; out aReleased: integer): boolean;
+function TXlsxRows.Shifted(aIndex, aFirst, aDelta: integer; var aEntry: TRowShape; out aReleased: integer): boolean;
 begin
   Result := False;
   aReleased := 0;
@@ -904,7 +922,6 @@ begin
     if aEntry.First >= aFirst then
       aEntry.First := aEntry.First + aDelta;
     aEntry.Last := aEntry.Last + aDelta;
-    aEntry.Moved := True;
     Exit(True);
   end;
   var text: PChar;
@@ -913,16 +930,14 @@ begin
   if not fList.UnreadText(aIndex, text, size) or not walk.Start(text, size, fColumns) then
     Exit;
   var cell, final: TPeekCell;
-  var added, finalAdded: boolean;
+  var added: boolean;
   var left: integer := 0;
   var right: integer := 0;
-  finalAdded := False;
   final := Default(TPeekCell);
   var state: TPeeked := walk.Next(cell, added);
   while state = pkCell do
   begin
     final := cell;
-    finalAdded := added;
     var column: integer := cell.Column;
     if (aDelta < 0) and (column >= aFirst) and (column <= last) then
     begin
@@ -946,28 +961,23 @@ begin
   begin
     aEntry.First := left;
     aEntry.Last := right;
-    aEntry.Moved := True;
   end
   // a column inserted right of the row's last cell: it has a cell there when that one's style is not shown anyway
-  else if (final.Column > 0) and (final.Column = aFirst - 1) and (finalAdded or (final.Style <> walk.Shown(aShown))) then
-  begin
+  else if (final.Column > 0) and (final.Column = aFirst - 1) and (final.Style <> walk.Shown(ColumnStyle(aFirst - 1))) then
     aEntry.Last := aFirst + aDelta - 1;
-    aEntry.Moved := True;
-  end;
 end;
 
-procedure TXlsxRows.ColumnsMoved(aFirst, aDelta: integer; aShown: cardinal; out aReleased: integer);
+procedure MoveBands(aBands: TBandMap; aFirst, aDelta: integer);
 begin
-  aReleased := 0;
-  if not fKept then
-    Exit;
-  if (aDelta > 0) and not fColumns.CanInsert(aFirst, aShown) then
-  begin
-    for var index: integer := 0 to fCount - 1 do
-      if Waits(index) and fEntries[index].Moved then
-        Read(index);
-    fColumns.Clear;
-  end;
+  if aDelta < 0 then
+    aBands.Delete(aFirst, -aDelta)
+  else
+    aBands.Insert(aFirst, aDelta);
+end;
+
+function TXlsxRows.ColumnsMoved(aFirst, aDelta: integer): integer;
+begin
+  Result := 0;
   if not fKept then
     Exit;
   // every row that has to be read is read before the first entry changes: the user's OnIssue may raise
@@ -978,24 +988,18 @@ begin
     if not fList.IsUnread(index) or (entry.Last < aFirst - Ord(aDelta > 0)) then
       Continue;
     var released: integer;
-    if entry.MayHoldFormula or not Shifted(index, aFirst, aDelta, aShown, entry, released) then
+    if entry.MayHoldFormula or not Shifted(index, aFirst, aDelta, entry, released) then
     begin
       Read(index);
       Continue;
     end;
     entries[index] := entry;
-    Inc(aReleased, released);
+    Inc(Result, released);
   end;
   if not fKept then // a handler took the objects as a row was read: the rows themselves are moved
-  begin
-    aReleased := 0;
-    Exit;
-  end;
+    Exit(0);
   fEntries := entries;
-  if aDelta < 0 then
-    fColumns.Delete(aFirst, aFirst - aDelta - 1)
-  else
-    fColumns.Insert(aFirst, aDelta, aShown);
+  MoveBands(fColumns.Bands, aFirst, aDelta);
 end;
 
 // aCount empty entries at aIndex
@@ -1103,29 +1107,31 @@ begin
 end;
 
 function TXlsxRows.MoveColumns(aFirst, aDelta: integer): integer;
-var
-  map: TColumnMap;
 begin
+  Result := ColumnsMoved(aFirst, aDelta);
+  if not fKept then // all read before the first changes, as in Shift
+    for var index: integer := 0 to Count - 1 do
+      fList[index];
   MoveColumnEntries(aFirst, aDelta);
-  ColumnsMoved(aFirst, aDelta, ColumnStyle(aFirst), Result);
-  var last: integer := aFirst - aDelta - 1;
-  map.Clear;
-  if aDelta < 0 then
-    map.Delete(aFirst, last)
-  else
-    map.Insert(aFirst, aDelta, ColumnStyle(aFirst));
-  for var index: integer := 0 to Count - 1 do
-  begin
-    if Waits(index) then
-      Continue;
-    var leftmost, rightmost: integer;
-    Ends(index, leftmost, rightmost);
-    if rightmost < aFirst - Ord(aDelta > 0) then // a column inserted takes the format left of it
-      Continue;
-    var row: TRowCT := Read(index);
-    if aDelta < 0 then
-      Inc(Result, StringsIn(row, aFirst, last));
-    MoveCells(row, map);
+  var move: TColumnMoves := fColumns;
+  move.Bands := TBandMap.Create(TUtility.cMaxColumn);
+  try
+    MoveBands(move.Bands, aFirst, aDelta);
+    for var index: integer := 0 to Count - 1 do
+    begin
+      if Waits(index) then
+        Continue;
+      var leftmost, rightmost: integer;
+      Ends(index, leftmost, rightmost);
+      if rightmost < aFirst - Ord(aDelta > 0) then // a column inserted takes the format left of it
+        Continue;
+      var row: TRowCT := Read(index);
+      if aDelta < 0 then
+        Inc(Result, StringsIn(row, aFirst, aFirst - aDelta - 1));
+      MoveCells(row, move);
+    end;
+  finally
+    move.Bands.Free;
   end;
 end;
 
@@ -1204,7 +1210,8 @@ procedure TXlsxRows.Saving;
 begin
   SettleRead;
   // a late row that WriteRow could not give is read before anything is written
-  if fColumns.Any or fFit then
+  var moved: boolean := fColumns.Bands.Still < MaxInt;
+  if moved or fFit then
     for var index: integer := 0 to fCount - 1 do
     begin
       var text: PChar;
@@ -1213,7 +1220,7 @@ begin
         Rewritten(text, size, fEntries[index], fColumns, fFit, True, fBuffer, size)) then
         Read(index);
     end;
-  fAsked := (fSheet <> nil) and ((fTextStale <> cNone) or fColumns.Any or fFit);
+  fAsked := (fSheet <> nil) and ((fTextStale <> cNone) or moved or fFit);
   if fAsked then
     fSheet.XmlOnWriteUnread := WriteRow;
 end;
@@ -1396,12 +1403,11 @@ begin
       end;
       if not RowNumbered(source, size, shape) or (shape.Number <> entry.Number) or (shape.Height <> entry.Height) or
         (shape.MayHoldArea <> entry.MayHoldArea) or
-        shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
+        (shape.FileLast <> entry.FileLast) or shape.MayHoldFormula and not entry.MayHoldFormula or entry.NoCell then
         Exit(Format('the unread row at %d is not as its entry tells (row %d)', [index, entry.Number]));
       var walk: TMovedPeek;
       var cell: TPeekCell;
       var added: boolean;
-      var changed: boolean := False;
       var state: TPeeked := pkUnknown;
       var left: integer := 0;
       var right: integer := 0;
@@ -1410,7 +1416,6 @@ begin
         state := walk.Next(cell, added);
         while state = pkCell do
         begin
-          changed := changed or added or (cell.Column <> walk.Source);
           if left = 0 then
             left := cell.Column;
           right := cell.Column;
@@ -1422,9 +1427,8 @@ begin
         left := shape.First;
         right := shape.Last;
       end;
-      if (state = pkEnd) or not entry.Moved then
-        if (left <> entry.First) or (right <> entry.Last) or (state = pkEnd) and changed and not entry.Moved then
-          Exit(Format('the unread row at %d has other cells than its entry tells (row %d)', [index, entry.Number]));
+      if ((state = pkEnd) or not Moved(index)) and ((left <> entry.First) or (right <> entry.Last)) then
+        Exit(Format('the unread row at %d has other cells than its entry tells (row %d)', [index, entry.Number]));
       Continue;
     end;
     var there: TRowCT := Read(index);
