@@ -274,7 +274,8 @@ type
     procedure SetAsDateTime(aValue: TDateTime);
     function GetAsBoolean: boolean;
     procedure SetAsBoolean(aValue: boolean);
-    procedure CheckShape(const aArray: Variant);
+    function HasShape(const aArray: Variant; const aCode: string): boolean;
+    procedure NotRead(const aText, aWhat, aResult: string);
     function GetFormula: Variant;
     procedure SetFormula(const aValue: Variant);
     function GetHasFormula: boolean;
@@ -303,7 +304,7 @@ type
     procedure SetRowHeight(aValue: Double);
     function GetHidden: boolean;
     procedure SetHidden(aValue: boolean);
-    procedure HiddenAxis(out aByRows: boolean; out aFirst, aLast: integer);
+    function HiddenAxis(out aByRows: boolean; out aFirst, aLast: integer): boolean;
     function GetMergeCells: boolean;
     procedure SetMergeCells(aValue: boolean);
     function GetMergeArea: TRange;
@@ -337,7 +338,8 @@ type
     // the first cell's
     property ValueType: TCellValueType read GetValueType;
     // As*: the first cell's value, written to every cell. AsString: a number as the shortest invariant text (1250.5), a date as
-    // ISO 8601, a Boolean as TRUE or FALSE; AsFloat: a date as its serial number (Excel's Value2)
+    // ISO 8601, a Boolean as TRUE or FALSE; AsFloat: a date as its serial number (Excel's Value2). What is no such value (a text)
+    // reads as 0 or False, and Issues gets one warning a cell
     property AsString: string read GetAsString write SetAsString;
     property AsFloat: Double read GetAsFloat write SetAsFloat;
     property AsInteger: Int64 read GetAsInteger write SetAsInteger;
@@ -384,12 +386,12 @@ type
     property EntireRow: TRange read GetEntireRow;
     property EntireColumn: TRange read GetEntireColumn;
     // Excel's ColumnWidth in characters of the default font's digits (8.43 by default), the first column's; written to every
-    // column of the range, 0 hides them; EArgumentOutOfRangeException beyond 0..255
+    // column of the range, 0 hides them; beyond 0..255 a warning, not changed
     property ColumnWidth: Double read GetColumnWidth write SetColumnWidth;
     // Excel's RowHeight in points, the first row's as the file stores it (Excel shows it rounded to its screen), 0 when
-    // hidden; written to every row of the range, 0 hides them; EArgumentOutOfRangeException beyond 0..409.5
+    // hidden; written to every row of the range, 0 hides them; beyond 0..409.5 a warning, not changed
     property RowHeight: Double read GetRowHeight write SetRowHeight;
-    // whole rows or columns only, as in Excel (Range['B5'].EntireRow.Hidden; EInvalidOpException otherwise): the first
+    // whole rows or columns only, as in Excel (Range['B5'].EntireRow.Hidden; otherwise a warning): the first
     // one's read, every one written; a row's height and a column's width come back when shown again
     property Hidden: boolean read GetHidden write SetHidden;
 
@@ -536,6 +538,7 @@ type
     function GetRange: TRange;
     function GetShowHeaders: boolean;
     function GetShowTotals: boolean;
+    function ChangeTotals(aValue: boolean): boolean;
     procedure SetShowTotals(aValue: boolean);
     function GetHeader: TRange;
     function GetBody: TRange;
@@ -620,6 +623,7 @@ type
     fXlsx: TWorksheetXlsx;
     fName: string;
     fLockedWritten: boolean; // reported once a sheet
+    fToldOnce: TDictionary<string, boolean>; // TellOnce's, nil until the first
     fFresh: boolean; // made here, a new workbook's or added: nothing outside Calcite can name it yet
 
     function GetXlsx: TWorksheetXlsx;
@@ -668,6 +672,10 @@ type
     procedure SetFreezePanes(const aValue: string);
     procedure Shift(const aChange: TSheetChange);
     procedure RefuseChange(const aCode, aMessage: string);
+    procedure NotSet(const aCode, aWhere, aWhy: string); overload;
+    procedure NotSet(const aCode: string; const aRange: TRange; const aWhy: string); overload;
+    function TakesColor(const aRange: TRange; aValue: TColor; aDefault, aNone: boolean): boolean;
+    procedure TellOnce(const aCode: string; const aRange: TRange; const aMessage: string);
   public
     destructor Destroy; override;
 
@@ -695,7 +703,7 @@ type
     // Excel's Freeze Panes at a cell: the rows above it and the columns left of it stay put ('A2' - the first row, 'B1' - the
     // first column); '' or 'A1' unfreezes. A sheet with several views, or an opened sheet's panes, is not changed (an issue)
     property FreezePanes: string read GetFreezePanes write SetFreezePanes;
-    // Excel's Visible: hiding the last visible sheet raises EInvalidOpException, as in Excel; hiding the active one makes
+    // Excel's Visible: the last visible sheet stays so (a warning), Excel needs one; hiding the active one makes
     // the next visible sheet active
     property Visible: TSheetVisibility read GetVisible write SetVisible;
 
@@ -855,7 +863,7 @@ type
     // Excel's File > Info: title, author, dates (Save sets Modified when anything changed); the open file's, after an Open too
     property Properties: TWorkbookProperties read fProperties;
     // what a date written into an unformatted cell gets (a date with a time: DateTimeFormat); 'dd.mm.yyyy' shows so to
-    // every reader. EArgumentException for a code that is no date or one Excel would not open. Kept over Open
+    // every reader. A code that is no date, or one Excel would not open: a warning, not changed. Kept over Open
     property DateFormat: string index 0 read GetDateFormat write SetDateFormat;
     property DateTimeFormat: string index 1 read GetDateFormat write SetDateFormat;
     // what Insert and Delete do with an extension they do not know on the sheet they change: ueKeep - kept as read, its
@@ -884,13 +892,6 @@ const
 {$ENDREGION}
 
 {$REGION 'formats: colors, changes, the borders shown'}
-
-procedure CheckColor(aValue: TColor; aDefault, aNone: boolean);
-begin
-  if (aValue >= 0) and (aValue <= $FFFFFF) or aDefault and (aValue = clDefault) or aNone and (aValue = clNone) then
-    Exit;
-  raise EArgumentException.CreateFmt('Not a color Excel stores: $%.8X (RGB values, $000000 to $FFFFFF)', [aValue]);
-end;
 
 // a change of aAspects; their values set after
 function FormatChange(aAspects: TAspects): TFormatChange;
@@ -974,10 +975,11 @@ begin
     end;
 end;
 
-// an array as Excel takes it: its shape the range's (one dimension: a row)
-procedure TRange.CheckShape(const aArray: Variant);
+// an array as Excel takes it: its shape the range's (one dimension: a row). False: refused whole
+function TRange.HasShape(const aArray: Variant; const aCode: string): boolean;
 begin
-  var rows, columns: integer;
+  var rows: integer := 0;
+  var columns: integer := 0;
   if VarArrayDimCount(aArray) = 2 then
   begin
     rows := VarArrayHighBound(aArray, 1) - VarArrayLowBound(aArray, 1) + 1;
@@ -987,18 +989,21 @@ begin
   begin
     rows := 1;
     columns := VarArrayHighBound(aArray, 1) - VarArrayLowBound(aArray, 1) + 1;
-  end
-  else
-    raise EArgumentException.Create('An array for a range has one or two dimensions');
-  if (rows <> RowCount) or (columns <> ColumnCount) then
-    raise EArgumentException.CreateFmt('An array of %d x %d for %s (%d x %d)', [rows, columns, Address, RowCount, ColumnCount]);
+  end;
+  Result := (rows = RowCount) and (columns = ColumnCount);
+  if Result then
+    Exit;
+  var why: string := 'an array of one or two dimensions is taken';
+  if VarArrayDimCount(aArray) <= 2 then
+    why := Format('an array of %d x %d for %d x %d cells', [rows, columns, RowCount, ColumnCount]);
+  fSheet.fWorkbook.Tell(TIssueSeverity.isError, aCode, fSheet.fName + '!' + Address, why + ' - not written');
 end;
 
 procedure TRange.SetValue(const aValue: Variant);
 begin
   var isArray: boolean := VarIsArray(aValue);
-  if isArray then
-    CheckShape(aValue);
+  if isArray and not HasShape(aValue, 'Value') then
+    Exit;
   for var row := fTop to fBottom do
     for var column := fLeft to fRight do
       if isArray then
@@ -1048,6 +1053,17 @@ begin
   SetValue(aValue);
 end;
 
+// what As* cannot make of the first cell: its result is 0 or False
+procedure TRange.NotRead(const aText, aWhat, aResult: string);
+const
+  cShown = 50;
+begin
+  var text: string := aText;
+  if text.Length > cShown then
+    text := text.Substring(0, cShown) + '...';
+  fSheet.TellOnce('Conversion', fSheet.MakeRange(fTop, fLeft, fTop, fLeft), Format('"%s" is %s - read as %s', [text, aWhat, aResult]));
+end;
+
 function TRange.GetAsFloat: Double;
 begin
   var value: Variant;
@@ -1062,7 +1078,10 @@ begin
       Result := Ord(boolean(value));
   else
     if not TUtility.TryFloatFromText(string(value).Trim, Result) then
-      raise EConvertError.CreateFmt('%s holds "%s", not a number', [Address, string(value)]);
+    begin
+      Result := 0;
+      NotRead(string(value), 'not a number', '0');
+    end;
   end;
 end;
 
@@ -1075,7 +1094,10 @@ function TRange.GetAsInteger: Int64;
 begin
   var number: Double := GetAsFloat;
   if (number < -9.2233720368547758E18) or (number >= 9.2233720368547758E18) then
-    raise EConvertError.CreateFmt('%s holds %s, beyond an Int64', [Address, TUtility.FloatText(number, ftDouble)]);
+  begin
+    NotRead(TUtility.FloatText(number, ftDouble), 'beyond an Int64', '0');
+    number := 0;
+  end;
   Result := Round(number);
 end;
 
@@ -1096,7 +1118,10 @@ begin
       Result := VarToDateTime(value);
   else
     if not TryISO8601ToDate(string(value), Result, False) then
-      raise EConvertError.CreateFmt('%s holds "%s", not a date', [Address, string(value)]);
+    begin
+      Result := 0;
+      NotRead(string(value), 'not a date', '0');
+    end;
   end;
 end;
 
@@ -1121,7 +1146,10 @@ begin
     else if SameText(value, 'FALSE') then
       Result := False
     else
-      raise EConvertError.CreateFmt('%s holds "%s", not a Boolean', [Address, string(value)]);
+    begin
+      Result := False;
+      NotRead(string(value), 'not a Boolean', 'False');
+    end;
   end;
 end;
 
@@ -1157,7 +1185,8 @@ begin
   var text: string;
   if VarIsArray(aValue) then
   begin
-    CheckShape(aValue);
+    if not HasShape(aValue, 'Formula') then
+      Exit;
     for var row := fTop to fBottom do
       for var column := fLeft to fRight do
       begin
@@ -1284,7 +1313,8 @@ procedure TRange.BorderAround(aLineStyle: TLineStyle; aWeight: TBorderWeight; aC
 var
   change: TFormatChange;
 begin
-  CheckColor(aColor, True, False);
+  if not fSheet.TakesColor(Self, aColor, True, False) then
+    Exit;
   change := FormatChange(cBorderAspects);
   change.Line.LineStyle := aLineStyle;
   change.Line.Weight := aWeight;
@@ -1376,8 +1406,11 @@ end;
 procedure TRange.SetColumnWidth(aValue: Double);
 begin
   if IsNan(aValue) or (aValue < 0) or (aValue > cMaxColumnWidth) then
-    raise EArgumentOutOfRangeException.CreateFmt('A column width of %s: Excel''s are 0 to %d characters',
-      [TUtility.FloatText(aValue, ftDouble), cMaxColumnWidth]);
+  begin
+    fSheet.NotSet('ColumnWidth', Self, Format('a column width of %s: Excel''s are 0 to %d characters',
+      [TUtility.FloatText(aValue, ftDouble), cMaxColumnWidth]));
+    Exit;
+  end;
   // Excel writes a width of 0 (shown again, the default), where a row keeps its height
   fSheet.fStore.ApplyAxis(False, fLeft, fRight, AxisChange([axSize, axHidden], aValue, aValue = 0));
 end;
@@ -1396,17 +1429,24 @@ end;
 procedure TRange.SetRowHeight(aValue: Double);
 begin
   if IsNan(aValue) or (aValue < 0) or (aValue > cMaxRowHeight) then
-    raise EArgumentOutOfRangeException.CreateFmt('A row height of %s: Excel''s are 0 to %s points',
-      [TUtility.FloatText(aValue, ftDouble), TUtility.FloatText(cMaxRowHeight, ftDouble)]);
+  begin
+    fSheet.NotSet('RowHeight', Self, Format('a row height of %s: Excel''s are 0 to %s points',
+      [TUtility.FloatText(aValue, ftDouble), TUtility.FloatText(cMaxRowHeight, ftDouble)]));
+    Exit;
+  end;
   if aValue = 0 then // the height kept for when they are shown again
     fSheet.fStore.ApplyAxis(True, fTop, fBottom, AxisChange([axHidden], 0, True))
   else
     fSheet.fStore.ApplyAxis(True, fTop, fBottom, AxisChange([axSize, axHidden], aValue, False));
 end;
 
-// what Hidden reads and writes: the range's rows when it spans whole rows, else its whole columns
-procedure TRange.HiddenAxis(out aByRows: boolean; out aFirst, aLast: integer);
+const
+  cHiddenWhole = 'Hidden is for whole rows or columns (EntireRow.Hidden)';
+
+// what Hidden reads and writes: the range's rows when it spans whole rows, else its whole columns; False: neither
+function TRange.HiddenAxis(out aByRows: boolean; out aFirst, aLast: integer): boolean;
 begin
+  Result := True;
   aByRows := (fLeft = 1) and (fRight = TUtility.cMaxColumn);
   if aByRows then
   begin
@@ -1419,8 +1459,7 @@ begin
     aLast := fRight;
   end
   else
-    raise EInvalidOpException.CreateFmt('Hidden is for whole rows or columns, not %s: Range[''%s''].EntireRow.Hidden',
-      [Address, Address]);
+    Result := False;
 end;
 
 function TRange.GetHidden: boolean;
@@ -1429,7 +1468,11 @@ var
 begin
   var byRows: boolean;
   var first, last: integer;
-  HiddenAxis(byRows, first, last);
+  if not HiddenAxis(byRows, first, last) then
+  begin
+    fSheet.TellOnce('Hidden', Self, cHiddenWhole + ' - read as False');
+    Exit(False);
+  end;
   axis := fSheet.fStore.AxisOf(byRows, first);
   Result := axis.Hidden or (axis.Size = 0);
 end;
@@ -1438,7 +1481,11 @@ procedure TRange.SetHidden(aValue: boolean);
 begin
   var byRows: boolean;
   var first, last: integer;
-  HiddenAxis(byRows, first, last);
+  if not HiddenAxis(byRows, first, last) then
+  begin
+    fSheet.NotSet('Hidden', Self, cHiddenWhole);
+    Exit;
+  end;
   fSheet.fStore.ApplyAxis(byRows, first, last, AxisChange([axHidden], 0, aValue));
   if not aValue then
     for var index := first to last do
@@ -1558,7 +1605,10 @@ begin
   change := FormatChange([asFontName]);
   change.Value.FontName := aValue.Trim;
   if change.Value.FontName = '' then
-    raise EArgumentException.Create('A font needs a name');
+  begin
+    fSheet.NotSet('Font', fSheet.MakeRange(fTop, fLeft, fBottom, fRight), 'a font needs a name');
+    Exit;
+  end;
   Apply(change);
 end;
 
@@ -1572,8 +1622,11 @@ var
   change: TFormatChange;
 begin
   if IsNan(aValue) or (aValue < 1) or (aValue > 409) then
-    raise EArgumentOutOfRangeException.CreateFmt('A font size of %s: Excel''s are 1 to 409 points',
-      [TUtility.FloatText(aValue, ftDouble)]);
+  begin
+    fSheet.NotSet('Font', fSheet.MakeRange(fTop, fLeft, fBottom, fRight),
+      Format('a font size of %s: Excel''s are 1 to 409 points', [TUtility.FloatText(aValue, ftDouble)]));
+    Exit;
+  end;
   change := FormatChange([asFontSize]);
   change.Value.FontSize := aValue;
   Apply(change);
@@ -1588,7 +1641,8 @@ procedure TRangeFont.SetColor(aValue: TColor);
 var
   change: TFormatChange;
 begin
-  CheckColor(aValue, True, False);
+  if not fSheet.TakesColor(fSheet.MakeRange(fTop, fLeft, fBottom, fRight), aValue, True, False) then
+    Exit;
   change := FormatChange([asFontColor]);
   change.Value.FontColor := aValue;
   Apply(change);
@@ -1646,7 +1700,8 @@ procedure TRangeInterior.SetColor(aValue: TColor);
 var
   change: TFormatChange;
 begin
-  CheckColor(aValue, False, True);
+  if not fSheet.TakesColor(fSheet.MakeRange(fTop, fLeft, fBottom, fRight), aValue, False, True) then
+    Exit;
   change := FormatChange([asFillColor]);
   change.Value.FillColor := aValue;
   fSheet.ApplyStyle(fSheet.MakeRange(fTop, fLeft, fBottom, fRight), change);
@@ -1691,7 +1746,8 @@ procedure TRangeBorder.SetColor(aValue: TColor);
 var
   change: TFormatChange;
 begin
-  CheckColor(aValue, True, False);
+  if not fSheet.TakesColor(fSheet.MakeRange(fTop, fLeft, fBottom, fRight), aValue, True, False) then
+    Exit;
   change := FormatChange([asBorderColor]);
   change.Line.Color := aValue;
   fSheet.ApplyBorders(fSheet.MakeRange(fTop, fLeft, fBottom, fRight), fEdges, change);
@@ -1833,6 +1889,7 @@ end;
 
 destructor TWorksheet.Destroy;
 begin
+  fToldOnce.Free;
   fXlsx.Free;
   fStore.Free;
   inherited;
@@ -1918,7 +1975,10 @@ function TWorksheet.CheckFormula(aRow, aColumn: integer; const aFormula: Variant
 begin
   Result := False;
   if not VarIsStr(aFormula) then
-    raise EArgumentException.CreateFmt('A formula is a string, not a Variant of type %d', [VarType(aFormula)]);
+  begin
+    Refuse(aRow, aColumn, 'Formula', Format('a formula is a string, not a Variant of type %d', [VarType(aFormula)]));
+    Exit;
+  end;
   var why, unknown: string;
   if not ReadFormula(aRow, aColumn, aFormula, aText, why, unknown) then
     Refuse(aRow, aColumn, 'Formula', why)
@@ -2328,7 +2388,10 @@ begin
     if (i <> index) and (states[i] = svVisible) then
       Inc(visible);
   if (aValue <> svVisible) and (visible = 0) then
-    raise EInvalidOpException.CreateFmt('%s is the last visible sheet: Excel keeps one at least', [fName]);
+  begin
+    NotSet('Visible', fName, 'the last visible sheet: Excel keeps one at least');
+    Exit;
+  end;
   book.SetSheetState(fName, aValue);
   if aValue = svVisible then
     Exit;
@@ -2362,7 +2425,10 @@ begin
   begin
     var at: TArea;
     if not TArea.TryParse(aValue, at) or (at.Top <> at.Bottom) or (at.Left <> at.Right) then
-      raise EArgumentException.CreateFmt('FreezePanes takes a cell: "%s"', [aValue]);
+    begin
+      NotSet('FreezePanes', fName, Format('"%s" is not a cell', [aValue]));
+      Exit;
+    end;
     row := at.Top;
     column := at.Left;
   end;
@@ -2391,6 +2457,42 @@ procedure TWorksheet.RefuseChange(const aCode, aMessage: string);
 begin
   fWorkbook.Tell(TIssueSeverity.isError, aCode, fName, aMessage);
   raise EInvalidOpException.Create(aMessage);
+end;
+
+// a setting Excel would not take: a warning, it stays as it was
+procedure TWorksheet.NotSet(const aCode, aWhere, aWhy: string);
+begin
+  fWorkbook.Tell(TIssueSeverity.isWarning, aCode, aWhere, aWhy + ' - not changed');
+end;
+
+procedure TWorksheet.NotSet(const aCode: string; const aRange: TRange; const aWhy: string);
+begin
+  NotSet(aCode, fName + '!' + aRange.Address, aWhy);
+end;
+
+function TWorksheet.TakesColor(const aRange: TRange; aValue: TColor; aDefault, aNone: boolean): boolean;
+begin
+  Result := (aValue >= 0) and (aValue <= $FFFFFF) or aDefault and (aValue = clDefault) or aNone and (aValue = clNone);
+  if not Result then
+    NotSet('Color', aRange, Format('$%.8X is not a color Excel stores (RGB values, $000000 to $FFFFFF)', [aValue]));
+end;
+
+// a read's warning, once however often the cell is read; one whose OnIssue raised is told again
+procedure TWorksheet.TellOnce(const aCode: string; const aRange: TRange; const aMessage: string);
+begin
+  var where: string := fName + '!' + aRange.Address;
+  var key: string := where + ': ' + aMessage;
+  if fToldOnce = nil then
+    fToldOnce := TDictionary<string, boolean>.Create;
+  if fToldOnce.ContainsKey(key) then
+    Exit;
+  fToldOnce.Add(key, True); // before it is told: OnIssue may read the cell
+  try
+    fWorkbook.Tell(TIssueSeverity.isWarning, aCode, where, aMessage);
+  except
+    fToldOnce.Remove(key);
+    raise;
+  end;
 end;
 
 // Excel's Insert and Delete of rows or columns: the backend's run
@@ -2490,8 +2592,8 @@ begin
       else
         WriteText(aRow, aColumn, aValue, aTarget);
   else
-    raise EArgumentException.CreateFmt('A cell takes a number, a date, a string or a Boolean, not a Variant of type %d',
-      [VarType(aValue)]);
+    Refuse(aRow, aColumn, 'Value', Format('a cell takes a number, a date, a string or a Boolean, not a Variant of type %d',
+      [VarType(aValue)]));
   end;
 end;
 
@@ -2746,17 +2848,21 @@ end;
 procedure TTable.TColumn.WriteTotal(aValue: TTableTotal; const aText: string);
 begin
   if aValue = ttCustom then
-    raise EArgumentException.Create('ttCustom is only read: a total''s own formula is not written yet');
+  begin
+    fSheet.NotSet('TableTotal', Area(False), 'ttCustom is only read: a total''s own formula is not written yet');
+    Exit;
+  end;
   if (aValue <> ttNone) or (aText <> '') then
   begin
     var table: TTable;
     table.fSheet := fSheet;
     table.fId := fTable;
-    table.SetShowTotals(True);
+    if not table.ChangeTotals(True) then
+      Exit;
   end;
   var why: string := TXlsxTables.SetTotal(fSheet.fWorkbook.fBook, fSheet.fStore, fTable, fId, aValue, aText);
   if why <> '' then
-    fSheet.RefuseChange('TableTotal', Format('Total not set on %s: %s', [fSheet.fName, why]));
+    fSheet.NotSet('TableTotal', Area(False), why);
 end;
 
 procedure TTable.TColumn.SetTotal(aValue: TTableTotal);
@@ -2785,15 +2891,21 @@ begin
   var empty: boolean := fSheet.fStore.TableRows(table) = 0; // the rows added take the formula
   var shown: string := Format('%s[%s] of %s', [table.Name, GetName, fSheet.fName]);
   var text, why, unknown, code: string;
-  if (aValue <> '') and not fSheet.ReadFormula(body.fTop, body.fLeft, aValue, text, why, unknown) then
-    fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s', [shown, why]));
-  for var row := body.fTop to body.fBottom do
-    if fSheet.Blocker(row, body.fLeft, body, code, why) then
-      fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s is %s', [shown,
-        TUtility.CellName(row, body.fLeft), why]));
-  why := TXlsxTables.SetFormula(fSheet.fStore, fTable, fId, text);
+  if (aValue = '') or fSheet.ReadFormula(body.fTop, body.fLeft, aValue, text, why, unknown) then
+  begin
+    why := '';
+    for var row := body.fTop to body.fBottom do
+      if (why = '') and fSheet.Blocker(row, body.fLeft, body, code, why) then
+        why := TUtility.CellName(row, body.fLeft) + ' is ' + why;
+    if why = '' then
+      why := TXlsxTables.SetFormula(fSheet.fStore, fTable, fId, text);
+  end;
   if why <> '' then
-    fSheet.RefuseChange('TableFormula', Format('Formula of column %s not set: %s', [shown, why]));
+  begin
+    fSheet.fWorkbook.Tell(TIssueSeverity.isError, 'TableFormula', fSheet.fName + '!' + body.Address,
+      Format('formula of column %s: %s - not written', [shown, why]));
+    Exit;
+  end;
   if text = '' then
     body.ClearContents
   else
@@ -3113,8 +3225,13 @@ begin
   Result := table.DataBottom < table.Area.Bottom;
 end;
 
-// Excel moves what is under the table in its columns; Calcite moves whole sheet rows and warns when that moved more
 procedure TTable.SetShowTotals(aValue: boolean);
+begin
+  ChangeTotals(aValue);
+end;
+
+// Excel moves what is under the table in its columns; Calcite moves whole sheet rows and warns when that moved more
+function TTable.ChangeTotals(aValue: boolean): boolean;
 begin
   var table: TXlsxTable := fSheet.TableOf(fId);
   var shown: string := table.Name;
@@ -3129,8 +3246,9 @@ begin
   finally
     run.Free;
   end;
-  if why <> '' then
-    fSheet.RefuseChange('TableTotals', Format('Totals row of table %s of %s not changed: %s', [shown, fSheet.fName, why]));
+  Result := why = '';
+  if not Result then
+    fSheet.NotSet('TableTotals', GetRange, Format('the totals row of table %s: %s', [shown, why]));
   if beside <> '' then
     fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'TableTotals', Format('%s!%d:%d', [fSheet.fName, row, row]),
       Format('the totals row of table %s moved whole sheet rows: %s beside the table moved too (Excel moves only the ' +
@@ -3660,7 +3778,11 @@ begin
   if (why = '') and not IsDateCode(aValue) then
     why := 'no date in it';
   if why <> '' then
-    raise EArgumentException.CreateFmt('Not a date format Excel would open: "%s" (%s)', [aValue, why]);
+  begin
+    Tell(TIssueSeverity.isWarning, 'NumberFormat', '', Format('"%s" is not a date format Excel would open (%s) - not changed',
+      [aValue, why]));
+    Exit;
+  end;
   var local: string := LocalNotation(aValue);
   if local <> '' then
     Tell(TIssueSeverity.isWarning, 'NumberFormat', '', '"' + aValue + '": ' + local + ' - taken as it is');

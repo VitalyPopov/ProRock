@@ -149,8 +149,9 @@ output (a memo, `Writeln`) and `fFolder` the sample's folder.
     ```
 
 ??? example "Read values"
-    `AsString`, `AsFloat`, `AsInteger`, `AsDateTime`, `AsBoolean` read the first cell; `AsString` gives a number as invariant
-    text (1250.5) and a date as ISO 8601. `ValueType` tells a date from a number, as Excel keeps both as numbers.
+    `AsString`, `AsFloat`, `AsInteger`, `AsDateTime`, `AsBoolean` read the first cell; `AsString` gives a number as
+    invariant text (1250.5) and a date as ISO 8601. A text or an error (#N/A) read as a number is 0, and `Issues` names
+    the cell. `ValueType` tells a date from a number, as Excel keeps both as numbers.
 
     ```pascal
     for var row := 1 to sheet.UsedRange.LastRow do
@@ -443,11 +444,15 @@ How it reports:
 - `Open` and `Save` answer `False` and say why in `Error`: a file that is not there, open in Excel, not a workbook. They
   do not raise.
 - Calcite refuses a write Excel would refuse: the cell keeps its value, and `Workbook.Issues` gets an Error.
+- A setting Excel would not take (a row 500 points high, a font size of 0) is left as it was, with a warning in `Issues`.
+- `AsFloat`, `AsInteger`, `AsDateTime` and `AsBoolean` of a cell that holds something else give 0 or `False`, with one
+  warning a cell: one "n/a" does not stop an import. A total is then too low by that cell, so look at `Issues` after
+  reading; `Value` gives what the cell holds.
 - `Insert`, `Delete` and `Sheet.Delete` raise `EInvalidOpException` with nothing changed where Excel refuses (and list an
   Error too): your next addresses would be wrong otherwise.
 - `Workbook.Issues` keeps the newest 1000. `TWorkbook.MaxIssues` sets another number for every workbook (0: no limit),
   `Issues.Dropped` counts the older ones, and `OnIssue` gets every issue.
-- A programming mistake raises, as in a list: `Worksheets[9]` of three sheets, an address like `'B'`.
+- Asking for what is not there raises, as in a list: `Worksheets[9]` of three sheets, an address like `'B'`.
 
 ??? example "A refused write"
     ```pascal
