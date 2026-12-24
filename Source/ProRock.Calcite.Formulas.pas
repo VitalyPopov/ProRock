@@ -41,8 +41,17 @@ type
       aAcross, aAcross2: integer): boolean;
   end;
 
-// its references changed by aMap; False with aWhy: it does not read as pieces; aCells False: it reads and names no cell for sure
-function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string; out aCells: boolean): boolean;
+type
+  // a formula through a change
+  TShiftedFormula = record
+    Text: string; // as it was when it does not read
+    Why: string; // why it does not read
+    NamesCell: boolean; // False: it reads and names no cell for sure
+    BookNames: TArray<string>; // a sheet deleted: the names it went through that sheet for, the workbook's now (Total of [0]!Total)
+  end;
+
+// its references changed by aMap; False: it does not read as pieces
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aShifted: TShiftedFormula): boolean;
 
 // a formula as Excel fills it: False as ShiftFormula; aUnnamed: as a sort moves a row, the references with a sheet's name kept
 function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string;
@@ -1662,19 +1671,19 @@ begin
     aText := ReferenceText(now);
 end;
 
-function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aResult, aWhy: string; out aCells: boolean): boolean;
+function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aShifted: TShiftedFormula): boolean;
 var
   scanner: TFormulaScanner;
   token: TFormulaToken;
   output: TTextCopy;
 begin
-  aCells := False;
+  aShifted := Default(TShiftedFormula);
   scanner := TFormulaScanner.Create(aFormula);
   output.Start(aFormula);
   try
     while scanner.Next(token) do
     begin
-      aCells := aCells or (token.Kind = fkReference);
+      aShifted.NamesCell := aShifted.NamesCell or (token.Kind = fkReference);
       var change: TPrefixChange := TPrefixChange.pcSame;
       var prefix: string := '';
       var moved: string;
@@ -1697,7 +1706,10 @@ begin
             output.Replace(token.Start, token.Finish, moved);
         fkName, fkNumber, fkLogical:
           if change = TPrefixChange.pcGone then
+          begin
             output.Replace(token.Prefix, token.Start, '[0]!'); // the workbook's name then
+            aShifted.BookNames := aShifted.BookNames + [Copy(aFormula, token.Start, token.Finish - token.Start)];
+          end;
         fkError:
           if change = TPrefixChange.pcGone then
             output.Replace(token.Prefix, token.Start, '');
@@ -1708,13 +1720,13 @@ begin
             output.Replace(token.Start, token.Finish, '#REF!');
       end;
     end;
-    aWhy := scanner.Error;
-    Result := aWhy = '';
-    aCells := aCells or not Result;
+    aShifted.Why := scanner.Error;
+    Result := aShifted.Why = '';
+    aShifted.NamesCell := aShifted.NamesCell or not Result;
     if Result then
-      aResult := output.Done
+      aShifted.Text := output.Done
     else
-      aResult := aFormula;
+      aShifted.Text := aFormula;
   finally
     output.Builder.Free;
   end;

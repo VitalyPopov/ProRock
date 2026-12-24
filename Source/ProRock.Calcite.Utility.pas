@@ -329,10 +329,13 @@ var
     end;
   end;
 
-  procedure Add(const aName: string);
+  // a keyword (#All) is none; a column's own # is written '#
+  procedure AddName;
   begin
-    if (aName <> '') and (aName[1] <> '#') then
-      Result := Result + [aName.Trim];
+    var keyword: boolean := (i <= inner.Length) and (inner[i] = '#');
+    var column: string := Name;
+    if (column <> '') and not keyword then
+      Result := Result + [column];
   end;
 
 begin
@@ -343,14 +346,14 @@ begin
     i := 2;
   if (i > inner.Length) or (inner[i] <> '[') then
   begin // [Sales], [@Sales], [#Totals], []
-    Add(Name);
+    AddName;
     Exit;
   end;
   while i <= inner.Length do
     if inner[i] = '[' then
     begin
       Inc(i);
-      Add(Name);
+      AddName;
       Inc(i);
     end
     else

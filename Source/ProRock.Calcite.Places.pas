@@ -20,6 +20,8 @@ type
     fMap: TSheetMap;
     // the change deletes all of it, but its first row stays
     function KeepsFirst(const aChange: TSheetChange): boolean; virtual;
+    // the change leaves a header with no row under it
+    function LeftBare(const aChange: TSheetChange): boolean; virtual;
     procedure Move(aMap: TSheetMap); virtual;
     function Changed: boolean; virtual;
     function GetAddress: string; virtual;
@@ -88,6 +90,7 @@ type
     // its data rows take in the change's new ones, and with them a formula's range over all of them
     function TakesRows(const aChange: TSheetChange): boolean;
     function KeepsFirst(const aChange: TSheetChange): boolean; override;
+    function LeftBare(const aChange: TSheetChange): boolean; override;
     procedure Move(aMap: TSheetMap); override;
     function Changed: boolean; override;
     function GetBody: TArea;
@@ -128,6 +131,7 @@ type
     fWas, fNow: string;
     fMap: TFormulaMap;
     fNamesCell: boolean;
+    fBookNames: TArray<string>;
     // its text through aMap; False with aWhy: it does not read and may name the changed sheet
     function Move(const aMap: TFormulaMap; out aWhy: string): boolean; virtual;
   public
@@ -140,6 +144,8 @@ type
     function CellsNow(out aIndexes: TArray<integer>; out aCount: integer): boolean;
     // it names a cell, or does not read, or was not looked at; False: no change of lines that takes no table changes it
     property NamesCell: boolean read fNamesCell;
+    // a sheet deleted: the names it went through that sheet for, the workbook's now
+    property BookNames: TArray<string> read fBookNames;
   end;
 
   // a formula in a cell, which goes with it, and the area it fills when it is an array's or a shared one's
@@ -184,8 +190,7 @@ type
     procedure Add(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
     procedure Add(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
     // a filter's, a table's: told also when lines of it move or go and its address stays (one to the sheet's end)
-    procedure AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule); overload;
-    procedure AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule); overload;
+    procedure AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule);
     procedure AddTable(aItem: integer; const aTable: TJoinedPart);
     // a range over aTable's data; aWide: over all its columns
     procedure AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
@@ -211,8 +216,8 @@ type
     function GoneNames(aPlace: TPlace): TArray<string>; virtual;
     // its formulas were looked at, nothing moved yet; the change may still be refused
     procedure Looked; virtual;
-    // a sheet deleted alone: every feature's formulas were looked at; the changed ones' new texts
-    procedure AllLooked(const aTexts: TArray<string>); virtual;
+    // a sheet deleted alone: every feature's formulas were looked at; the BookNames of all but the defined names' own, each once
+    procedure AllLooked(const aBookNames: TArray<string>); virtual;
     // told once, before any address moves: FormulaMoved for each that changed
     procedure TellFormulas; virtual;
     // a formula whose text changed, from the last to the first
@@ -249,7 +254,10 @@ type
     // rows or columns move, or something is gone: the formulas are asked
     function Asks: boolean;
     procedure Enlist(aPlaces: TPlaces; const aSheet: string; aNames: boolean = False);
+    // a table loses all its rows: its first stays, the change one row shorter; refused when another table's header stands in that row
+    procedure KeepFirst;
     procedure StartPlaces;
+    procedure TellBookNames;
   public
     // aSheet: the changed sheet's name, as formulas write it
     constructor Create(const aChange: TSheetChange; const aSheet: string);
@@ -268,19 +276,22 @@ type
     function Refusal: string;
     // every feature's formulas, then their addresses, then every feature's Written from the last to the first
     procedure Apply;
-    // the changed formulas' new texts
-    function FormulasNow: TArray<string>;
     // where the changed sheet's rows and columns stand, borrowed: after Start, for the cells
     property Lines: TSheetMap read fMap;
   end;
 
 implementation
 
-uses System.SysUtils, System.Math;
+uses System.SysUtils, System.Math, System.Generics.Defaults;
 
 { TPlace }
 
 function TPlace.KeepsFirst(const aChange: TSheetChange): boolean;
+begin
+  Result := False;
+end;
+
+function TPlace.LeftBare(const aChange: TSheetChange): boolean;
 begin
   Result := False;
 end;
@@ -416,11 +427,16 @@ end;
 
 { TTablePlace }
 
-// under a shown header alone: Excel keeps a row there, deletes a table without one
-function TTablePlace.KeepsFirst(const aChange: TSheetChange): boolean;
+function TTablePlace.LeftBare(const aChange: TSheetChange): boolean;
 begin
   Result := aChange.ByRows and not aChange.Inserted and (fParts.DataTop > fParts.Top) and (fParts.DataTop <= fParts.DataBottom) and
     (aChange.First = fParts.DataTop) and (aChange.Last >= fParts.DataBottom);
+end;
+
+// under a shown header alone: Excel keeps a row there, deletes a table without one
+function TTablePlace.KeepsFirst(const aChange: TSheetChange): boolean;
+begin
+  Result := LeftBare(aChange);
   fEmptied := Result;
 end;
 
@@ -603,14 +619,6 @@ begin
   fItems.Add(place);
 end;
 
-procedure TPlaces.AddWithLines(aItem: integer; const aAddress: string; aRule: TAreaRule);
-begin
-  var next: integer := fItems.Count;
-  Add(aItem, aAddress, aRule);
-  if fItems.Count > next then
-    fItems[next].fByLines := True;
-end;
-
 procedure TPlaces.AddWithLines(aItem: integer; const aArea: TArea; aRule: TAreaRule);
 begin
   Add(aItem, aArea, aRule);
@@ -693,7 +701,7 @@ begin
   end;
 end;
 
-procedure TPlaces.AllLooked(const aTexts: TArray<string>);
+procedure TPlaces.AllLooked(const aBookNames: TArray<string>);
 begin
 end;
 
@@ -771,12 +779,15 @@ end;
 
 function TFormulaPlace.Move(const aMap: TFormulaMap; out aWhy: string): boolean;
 begin
-  var text: string;
-  Result := ShiftFormula(fWas, aMap, text, aWhy, fNamesCell);
+  var shifted: TShiftedFormula;
+  Result := ShiftFormula(fWas, aMap, shifted);
+  fNamesCell := shifted.NamesCell;
+  aWhy := shifted.Why;
   if not Result then
     Exit(not aMap.OnSheet and not TUtility.MayNameSheet(fWas, aMap.Sheet));
-  fNow := text;
-  if text <> fWas then
+  fNow := shifted.Text;
+  fBookNames := shifted.BookNames;
+  if fNow <> fWas then
     fMap := aMap;
 end;
 
@@ -878,18 +889,27 @@ begin
   Enlist(aPlaces, '', True);
 end;
 
-procedure TPlacesRun.StartPlaces;
+procedure TPlacesRun.KeepFirst;
 begin
   var keeps: boolean := False;
   for var feature: TFeature in fFeatures do
     for var place: TPlace in feature.Places.fItems do
       if place.KeepsFirst(fChange) then // TRAP: every place is asked, each remembers its answer
         keeps := True;
-  if keeps then
-  begin
-    Inc(fChange.First);
-    Dec(fChange.Count);
-  end;
+  if not keeps then
+    Exit;
+  Inc(fChange.First);
+  Dec(fChange.Count);
+  for var feature: TFeature in fFeatures do
+    for var place: TPlace in feature.Places.fItems do
+      if place.LeftBare(fChange) then
+        feature.Places.Refuse(Format('the table at %s would be left a header alone: a table beside it loses all its rows and keeps the ' +
+          'one that header is in. Delete one of the two tables first', [place.Address]));
+end;
+
+procedure TPlacesRun.StartPlaces;
+begin
+  KeepFirst;
   var joined: TArray<TJoinedPart> := nil;
   for var feature: TFeature in fFeatures do
     for var place: TPlace in feature.Places.fItems do
@@ -905,6 +925,22 @@ begin
       feature.Places.Before(place);
       fGoneNames := fGoneNames + feature.Places.GoneNames(place);
     end;
+end;
+
+procedure TPlacesRun.TellBookNames;
+begin
+  var names: TDictionary<string, boolean> := TDictionary<string, boolean>.Create(TIStringComparer.Ordinal); // each once
+  try
+    for var feature: TFeature in fFeatures do
+      if not feature.Names then
+        for var formula: TFormulaPlace in feature.Places.fFormulas do
+          for var name: string in formula.fBookNames do
+            names.AddOrSetValue(name, True);
+    for var feature: TFeature in fFeatures do
+      feature.Places.AllLooked(names.Keys.ToArray);
+  finally
+    names.Free;
+  end;
 end;
 
 function TPlacesRun.Start: TSheetChange;
@@ -926,11 +962,7 @@ begin
       feature.Places.Looked;
     end;
   if fFormulaMap.SheetGone then
-  begin
-    var texts: TArray<string> := FormulasNow;
-    for var feature: TFeature in fFeatures do
-      feature.Places.AllLooked(texts);
-  end;
+    TellBookNames;
   Result := fChange;
 end;
 
@@ -968,15 +1000,6 @@ begin
   finally
     written.Free;
   end;
-end;
-
-function TPlacesRun.FormulasNow: TArray<string>;
-begin
-  Result := nil;
-  for var feature: TFeature in fFeatures do
-    for var formula: TFormulaPlace in feature.Places.fFormulas do
-      if formula.fNow <> formula.fWas then
-        Result := Result + [formula.fNow];
 end;
 
 end.

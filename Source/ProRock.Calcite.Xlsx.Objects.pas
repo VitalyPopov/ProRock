@@ -55,6 +55,8 @@ type
     function Shift(const aInput: TTableInput): string;
     function SheetGone(const aMap: TFormulaMap): string;
     function TablesGone(const aMap: TFormulaMap): string;
+    // a run's end: every sheet but aGone finds its things anew, the workbook is told
+    procedure Changed(aGone: TXlsxWalkSheet = nil);
     // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
     function Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
   public
@@ -442,10 +444,12 @@ type
   private
     fKept: TArray<TDefinedNameCT>; // the sheet's local ones that become the workbook's
     function Names(aEdit: boolean): TDefinedNameCTList;
+    // the sheet's local ones among aNames, and those they go through
+    procedure Keep(const aNames: TArray<string>);
     procedure DropLocal;
   protected
     procedure ListFormulas; override;
-    procedure AllLooked(const aTexts: TArray<string>); override;
+    procedure AllLooked(const aBookNames: TArray<string>); override;
     procedure TellFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
@@ -1700,14 +1704,13 @@ end;
 // the table, or its columns that go: Sales, Sales[Q1]
 function TTablePlaces.GoneNames(aPlace: TPlace): TArray<string>;
 begin
-  var table: TTableE := fTable.Table;
   Result := nil;
   if aPlace.IsGone then
-    Result := [string(table.Name)]
+    Result := fTable.FormulaNames
   else
-    for var index: integer := 0 to table.TableColumns.TableColumn.Count - 1 do
+    for var index: integer := 0 to fTable.ColumnCount - 1 do
       if aPlace.ColumnNow(index) < 0 then
-        Result := Result + [table.Name + '[' + table.TableColumns.TableColumn[index].Name + ']'];
+        Result := Result + fTable.FormulaNames(index);
 end;
 
 function TTablePlaces.Refusal(aPlace: TPlace): string;
@@ -2566,31 +2569,39 @@ begin
       AddFormula(name, 0, DecodeText(name.XmlValue));
 end;
 
-// Data!Total became [0]!Total: the name goes on as the workbook's, refused when it has one of its own
-procedure TNamePlaces.AllLooked(const aTexts: TArray<string>);
+// Data!Total became [0]!Total: the name goes on as the workbook's, but one the workbook has already is read instead (Excel)
+procedure TNamePlaces.Keep(const aNames: TArray<string>);
 begin
-  var list: TDefinedNameCTList := Names(False);
-  if list = nil then
-    Exit;
-  var index: integer := fBook.SheetIndex(fName);
-  var text: string := string.Join(#10, aTexts);
-  var workbooks: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
-  try
-    for var name: TDefinedNameCT in list do
-      if not name.Present[@name.LocalSheetId] then
-        workbooks.Add(name.Name);
-    for var name: TDefinedNameCT in list do
-      if name.Present[@name.LocalSheetId] and (integer(name.LocalSheetId) = index) and
-        not string(name.Name).StartsWith('_xlnm.') and
-        TRegEx.IsMatch(text, '\[0\]!' + TRegEx.Escape(name.Name) + '(?![\w.?\\])', [roIgnoreCase]) then
-      begin
-        if workbooks.Contains(name.Name) then
-          Refuse(Format('its name %s, which a formula names, and the workbook''s of the same name: Calcite does not know ' +
-            'which Excel keeps', [string(name.Name)]));
-        fKept := fKept + [name];
-      end;
-  finally
-    workbooks.Free;
+  for var called: string in aNames do
+  begin
+    var found: TFormulaPlace := nil;
+    var has: boolean := called.StartsWith('_xlnm.', True);
+    for var formula: TFormulaPlace in Formulas do
+    begin
+      var name: TDefinedNameCT := TDefinedNameCT(formula.Owner);
+      if AnsiSameText(string(name.Name), called) then
+        if not name.Present[@name.LocalSheetId] then
+          has := True
+        else if integer(name.LocalSheetId) = fBook.SheetIndex(fName) then
+          found := formula;
+    end;
+    for var kept: TDefinedNameCT in fKept do
+      has := has or (found <> nil) and (kept = found.Owner);
+    if has or (found = nil) then
+      Continue;
+    fKept := fKept + [TDefinedNameCT(found.Owner)];
+    Keep(found.BookNames);
+  end;
+end;
+
+procedure TNamePlaces.AllLooked(const aBookNames: TArray<string>);
+begin
+  Keep(aBookNames);
+  for var formula: TFormulaPlace in Formulas do
+  begin
+    var name: TDefinedNameCT := TDefinedNameCT(formula.Owner);
+    if not name.Present[@name.LocalSheetId] or (integer(name.LocalSheetId) <> fBook.SheetIndex(fName)) then
+      Keep(formula.BookNames);
   end;
 end;
 
@@ -2914,7 +2925,7 @@ begin
   Result := nil;
   for var item: TXlsxTable in aStore.Tables do
     if item.Table <> nil then
-      Result := Result + [string(item.Table.Name)];
+      Result := Result + item.FormulaNames;
 end;
 
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
@@ -2946,8 +2957,15 @@ begin
   if Result <> '' then
     Exit;
   Handler<TPlacesHandler>.Apply;
+  Changed;
+end;
+
+// edited as objects; other sheets' shared formulas may be plain now
+procedure TXlsxRun.Changed(aGone: TXlsxWalkSheet);
+begin
   for var sheet: TXlsxWalkSheet in fSheets do
-    sheet.Store.Forget;
+    if sheet <> aGone then
+      sheet.Store.Forget;
   fBook.ValueChanged;
   fBook.FormulaChanged;
 end;
@@ -2970,10 +2988,7 @@ begin
     Handler<TRefusedElementsHandler>.Apply;
   end;
   places.Apply; // when nothing moves too: a table's kept row, its totals row in place
-  for var sheet: TXlsxWalkSheet in fSheets do // edited as objects; other sheets' shared formulas may be plain now
-    sheet.Store.Forget;
-  fBook.ValueChanged;
-  fBook.FormulaChanged;
+  Changed;
 end;
 
 // the same for a sheet deleted; its parts go last, what the places write is still reached through them
@@ -2987,11 +3002,7 @@ begin
     Exit;
   places.Apply;
   deleted.Apply;
-  fBook.ValueChanged;
-  fBook.FormulaChanged;
-  for var sheet: TXlsxWalkSheet in fSheets do
-    if sheet <> fSheet then
-      sheet.Store.Forget;
+  Changed(fSheet);
 end;
 
 function KnownKinds(const aKinds: array of TKnownKind): TArray<TKnownKind>;

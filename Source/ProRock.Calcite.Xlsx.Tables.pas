@@ -421,11 +421,7 @@ begin
   Result := ClearBlocker(aRun, aSheet, found.Area);
   if Result <> '' then
     Exit;
-  var gone: TArray<string> := [found.Name];
-  var stored: string := DecodeText(string(found.Table.Name));
-  if not AnsiSameText(stored, found.Name) then
-    gone := gone + [stored];
-  Result := aRun.DropTables(aSheet, gone);
+  Result := aRun.DropTables(aSheet, found.FormulaNames);
   if Result <> '' then
     Exit;
   store.RemoveTable(found);
