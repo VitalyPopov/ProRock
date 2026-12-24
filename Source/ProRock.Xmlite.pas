@@ -1096,48 +1096,60 @@ begin
 
   attributeValue := TReaderXmlite.ReadQuotedValueInPlace(aCursor);
 
-  var uri: string;
-  if attributePrefix.IsEmpty and Assigned(Meta.Xmlite.Namespace) then
-    // for unprefixed attributes parent's URI is used, as attributes do not inherit the default xmlns
-    uri := Meta.Xmlite.Namespace.Uri
-  else
-    uri := aXmlns[attributePrefix];
+  // a declaration is never a member's value; one character asked first, for speed
+  if (attributeStart^ = 'x') and ((attributePrefix = 'xmlns') or (attributeFullName = 'xmlns')) then
+  begin
+    if Meta.Xmlite.IsTXmlite and not attributePrefix.IsEmpty then
+      TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(attributeName, attributeValue);
+    Exit;
+  end;
 
-  var propertyData: TPropertyData := Meta.Xmlite.Attribute(uri, attributeName);
-  if propertyData = nil then
-    propertyData := Meta.Xmlite.Attribute('', attributeName);
+  var uri: string;
+  var propertyData: TPropertyData := nil;
+  if attributePrefix.IsEmpty then
+  begin
+    // for unprefixed attributes parent's URI is used, as attributes do not inherit the default xmlns
+    if Assigned(Meta.Xmlite.Namespace) then
+      uri := Meta.Xmlite.Namespace.Uri;
+    propertyData := Meta.Xmlite.Attribute(uri, attributeName);
+    if (propertyData = nil) and not uri.IsEmpty then
+      propertyData := Meta.Xmlite.Attribute('', attributeName);
+  end
+  else
+  begin
+    uri := aXmlns[attributePrefix];
+    if not uri.IsEmpty then // else it would match the plain attribute
+      propertyData := Meta.Xmlite.Attribute(uri, attributeName);
+  end;
   if (propertyData <> nil) and propertyData.TrySetValue(Self, attributeValue) then
     Exit;
 
-  if Meta.Xmlite.IsTXmlite and (attributePrefix = 'xmlns') and (propertyData = nil) then
-    TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(attributeName, attributeValue)
-  else if Meta.Xmlite.IsTXmlite then
-    if (attributePrefix <> 'xmlns') and (not attributePrefix.IsEmpty or (attributeName <> 'xmlns')) then // pass xmlns stuff
+  if Meta.Xmlite.IsTXmlite then
+  begin
+    TXmlite(Self).XmlAttributes.AddOrSetValue(attributeFullName, attributeValue);
+    if propertyData <> nil then // does not fit its type: kept as it came
     begin
-      TXmlite(Self).XmlAttributes.AddOrSetValue(attributeFullName, attributeValue);
-      if propertyData <> nil then // does not fit its type: kept as it came
-      begin
-        if TXmlite(Self).fXmlBadAttributes = nil then
-          TXmlite(Self).fXmlBadAttributes := TDictionary<string, TProperty>.Create;
-        TXmlite(Self).fXmlBadAttributes.AddOrSetValue(attributeFullName, propertyData);
-        ReadReport(attributeStart, TIssueSeverity.isWarning, 'BadValue', '', '%s=%s of <%s> does not fit its type: kept as read',
-          [attributeFullName, Quoted(attributeValue), aObjectName]);
-      end
-      else if uri <> TUtility.cXsiUri then
-        ReadReport(attributeStart, TIssueSeverity.isHint, 'UnknownAttribute', '%1:s %0:s',
-          '%0:s of <%1:s> is not in the schema: kept as read', [attributeFullName, aObjectName]);
-      // its prefix, and for xsi:type the value's (dcterms:W3CDTF) - declared again on write
-      if not attributePrefix.IsEmpty and not uri.IsEmpty then
-        TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(attributePrefix, uri);
-      if (uri = TUtility.cXsiUri) and (attributeName = 'type') and (attributeValue.IndexOf(':') > 0) then
-      begin
-        // declared prefixes only: xmlns[] falls back to the default namespace, for a value that is no QName too
-        var valuePrefix: string := attributeValue.Substring(0, attributeValue.IndexOf(':'));
-        var valueUri: string;
-        if aXmlns.TryGetValue(valuePrefix, valueUri) and not valueUri.IsEmpty then
-          TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(valuePrefix, valueUri);
-      end;
+      if TXmlite(Self).fXmlBadAttributes = nil then
+        TXmlite(Self).fXmlBadAttributes := TDictionary<string, TProperty>.Create;
+      TXmlite(Self).fXmlBadAttributes.AddOrSetValue(attributeFullName, propertyData);
+      ReadReport(attributeStart, TIssueSeverity.isWarning, 'BadValue', '', '%s=%s of <%s> does not fit its type: kept as read',
+        [attributeFullName, Quoted(attributeValue), aObjectName]);
+    end
+    else if uri <> TUtility.cXsiUri then
+      ReadReport(attributeStart, TIssueSeverity.isHint, 'UnknownAttribute', '%1:s %0:s',
+        '%0:s of <%1:s> is not in the schema: kept as read', [attributeFullName, aObjectName]);
+    // its prefix, and for xsi:type the value's (dcterms:W3CDTF) - declared again on write
+    if not attributePrefix.IsEmpty and not uri.IsEmpty then
+      TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(attributePrefix, uri);
+    if (uri = TUtility.cXsiUri) and (attributeName = 'type') and (attributeValue.IndexOf(':') > 0) then
+    begin
+      // declared prefixes only: xmlns[] falls back to the default namespace, for a value that is no QName too
+      var valuePrefix: string := attributeValue.Substring(0, attributeValue.IndexOf(':'));
+      var valueUri: string;
+      if aXmlns.TryGetValue(valuePrefix, valueUri) and not valueUri.IsEmpty then
+        TXmlite(Self).XmlAttributeNamespaces.AddOrSetValue(valuePrefix, valueUri);
     end;
+  end;
 end;
 
 // after a start tag: simpleContent's text as the value, or the text before the first child; False - the text ends (reported)
