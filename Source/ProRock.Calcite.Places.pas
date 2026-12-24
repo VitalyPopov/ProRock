@@ -133,6 +133,7 @@ type
     fWas, fNow: string;
     fMap: TFormulaMap;
     fNamesCell: boolean;
+    fLost: string; // a table's own delete takes it, a reference not the table's
     fBookNames: TArray<string>;
     // its text through aMap; False with aWhy: it does not read and may name the changed sheet
     function Move(const aMap: TFormulaMap; out aWhy: string): boolean; virtual;
@@ -181,7 +182,7 @@ type
     fItems: TObjectList<TPlace>;
     fFormulas: TObjectList<TFormulaPlace>;
     fWhy: string;
-    fUnread: string; // why a formula of its does not read
+    fFormulaWhy: string; // why one of its formulas refuses
     fTablesStay: boolean;
     fMap: TFormulaMap; // the change as its formulas take it
     // its formulas through aMap
@@ -205,6 +206,8 @@ type
     property Formulas: TObjectList<TFormulaPlace> read fFormulas;
     // in ListFormulas: rows or columns alone move, so one that names no cell needs no listing
     property TablesStay: boolean read fTablesStay;
+    // in ListFormulas: the change
+    property Change: TFormulaMap read fMap;
     // in ListFormulas: what is gone, a sheet or tables, changes a formula of the text, whatever lines move
     function NamesGone(const aText: string): boolean;
     // in TellFormulas: the text of a formula not listed through the change
@@ -221,6 +224,10 @@ type
     function Refusal(aPlace: TPlace): string; virtual;
     // what the formulas call what is gone of it (a table, its columns), for a place that changed
     function GoneNames(aPlace: TPlace): TArray<string>; virtual;
+    // where the item listed as aItem will stand, nil: not listed, another sheet's
+    function PlaceOf(aItem: integer): TPlace;
+    // nothing is left of it
+    function ItemGone(aItem: integer): boolean;
     // its formulas were looked at, nothing moved yet; the change may still be refused
     procedure Looked; virtual;
     // a sheet deleted alone: every feature's formulas were looked at; the BookNames of all but the defined names' own, each once
@@ -229,8 +236,10 @@ type
     procedure TellFormulas; virtual;
     // a formula whose text changed, from the last to the first
     procedure FormulaMoved(aFormula: TFormulaPlace); virtual;
-    // the refusal's words for one that does not read and may name the changed sheet
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; virtual;
+    // the refusal's words: which formula, then aWhat of it ('does not read: ...')
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; virtual;
+    // its owner goes with the lines deleted: it loses nothing then
+    function Goes(aFormula: TFormulaPlace): boolean; virtual;
     // told from the last item to the first, only of those that changed; TRAP: other features' addresses may still be the old ones
     procedure Moved(aPlace: TPlace); virtual;
     // nothing of it is left
@@ -701,18 +710,49 @@ procedure TPlaces.FormulaMoved(aFormula: TFormulaPlace);
 begin
 end;
 
-function TPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := Format('a formula that does not read: %s (%s)', [aWhy, aFormula.Was]);
+  Result := Format('a formula %s (%s)', [aWhat, aFormula.Was]);
 end;
+
+function TPlaces.PlaceOf(aItem: integer): TPlace;
+begin
+  for var place: TPlace in fItems do
+    if place.Item = aItem then
+      Exit(place);
+  Result := nil;
+end;
+
+function TPlaces.ItemGone(aItem: integer): boolean;
+begin
+  var place: TPlace := PlaceOf(aItem);
+  Result := (place <> nil) and place.IsGone;
+end;
+
+function TPlaces.Goes(aFormula: TFormulaPlace): boolean;
+begin
+  Result := False;
+end;
+
+const
+  cAlone = ', Calcite does not move the table''s cells alone yet';
 
 procedure TPlaces.Shift(const aMap: TFormulaMap);
 begin
   for var place: TFormulaPlace in fFormulas do
   begin
     var why: string;
-    if not place.Move(aMap, why) and (fUnread = '') then
-      fUnread := Unread(place, why);
+    var reads: boolean := place.Move(aMap, why);
+    if fFormulaWhy <> '' then
+      Continue;
+    if not reads then
+      fFormulaWhy := Say(place, 'does not read: ' + why)
+    else if (place.fLost <> '') and not Goes(place) then
+      if aMap.Lines.Change.ByRows then
+        fFormulaWhy := Say(place, Format('refers to %s beside the table: it would go with the whole sheet rows', [place.fLost]) + cAlone)
+      else
+        fFormulaWhy := Say(place, Format('refers to %s above or under the table: it would go with the whole sheet column',
+          [place.fLost]) + cAlone);
   end;
 end;
 
@@ -817,6 +857,7 @@ begin
     Exit(not aMap.OnSheet and not TUtility.MayNameSheet(fWas, aMap.Sheet));
   fNow := shifted.Text;
   fBookNames := shifted.BookNames;
+  fLost := shifted.Lost;
   if fNow <> fWas then
     fMap := aMap;
 end;
@@ -1012,8 +1053,8 @@ begin
     end;
   end;
   for var feature: TFeature in fFeatures do
-    if feature.Places.fUnread <> '' then
-      Exit(feature.Places.fUnread);
+    if feature.Places.fFormulaWhy <> '' then
+      Exit(feature.Places.fFormulaWhy);
 end;
 
 procedure TPlacesRun.Apply;

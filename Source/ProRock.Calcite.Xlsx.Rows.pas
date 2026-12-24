@@ -95,6 +95,7 @@ type
     // LookAtFormulas was here: a row still unread has formulas that may wait
     fLooked: boolean;
     fShared: TSharedFormulas;
+    fLoose: TLooseReferences;
     // a row read since the file took a formula that changed: no waiting text tells of it any more
     fSettled: boolean;
     // where the waiting formulas' ranges end at most, on any sheet, in the file's numbers
@@ -208,6 +209,8 @@ type
     procedure LookAtFormulas;
     // the waiting ones of which aAsked wants one read, nil: all; TRAP: not the shared ones (SettleShared)
     procedure ReadFormulas(const aAsked: TFormulaTest = nil);
+    // the same for those of which aMap, a table's own delete, takes a reference that is not the table's
+    procedure ReadLosing(const aMap: TFormulaMap);
     // the end of the shared ones' wait: their rows read, their texts as they are now; False: none changed
     function SettleShared: boolean;
     property Shared: TSharedFormulas read fShared;
@@ -689,6 +692,7 @@ begin
   fBehind := TList<TRowCT>.Create;
   fListedFor := cNone;
   fLines := TSheetMap.Create;
+  fLoose := TLooseReferences.Create;
   fColumns.Bands := fLines.Columns;
   fColumns.StyleOf := ColumnStyle;
   fBands := fLines.Rows;
@@ -699,6 +703,7 @@ destructor TXlsxRows.Destroy;
 begin
   fShared.Free;
   fBehind.Free;
+  fLoose.Free;
   fLines.Free;
   inherited;
 end;
@@ -718,6 +723,7 @@ begin
   fLines.Clear;
   fFit := False;
   fLooked := False;
+  fLoose.Clear;
   fLastRow := 0;
   fLastColumn := 0;
   fShared.Clear;
@@ -1191,6 +1197,45 @@ begin
   for var index: integer := 0 to Count - 1 do
     if FormulaWaits(index) and Asked(index) then
       Read(index);
+end;
+
+procedure TXlsxRows.ReadLosing(const aMap: TFormulaMap);
+
+  // the plain formulas of a waiting row: added to fLoose; aAsk: one loses a reference
+  function Told(aIndex: integer; aAsk: boolean): boolean;
+  begin
+    Result := False;
+    var text: PChar;
+    var size: integer;
+    if not FormulaWaits(aIndex) or not Self.Text(aIndex, text, size) then
+      Exit;
+    var walk: TFormulaPeek;
+    var formula: TPeekFormula;
+    walk.Start(text, size);
+    while not Result and (walk.Next(formula) = pkCell) do
+      if formula.Kind = stcftNormal then
+        if aAsk then
+        begin
+          var now: string := FormulaNow(DecodeText(formula.Text));
+          Result := MayLose(now, now, aMap);
+        end
+        else
+          fLoose.Add(DecodeText(formula.Text), aMap);
+  end;
+
+begin
+  var lines: TSheetMap := fLines;
+  if not aMap.OnSheet then
+    lines := fFormulas.LinesFor(aMap.Sheet);
+  if lines = nil then
+    Exit;
+  if not fLoose.Found(aMap, lines) then
+    for var index: integer := 0 to Count - 1 do
+      Told(index, False);
+  if fLoose.MayGo(aMap, lines) then
+    for var index: integer := 0 to Count - 1 do
+      if Told(index, True) then
+        Read(index);
 end;
 
 function TXlsxRows.LastNamed(aByRows: boolean): integer;

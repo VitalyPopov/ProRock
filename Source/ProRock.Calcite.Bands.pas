@@ -176,6 +176,10 @@ type
     function Aside(const aArea: TArea): boolean;
     // lines of aFirst..aLast deleted, or new ones between them
     function Cuts(aFirst, aLast: integer): boolean;
+    // a table's own delete: what goes with the whole lines but is not the table's must not be lost
+    function Guards: boolean;
+    // all of aArea goes so, no cell of it the table's
+    function Loses(const aArea: TArea): boolean;
   end;
 
   // a sheet's rows and columns: every address in the file as it is now
@@ -931,6 +935,20 @@ begin
     Result := (First > aFirst) and (First <= aLast)
   else
     Result := (First <= aLast) and (First + Count > aFirst);
+end;
+
+function TSheetChange.Guards: boolean;
+begin
+  Result := not Inserted and (Count > 0) and (Table.Right > 0);
+end;
+
+function TSheetChange.Loses(const aArea: TArea): boolean;
+begin
+  if ByRows then
+    Result := (aArea.Top >= First) and (aArea.Bottom <= Last) and ((aArea.Right < Table.Left) or (aArea.Left > Table.Right))
+  else
+    Result := (aArea.Left >= First) and (aArea.Right <= Last) and ((aArea.Bottom < Table.Top) or (aArea.Top > Table.Bottom));
+  Result := Result and Guards;
 end;
 
 end.

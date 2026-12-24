@@ -134,7 +134,7 @@ type
     procedure ListFormulas; override;
     procedure Looked; override;
     procedure TellFormulas; override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
   public
     constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
@@ -156,7 +156,8 @@ type
     procedure List; override;
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
+    function Goes(aFormula: TFormulaPlace): boolean; override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
@@ -169,7 +170,8 @@ type
     procedure List; override;
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
+    function Goes(aFormula: TFormulaPlace): boolean; override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
     procedure Written; override;
@@ -285,7 +287,8 @@ type
     procedure List; override;
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
+    function Goes(aFormula: TFormulaPlace): boolean; override;
     function GoneNames(aPlace: TPlace): TArray<string>; override;
     function Refusal(aPlace: TPlace): string; override;
     procedure Moved(aPlace: TPlace); override;
@@ -413,7 +416,7 @@ type
   protected
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
   public
     class function Reach: TFormulaReach; override;
   end;
@@ -426,7 +429,7 @@ type
   protected
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
   public
     class function Reach: TFormulaReach; override;
   end;
@@ -442,7 +445,7 @@ type
     procedure AllLooked(const aBookNames: TArray<string>); override;
     procedure TellFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
-    function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
   end;
 
 const
@@ -880,9 +883,9 @@ begin
 end;
 
 // aWhere: the cell, or the address of what it is a rule of
-function UnreadAt(const aSheet, aWhere, aWhy: string): string;
+function SaidAt(const aSheet, aWhere, aWhat: string): string;
 begin
-  Result := Format('the formula of %s!%s does not read: %s', [aSheet, aWhere, aWhy]);
+  Result := Format('the formula of %s!%s %s', [aSheet, aWhere, aWhat]);
 end;
 
 procedure TXlsxPlaces.TakeInput(const aInput: TTableInput);
@@ -914,6 +917,8 @@ begin
   rows.LookAtFormulas;
   if not TablesStay then
     fStore.ReadFormulas(NamesGone);
+  if (Change.Lines <> nil) and Change.Lines.Change.Guards then
+    fStore.ReadLosing(Change);
   for var row: TGridRow in rows.FormulaRows(TablesStay) do
   begin
     var plain: boolean := True;
@@ -956,9 +961,9 @@ begin
       rows.FoundNoCell(row);
 end;
 
-function TCellFormulaPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TCellFormulaPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := UnreadAt(fName, TCellFormulaPlace(aFormula).Cell, aWhy);
+  Result := SaidAt(fName, TCellFormulaPlace(aFormula).Cell, aWhat);
 end;
 
 // a formula of its own; a dynamic array is spilled again from its cell, as large as before
@@ -1124,12 +1129,21 @@ begin
   TCfRuleCT(aFormula.Owner).Formula[aFormula.Item] := EncodeText(aFormula.Now);
 end;
 
-function TFormattingPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TFormattingPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
   Result := '';
   for var formatting: TConditionalFormattingCT in fStore.Objects(False).ConditionalFormatting do
     if formatting.CfRule.Contains(TCfRuleCT(aFormula.Owner)) then
-      Result := UnreadAt(fName, formatting.Sqref, aWhy);
+      Result := SaidAt(fName, formatting.Sqref, aWhat);
+end;
+
+function TFormattingPlaces.Goes(aFormula: TFormulaPlace): boolean;
+begin
+  var formats: TConditionalFormattingCTList := fStore.Objects(False).ConditionalFormatting;
+  Result := False;
+  for var index: integer := 0 to formats.Count - 1 do
+    if formats[index].CfRule.Contains(TCfRuleCT(aFormula.Owner)) then
+      Result := ItemGone(index);
 end;
 
 procedure TFormattingPlaces.Moved(aPlace: TPlace);
@@ -1172,9 +1186,14 @@ begin
     TDataValidationCT(aFormula.Owner).Formula2 := EncodeText(aFormula.Now);
 end;
 
-function TValidationPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TValidationPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := UnreadAt(fName, TDataValidationCT(aFormula.Owner).Sqref, aWhy);
+  Result := SaidAt(fName, TDataValidationCT(aFormula.Owner).Sqref, aWhat);
+end;
+
+function TValidationPlaces.Goes(aFormula: TFormulaPlace): boolean;
+begin
+  Result := ItemGone(fStore.Objects(False).DataValidations.DataValidation.IndexOf(TDataValidationCT(aFormula.Owner)));
 end;
 
 procedure TValidationPlaces.Moved(aPlace: TPlace);
@@ -1649,9 +1668,22 @@ begin
   TTableFormulaCT(aFormula.Owner).XmlValue := EncodeText(aFormula.Now);
 end;
 
-function TTablePlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TTablePlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := Format('a formula of the table %s does not read: %s', [fTable.Part, aWhy]);
+  Result := Format('a formula of the table %s %s', [fTable.Part, aWhat]);
+end;
+
+function TTablePlaces.Goes(aFormula: TFormulaPlace): boolean;
+begin
+  var place: TPlace := PlaceOf(0);
+  Result := False;
+  if place = nil then // another sheet's table
+    Exit;
+  var columns: TTableColumnCTList := fTable.Table.TableColumns.TableColumn;
+  for var index: integer := 0 to columns.Count - 1 do
+    if columns[index].IsPresent('CalculatedColumnFormula') and (columns[index].CalculatedColumnFormula = aFormula.Owner) or
+      columns[index].IsPresent('TotalsRowFormula') and (columns[index].TotalsRowFormula = aFormula.Owner) then
+      Result := place.IsGone or (place.ColumnNow(index) < 0);
 end;
 
 // the table, or its columns that go: Sales, Sales[Q1]
@@ -2408,9 +2440,9 @@ begin
   WriteKept(fSites[aFormula.Item], aFormula.Now);
 end;
 
-function TExtensionPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TExtensionPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := Format('a formula of %s''s extensions does not read: %s (%s)', [fName, aWhy, aFormula.Was]);
+  Result := Format('a formula of %s''s extensions %s (%s)', [fName, aWhat, aFormula.Was]);
 end;
 
 class function TChartPlaces.Reach: TFormulaReach;
@@ -2517,13 +2549,13 @@ begin
     TMultiLvlStrRefCT(site.Owner).F := aFormula.Now;
 end;
 
-function TChartPlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TChartPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
   var part: string := fSites[aFormula.Item].Part;
   if fSites[aFormula.Item].Index >= 0 then
-    Result := Format('a formula of the chart %s does not read: %s (%s)', [part, aWhy, aFormula.Was])
+    Result := Format('a formula of the chart %s %s (%s)', [part, aWhat, aFormula.Was])
   else
-    Result := Format('the formula %s of the chart %s does not read: %s', [aFormula.Was, part, aWhy]);
+    Result := Format('the formula %s of the chart %s %s', [aFormula.Was, part, aWhat]);
 end;
 
 // nil: the workbook has none
@@ -2624,9 +2656,9 @@ begin
   TDefinedNameCT(aFormula.Owner).XmlValue := EncodeText(aFormula.Now);
 end;
 
-function TNamePlaces.Unread(aFormula: TFormulaPlace; const aWhy: string): string;
+function TNamePlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
-  Result := Format('the defined name %s does not read: %s', [TDefinedNameCT(aFormula.Owner).Name, aWhy]);
+  Result := Format('the defined name %s %s', [TDefinedNameCT(aFormula.Owner).Name, aWhat]);
 end;
 
 class function TXlsxKinds.OnSheet(aStore: TXlsxSheet; aKind: TXlsxPlacesClass): boolean;

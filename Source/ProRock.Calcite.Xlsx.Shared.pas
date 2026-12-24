@@ -4,7 +4,8 @@
 
 interface
 
-uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
+uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands,
+  ProRock.Calcite.Formulas;
 
 type
   // whether a formula of the file is asked for
@@ -49,6 +50,8 @@ type
     function Holds(aIndex: cardinal; aRow, aColumn: integer): boolean;
     // aTest wants one, nil: all
     function Asked(const aTest: TFormulaTest): boolean;
+    // aMap, a table's own delete, may take a reference of one that is not the table's
+    function MayLose(const aMap: TFormulaMap): boolean;
     // the end of the wait, aCells are all that are left: written as they are now, aShare False: each a text of its own;
     // aFirsts: the rows of the first cells written; False: none changed
     function Settle(const aCells: TArray<TSharedCell>; aShare: boolean; out aFirsts: TArray<integer>): boolean;
@@ -61,7 +64,7 @@ function WriteSharedCells(const aCells: TArray<TSharedCell>; const aArea: TArea)
 
 implementation
 
-uses System.SysUtils, System.Math, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx;
+uses System.SysUtils, System.Math, ProRock.Calcite.Xlsx;
 
 const
   cGone = '#REF!';
@@ -208,6 +211,16 @@ begin
     Exit;
   for var group: TGroup in fGroups.Values do
     if aTest(group.Text) then
+      Exit(True);
+end;
+
+function TSharedFormulas.MayLose(const aMap: TFormulaMap): boolean;
+begin
+  Result := False;
+  if not fWait then
+    Exit;
+  for var group: TGroup in fGroups.Values do
+    if ProRock.Calcite.Formulas.MayLose(fNow(group.Text), fNow(Filled(group, group.Area.Bottom, group.Area.Right)), aMap) then
       Exit(True);
 end;
 

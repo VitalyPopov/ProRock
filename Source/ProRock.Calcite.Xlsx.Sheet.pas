@@ -6,7 +6,7 @@ interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
   ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
-  ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared;
+  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared;
 
 type
   // the areas Excel writes only by their own rules; akSpill: a dynamic array's, akTableRow: a table's header and totals rows
@@ -103,6 +103,8 @@ type
 
     // the waiting formulas of which aAsked wants one read, the shared ones all then; nil: all
     procedure ReadFormulas(const aAsked: TFormulaTest = nil);
+    // the waiting ones of which aMap, a table's own delete, takes a reference that is not the table's
+    procedure ReadLosing(const aMap: TFormulaMap);
     // every move of its rows and columns since the file, borrowed
     function Lines: TSheetMap;
 
@@ -209,7 +211,7 @@ function IsBare(aObject: TXmlite; const aProperties: array of string): boolean;
 
 implementation
 
-uses System.Math, System.Variants, System.TypInfo, System.Generics.Defaults, ProRock.Calcite.Formulas;
+uses System.Math, System.Variants, System.TypInfo, System.Generics.Defaults;
 
 const
   // in points: a sheet's rows without a height of their own and no default in the file
@@ -320,6 +322,13 @@ begin
   if RowList(False).Shared.Asked(aAsked) then
     SettleShared;
   fRows.ReadFormulas(aAsked);
+end;
+
+procedure TXlsxSheet.ReadLosing(const aMap: TFormulaMap);
+begin
+  if RowList(False).Shared.MayLose(aMap) then
+    SettleShared;
+  fRows.ReadLosing(aMap);
 end;
 
 procedure TXlsxSheet.Saving;

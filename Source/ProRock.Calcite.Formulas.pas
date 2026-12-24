@@ -4,7 +4,7 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Bands;
+uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
 
 // Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file
 function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string): boolean;
@@ -53,7 +53,31 @@ type
     Text: string; // as it was when it does not read
     Why: string; // why it does not read
     NamesCell: boolean; // False: it reads and names no cell for sure
+    Lost: string; // a table's own delete: the first reference it takes that is not the table's, as written, '' none
     BookNames: TArray<string>; // a sheet deleted: the names it went through that sheet for, the workbook's now (Total of [0]!Total)
+  end;
+
+  // a sheet's waiting formulas for a table's own deletes: where the references stand that one may take, found once, in the file's numbers
+  TLooseReferences = class
+  private type
+    TSpan = record
+      First, Last: integer;
+    end;
+  private
+    fFound, fByRows: boolean;
+    fSheet: string;
+    fAcrossFirst, fAcrossLast: integer; // the table's, across the lines deleted
+    fSpans: TList<TSpan>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    // other formulas wait, or other lines are the file's
+    procedure Clear;
+    // for the table of aMap's change, aLines: its sheet's since the file; False: Add each formula first
+    function Found(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
+    procedure Add(const aFormula: string; const aMap: TFormulaMap);
+    // False: the change takes none of them for sure
+    function MayGo(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
   end;
 
   // a workbook's formulas in rows without objects yet: they stay as the file has them, every sheet's moves since are asked for them
@@ -63,8 +87,9 @@ type
     fOwn: TSheetMap;
     fMoved: boolean;
     fChange: integer;
-    function LinesFor(const aSheet: string): TSheetMap;
   public
+    // a sheet's lines since the file, '' the asking formula's own
+    function LinesFor(const aSheet: string): TSheetMap;
     // a formula of the file, on a sheet of aOwn's lines, as it is now
     function Now(const aText: string; aOwn: TSheetMap): string;
     // a sheet's lines moved
@@ -81,6 +106,9 @@ type
 
 // its references changed by aMap; False: it does not read as pieces
 function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aShifted: TShiftedFormula): boolean;
+
+// aMap, a table's own delete, may take a reference that is not the table's from a formula filled from aFirst to aLast (one alone: the same)
+function MayLose(const aFirst, aLast: string; const aMap: TFormulaMap): boolean;
 
 // a formula as Excel fills it: False as ShiftFormula; aUnnamed: as a sort moves a row, the references with a sheet's name kept
 function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string;
@@ -106,7 +134,7 @@ function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableCol
 
 implementation
 
-uses System.SysUtils, System.Math, System.Character, System.Generics.Collections, System.Generics.Defaults;
+uses System.SysUtils, System.Math, System.Character, System.Generics.Defaults;
 
 type
   // one of Excel's functions: its argument counts, its stored prefix, the arguments that must be references, whether it may give one
@@ -1718,6 +1746,28 @@ begin
     aText := ReferenceText(now);
 end;
 
+// the cells of a reference, whole rows' and columns' too
+function CellsOf(const aReference: TReference): TArea;
+begin
+  Result := TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn);
+  var last: TReference := aReference;
+  if not aReference.Range then
+  begin
+    last.Row2 := aReference.Row;
+    last.Column2 := aReference.Column;
+  end;
+  if aReference.Kind <> TReferenceKind.rkColumn then
+  begin
+    Result.Top := Min(last.Row, last.Row2);
+    Result.Bottom := Max(last.Row, last.Row2);
+  end;
+  if aReference.Kind <> TReferenceKind.rkRow then
+  begin
+    Result.Left := Min(last.Column, last.Column2);
+    Result.Right := Max(last.Column, last.Column2);
+  end;
+end;
+
 function ShiftFormula(const aFormula: string; const aMap: TFormulaMap; out aShifted: TShiftedFormula): boolean;
 var
   scanner: TFormulaScanner;
@@ -1751,7 +1801,11 @@ begin
             if lines = nil then
               Continue;
             if not aMap.Map(lines, token.Reference, moved) then
-              output.Replace(token.Start, token.Finish, '#REF!')
+            begin
+              output.Replace(token.Start, token.Finish, '#REF!');
+              if (aShifted.Lost = '') and lines.Change.Loses(CellsOf(token.Reference)) then
+                aShifted.Lost := Copy(aFormula, token.Start, token.Finish - token.Start);
+            end
             else if (moved <> '') and not IsWord(aFormula, token.Start, token.Finish, moved) then
               output.Replace(token.Start, token.Finish, moved);
           end;
@@ -1781,6 +1835,45 @@ begin
   finally
     output.Builder.Free;
   end;
+end;
+
+// what LinesFor takes
+function PrefixOf(const aFormula: string; const aToken: TFormulaToken): string;
+begin
+  Result := '';
+  if aToken.Prefix > 0 then
+    Result := Copy(aFormula, aToken.Prefix, aToken.Bang - aToken.Prefix);
+end;
+
+function MayLose(const aFirst, aLast: string; const aMap: TFormulaMap): boolean;
+var
+  scanner, scanner2: TFormulaScanner;
+  token, token2: TFormulaToken;
+begin
+  if aFirst = aLast then
+  begin
+    var shifted: TShiftedFormula;
+    ShiftFormula(aFirst, aMap, shifted);
+    Exit(shifted.Lost <> '');
+  end;
+  var change: TSheetChange := aMap.Lines.Change;
+  scanner := TFormulaScanner.Create(aFirst);
+  scanner2 := TFormulaScanner.Create(aLast);
+  while scanner.Next(token) do
+  begin
+    if not scanner2.Next(token2) or (token.Kind <> token2.Kind) then // one end lost its reference before
+      Exit(True);
+    if (token.Kind <> fkReference) or (aMap.LinesFor(PrefixOf(aFirst, token)) = nil) then
+      Continue;
+    var cells: TArea := CellsOf(token.Reference);
+    var cells2: TArea := CellsOf(token2.Reference);
+    cells := TArea.Make(Min(cells.Top, cells2.Top), Min(cells.Left, cells2.Left), Max(cells.Bottom, cells2.Bottom),
+      Max(cells.Right, cells2.Right));
+    if change.Aside(cells) and (change.ByRows and change.Cuts(cells.Top, cells.Bottom) or
+      not change.ByRows and change.Cuts(cells.Left, cells.Right)) then
+      Exit(True);
+  end;
+  Result := False;
 end;
 
 function FillFormula(const aFormula: string; aRows, aColumns: integer; out aResult, aWhy: string; aUnnamed: boolean): boolean;
@@ -1858,6 +1951,95 @@ begin
       Exit(False);
   end;
   Result := scanner.Error = '';
+end;
+
+{ TLooseReferences }
+
+constructor TLooseReferences.Create;
+begin
+  inherited;
+  fSpans := TList<TSpan>.Create;
+end;
+
+destructor TLooseReferences.Destroy;
+begin
+  fSpans.Free;
+  inherited;
+end;
+
+procedure TLooseReferences.Clear;
+begin
+  fFound := False;
+  fSpans.Clear;
+end;
+
+function TLooseReferences.Found(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
+begin
+  var change: TSheetChange := aMap.Lines.Change;
+  var across: TBandMap := aLines.Rows;
+  var first: integer := change.Table.Top;
+  var last: integer := change.Table.Bottom;
+  if change.ByRows then
+  begin
+    across := aLines.Columns;
+    first := change.Table.Left;
+    last := change.Table.Right;
+  end;
+  // the file's own lines of the table, First after Last: all are new
+  first := across.Below(first);
+  last := across.Source(last);
+  Result := fFound and (fByRows = change.ByRows) and (fAcrossFirst = first) and (fAcrossLast = last) and (fSheet = aMap.Sheet);
+  if Result then
+    Exit;
+  Clear;
+  fFound := True;
+  fByRows := change.ByRows;
+  fSheet := aMap.Sheet;
+  fAcrossFirst := first;
+  fAcrossLast := last;
+end;
+
+procedure TLooseReferences.Add(const aFormula: string; const aMap: TFormulaMap);
+var
+  scanner: TFormulaScanner;
+  token: TFormulaToken;
+begin
+  scanner := TFormulaScanner.Create(aFormula);
+  while scanner.Next(token) do
+  begin
+    if (token.Kind <> fkReference) or (aMap.LinesFor(PrefixOf(aFormula, token)) = nil) then
+      Continue;
+    var cells: TArea := CellsOf(token.Reference);
+    var span: TSpan;
+    span.First := cells.Left;
+    span.Last := cells.Right;
+    var first: integer := cells.Top;
+    var last: integer := cells.Bottom;
+    if fByRows then
+    begin
+      span.First := cells.Top;
+      span.Last := cells.Bottom;
+      first := cells.Left;
+      last := cells.Right;
+    end;
+    if (fAcrossFirst > fAcrossLast) or (last < fAcrossFirst) or (first > fAcrossLast) then
+      fSpans.Add(span);
+  end;
+end;
+
+function TLooseReferences.MayGo(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
+begin
+  var change: TSheetChange := aMap.Lines.Change;
+  var along: TBandMap := aLines.Columns;
+  if fByRows then
+    along := aLines.Rows;
+  // those deleted before beside them too: a range may have lost its other lines
+  var first: integer := along.Source(change.First - 1) + 1;
+  var last: integer := along.Below(change.Last + 1) - 1;
+  Result := False;
+  for var index: integer := 0 to fSpans.Count - 1 do
+    if (fSpans.List[index].First >= first) and (fSpans.List[index].Last <= last) then
+      Exit(True);
 end;
 
 { TWaitingFormulas }
