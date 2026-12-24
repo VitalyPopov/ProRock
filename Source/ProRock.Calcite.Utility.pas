@@ -344,7 +344,10 @@ begin
   i := 1;
   if inner.StartsWith('@') then
     i := 2;
-  if (i > inner.Length) or (inner[i] <> '[') then
+  var first: integer := i;
+  while (first <= inner.Length) and (inner[first] = ' ') do
+    Inc(first);
+  if (first > inner.Length) or (inner[first] <> '[') then
   begin // [Sales], [@Sales], [#Totals], []
     AddName;
     Exit;

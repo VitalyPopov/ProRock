@@ -444,8 +444,6 @@ type
   private
     fKept: TArray<TDefinedNameCT>; // the sheet's local ones that become the workbook's
     function Names(aEdit: boolean): TDefinedNameCTList;
-    // the sheet's local ones among aNames, and those they go through
-    procedure Keep(const aNames: TArray<string>);
     procedure DropLocal;
   protected
     procedure ListFormulas; override;
@@ -1706,11 +1704,11 @@ function TTablePlaces.GoneNames(aPlace: TPlace): TArray<string>;
 begin
   Result := nil;
   if aPlace.IsGone then
-    Result := fTable.FormulaNames
+    Result := [fTable.Name]
   else
     for var index: integer := 0 to fTable.ColumnCount - 1 do
       if aPlace.ColumnNow(index) < 0 then
-        Result := Result + fTable.FormulaNames(index);
+        Result := Result + [fTable.Name + '[' + fTable.ColumnName(index) + ']'];
 end;
 
 function TTablePlaces.Refusal(aPlace: TPlace): string;
@@ -2570,38 +2568,46 @@ begin
 end;
 
 // Data!Total became [0]!Total: the name goes on as the workbook's, but one the workbook has already is read instead (Excel)
-procedure TNamePlaces.Keep(const aNames: TArray<string>);
-begin
-  for var called: string in aNames do
-  begin
-    var found: TFormulaPlace := nil;
-    var has: boolean := called.StartsWith('_xlnm.', True);
-    for var formula: TFormulaPlace in Formulas do
-    begin
-      var name: TDefinedNameCT := TDefinedNameCT(formula.Owner);
-      if AnsiSameText(string(name.Name), called) then
-        if not name.Present[@name.LocalSheetId] then
-          has := True
-        else if integer(name.LocalSheetId) = fBook.SheetIndex(fName) then
-          found := formula;
-    end;
-    for var kept: TDefinedNameCT in fKept do
-      has := has or (found <> nil) and (kept = found.Owner);
-    if has or (found = nil) then
-      Continue;
-    fKept := fKept + [TDefinedNameCT(found.Owner)];
-    Keep(found.BookNames);
-  end;
-end;
-
 procedure TNamePlaces.AllLooked(const aBookNames: TArray<string>);
-begin
-  Keep(aBookNames);
-  for var formula: TFormulaPlace in Formulas do
+var
+  locals: TDictionary<string, TFormulaPlace>; // the sheet's own that may go on
+  index: integer;
+
+  function OfSheet(aName: TDefinedNameCT): boolean;
   begin
-    var name: TDefinedNameCT := TDefinedNameCT(formula.Owner);
-    if not name.Present[@name.LocalSheetId] or (integer(name.LocalSheetId) <> fBook.SheetIndex(fName)) then
-      Keep(formula.BookNames);
+    Result := aName.Present[@aName.LocalSheetId] and (integer(aName.LocalSheetId) = index);
+  end;
+
+  // those among aNames, and what they go through themselves
+  procedure Keep(const aNames: TArray<string>);
+  begin
+    for var called: string in aNames do
+    begin
+      var found: TFormulaPlace;
+      if not locals.TryGetValue(called, found) then
+        Continue;
+      locals.Remove(called);
+      fKept := fKept + [TDefinedNameCT(found.Owner)];
+      Keep(found.BookNames);
+    end;
+  end;
+
+begin
+  index := fBook.SheetIndex(fName);
+  locals := TDictionary<string, TFormulaPlace>.Create(TIStringComparer.Ordinal);
+  try
+    for var formula: TFormulaPlace in Formulas do
+      if OfSheet(TDefinedNameCT(formula.Owner)) and not string(TDefinedNameCT(formula.Owner).Name).StartsWith('_xlnm.', True) then
+        locals.AddOrSetValue(string(TDefinedNameCT(formula.Owner).Name), formula);
+    for var formula: TFormulaPlace in Formulas do
+      if not TDefinedNameCT(formula.Owner).Present[@TDefinedNameCT(formula.Owner).LocalSheetId] then
+        locals.Remove(string(TDefinedNameCT(formula.Owner).Name));
+    Keep(aBookNames);
+    for var formula: TFormulaPlace in Formulas do
+      if not OfSheet(TDefinedNameCT(formula.Owner)) then
+        Keep(formula.BookNames);
+  finally
+    locals.Free;
   end;
 end;
 
@@ -2925,7 +2931,7 @@ begin
   Result := nil;
   for var item: TXlsxTable in aStore.Tables do
     if item.Table <> nil then
-      Result := Result + item.FormulaNames;
+      Result := Result + [item.Name];
 end;
 
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;

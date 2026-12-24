@@ -421,7 +421,7 @@ begin
   Result := ClearBlocker(aRun, aSheet, found.Area);
   if Result <> '' then
     Exit;
-  Result := aRun.DropTables(aSheet, found.FormulaNames);
+  Result := aRun.DropTables(aSheet, [found.Name]);
   if Result <> '' then
     Exit;
   store.RemoveTable(found);

@@ -1687,7 +1687,7 @@ begin
       var change: TPrefixChange := TPrefixChange.pcSame;
       var prefix: string := '';
       var moved: string;
-      if (token.Prefix > 0) and (token.Kind in [fkReference, fkName, fkNumber, fkLogical, fkError]) then
+      if (token.Prefix > 0) and (token.Kind in [fkReference, fkName, fkFunction, fkNumber, fkLogical, fkError]) then
       begin
         prefix := Copy(aFormula, token.Prefix, token.Bang - token.Prefix);
         change := aMap.PrefixChange(prefix, moved);
@@ -1704,7 +1704,7 @@ begin
             output.Replace(token.Start, token.Finish, '#REF!')
           else if (moved <> '') and not IsWord(aFormula, token.Start, token.Finish, moved) then
             output.Replace(token.Start, token.Finish, moved);
-        fkName, fkNumber, fkLogical:
+        fkName, fkFunction, fkNumber, fkLogical:
           if change = TPrefixChange.pcGone then
           begin
             output.Replace(token.Prefix, token.Start, '[0]!'); // the workbook's name then

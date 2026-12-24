@@ -20,14 +20,12 @@ type
     Area: TArea;
     DataTop, DataBottom: integer;
     function Id: integer;
-    // as Excel shows it (displayName)
+    // as Excel shows it and formulas call it (displayName); the stored name names nothing
     function Name: string;
     // columns from 0
     function ColumnCount: integer;
     function ColumnId(aIndex: integer): integer;
     function ColumnName(aIndex: integer): string;
-    // as formulas may call it: Sales, and its stored name when that is another; aColumn from 0: that column of it, Sales[Q1]
-    function FormulaNames(aColumn: integer = -1): TArray<string>;
   end;
 
   TXlsxSheet = class
@@ -922,17 +920,6 @@ end;
 function TXlsxTable.ColumnName(aIndex: integer): string;
 begin
   Result := DecodeText(string(Table.TableColumns.TableColumn[aIndex].Name));
-end;
-
-function TXlsxTable.FormulaNames(aColumn: integer): TArray<string>;
-begin
-  Result := [Name];
-  var stored: string := DecodeText(string(Table.Name));
-  if not AnsiSameText(stored, Name) then
-    Result := Result + [stored];
-  if aColumn >= 0 then
-    for var index: integer := 0 to High(Result) do
-      Result[index] := Result[index] + '[' + ColumnName(aColumn) + ']';
 end;
 
 procedure ReadPlace(var aTable: TXlsxTable);
