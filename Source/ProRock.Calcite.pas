@@ -2357,8 +2357,8 @@ begin
     fStore.Freeze(row, column);
 end;
 
-// the workbook's worksheets for a walk, aMine aSheet's
-function WalkOf(aSheet: TWorksheet; out aMine: TXlsxWalkSheet): TXlsxRun;
+// the workbook's worksheets for a run, aMine aSheet's
+function RunOf(aSheet: TWorksheet; out aMine: TXlsxNamedSheet): TXlsxRun;
 begin
   Result := TXlsxRun.Create(aSheet.fWorkbook.fBook);
   Result.UnknownExtensions := aSheet.fWorkbook.fUnknownExtensions;
@@ -2377,7 +2377,7 @@ begin
   raise EInvalidOpException.Create(aMessage);
 end;
 
-// Excel's Insert and Delete of rows or columns: the backend's walk
+// Excel's Insert and Delete of rows or columns: the backend's run
 procedure TWorksheet.Shift(const aChange: TSheetChange);
 begin
   var last: integer := aChange.Last;
@@ -2387,15 +2387,15 @@ begin
   var done: string := 'deleted';
   if aChange.Inserted then
     done := 'inserted';
-  var mine: TXlsxWalkSheet;
+  var mine: TXlsxNamedSheet;
   var why: string;
-  var walk: TXlsxRun := WalkOf(Self, mine);
+  var run: TXlsxRun := RunOf(Self, mine);
   try
-    why := walk.Run(mine, aChange);
-    for var note: string in walk.Notes do
+    why := run.Run(mine, aChange);
+    for var note: string in run.Notes do
       fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fName, note);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
   begin
@@ -2692,14 +2692,14 @@ begin
   var shown: string := table.Name;
   var at: integer := Area(False).Column;
   var why, beside: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
-    why := TXlsxTables.DeleteColumn(walk, mine, fTable, at - table.Area.Left + 1, beside);
-    for var note: string in walk.Notes do
+    why := TXlsxTables.DeleteColumn(run, mine, fTable, at - table.Area.Left + 1, beside);
+    for var note: string in run.Notes do
       fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableColumns', Format('Column of table %s of %s not deleted: %s', [shown, fSheet.fName, why]));
@@ -2842,7 +2842,7 @@ begin
   Result := Insert(GetCount + 1, aName);
 end;
 
-// the backend's walk over a whole sheet column; one warning for a run of calls that move the same table's neighbours
+// the backend's run over a whole sheet column; one warning for a run of calls that move the same table's neighbours
 const
   cNamed = 'a name taken: table';
 
@@ -2873,14 +2873,14 @@ begin
   var letters: string := TUtility.ColumnName(table.Area.Left + aIndex - 1);
   var why, beside: string;
   var taken: boolean;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
-    why := TXlsxTables.InsertColumn(walk, mine, fTable, aIndex, aName, beside, taken);
-    for var note: string in walk.Notes do
+    why := TXlsxTables.InsertColumn(run, mine, fTable, aIndex, aName, beside, taken);
+    for var note: string in run.Notes do
       fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableColumns', Format('Column of table %s of %s not inserted: %s', [shown, fSheet.fName, why]));
@@ -2946,7 +2946,7 @@ begin
   Result := fSheet.fStore.TableRows(fSheet.TableOf(fTable));
 end;
 
-// the backend's walk over whole sheet rows; one warning for a run of calls that move the same table's neighbours
+// the backend's run over whole sheet rows; one warning for a run of calls that move the same table's neighbours
 procedure TTable.TRows.Change(aIndex, aCount: integer; aInsert: boolean);
 begin
   var table: TXlsxTable := fSheet.TableOf(fTable);
@@ -2962,17 +2962,17 @@ begin
       [Max(aIndex, 1) + IfThen(aInsert or (aIndex < 1) or (aIndex > count), 0, aCount - 1), shown, count]);
   var row: integer := table.DataTop + aIndex - 1;
   var why, beside: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
     if aInsert then
-      why := TXlsxTables.InsertRows(walk, mine, fTable, aIndex, aCount, beside)
+      why := TXlsxTables.InsertRows(run, mine, fTable, aIndex, aCount, beside)
     else
-      why := TXlsxTables.DeleteRows(walk, mine, fTable, aIndex, aCount, beside);
-    for var note: string in walk.Notes do
+      why := TXlsxTables.DeleteRows(run, mine, fTable, aIndex, aCount, beside);
+    for var note: string in run.Notes do
       fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableRows', Format('Rows of table %s of %s not %s: %s', [shown, fSheet.fName, done, why]));
@@ -3091,14 +3091,14 @@ begin
   var shown: string := table.Name;
   var row: integer := table.Area.Bottom + 1;
   var why, beside: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
-    why := TXlsxTables.ShowTotals(walk, mine, fId, aValue, beside);
-    for var note: string in walk.Notes do
+    why := TXlsxTables.ShowTotals(run, mine, fId, aValue, beside);
+    for var note: string in run.Notes do
       fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableTotals', Format('Totals row of table %s of %s not changed: %s', [shown, fSheet.fName, why]));
@@ -3134,12 +3134,12 @@ procedure TTable.Delete;
 begin
   var shown: string := fSheet.TableOf(fId).Name;
   var why: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
-    why := TXlsxTables.Delete(walk, mine, fId);
+    why := TXlsxTables.Delete(run, mine, fId);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableDelete', Format('Table %s of %s not deleted: %s', [shown, fSheet.fName, why]));
@@ -3196,12 +3196,12 @@ begin
   end;
   var stale: boolean;
   var why: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
-    why := TXlsxTables.Sort(walk, mine, fId, keys, stale);
+    why := TXlsxTables.Sort(run, mine, fId, keys, stale);
   finally
-    walk.Free;
+    run.Free;
   end;
   if why <> '' then
     fSheet.RefuseChange('TableSort', Format('Table %s of %s not sorted: %s', [table.Name, fSheet.fName, why]));
@@ -3244,13 +3244,13 @@ function TTables.Add(const aAddress: string; const aName: string): TTable;
 begin
   var area: TArea := fSheet.Range[aAddress].Area;
   var why: string;
-  var mine: TXlsxWalkSheet;
-  var walk: TXlsxRun := WalkOf(fSheet, mine);
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
   try
     Result.fSheet := fSheet;
-    Result.fId := TXlsxTables.Add(walk, mine, area, aName, why);
+    Result.fId := TXlsxTables.Add(run, mine, area, aName, why);
   finally
-    walk.Free;
+    run.Free;
   end;
   if Result.fId = 0 then
     fSheet.RefuseChange('TableAdd', Format('Table not added at %s of %s: %s', [area.CellsAddress, fSheet.fName, why]));
@@ -3549,7 +3549,7 @@ begin
   Result.fFresh := True;
 end;
 
-// Excel's Delete of the sheet: a very hidden or the last visible one refused, else the backend's walk
+// Excel's Delete of the sheet: a very hidden or the last visible one refused, else the backend's run
 procedure TWorksheet.Delete;
 const
   cLastVisible = 'A workbook must contain at least one visible worksheet. To hide, delete, or move the selected sheet(s), ' +
@@ -3571,12 +3571,12 @@ begin
     var names: TArray<string> := nil;
     for var sheet: TWorksheet in fWorkbook.fSheets do
       names := names + [sheet.fName];
-    var mine: TXlsxWalkSheet;
-    var walk: TXlsxRun := WalkOf(Self, mine);
+    var mine: TXlsxNamedSheet;
+    var run: TXlsxRun := RunOf(Self, mine);
     try
-      why := walk.DeleteSheet(mine, names);
+      why := run.DeleteSheet(mine, names);
     finally
-      walk.Free;
+      run.Free;
     end;
   end;
   if why <> '' then

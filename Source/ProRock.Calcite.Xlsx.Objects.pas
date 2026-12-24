@@ -27,10 +27,10 @@ type
     fSheetGone: boolean;
   public
     class function Reach: TFormulaReach; virtual;
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); virtual;
-    constructor CreateFor(aBook: TXlsxBook; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable);
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); virtual;
+    constructor CreateFor(aBook: TXlsxBook; aSheet: TXlsxNamedSheet; const aTable: TXlsxTable);
     // the features of its kind on the sheet: one, but for the tables
-    class function All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>; virtual;
+    class function All(aBook: TXlsxBook; aSheet: TXlsxNamedSheet): TArray<TXlsxPlaces>; virtual;
     // what a table's own operation says, for the table its change joins; the others have no use for it
     procedure TakeInput(const aInput: TTableInput); virtual;
     property Table: TXlsxTable read fTable;
@@ -136,7 +136,7 @@ type
     procedure TellFormulas; override;
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
   public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
     class function Reach: TFormulaReach; override;
   end;
@@ -294,7 +294,7 @@ type
   public
     procedure TakeInput(const aInput: TTableInput); override;
     class function Reach: TFormulaReach; override;
-    class function All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>; override;
+    class function All(aBook: TXlsxBook; aSheet: TXlsxNamedSheet): TArray<TXlsxPlaces>; override;
   end;
 
   // the sheet's pivot tables, each with its page fields; the part goes with it
@@ -312,7 +312,7 @@ type
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
   end;
 
@@ -325,7 +325,7 @@ type
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
   end;
 
@@ -353,7 +353,7 @@ type
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
   end;
 
@@ -401,7 +401,7 @@ type
     procedure AddKept(const aPart: string; aOwner: TXmlite);
     procedure WriteKept(const aSite: TSite; const aText: string);
   public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet); override;
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
   end;
 
@@ -850,7 +850,7 @@ begin
     end;
 end;
 
-constructor TXlsxPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TXlsxPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited Create;
   fBook := aBook;
@@ -858,7 +858,7 @@ begin
   fName := aSheet.Name;
 end;
 
-constructor TXlsxPlaces.CreateFor(aBook: TXlsxBook; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable);
+constructor TXlsxPlaces.CreateFor(aBook: TXlsxBook; aSheet: TXlsxNamedSheet; const aTable: TXlsxTable);
 begin
   Create(aBook, aSheet);
   fTable := aTable;
@@ -869,7 +869,7 @@ begin
   Result := TFormulaReach.frNone;
 end;
 
-class function TXlsxPlaces.All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>;
+class function TXlsxPlaces.All(aBook: TXlsxBook; aSheet: TXlsxNamedSheet): TArray<TXlsxPlaces>;
 begin
   Result := [Create(aBook, aSheet)];
 end;
@@ -884,7 +884,7 @@ procedure TXlsxPlaces.TakeInput(const aInput: TTableInput);
 begin
 end;
 
-constructor TCellFormulaPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TCellFormulaPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fShared := TObjectDictionary<cardinal, TList<TCellFormulaPlace>>.Create([doOwnsValues]);
@@ -1600,7 +1600,7 @@ begin
   fInput := aInput;
 end;
 
-class function TTablePlaces.All(aBook: TXlsxBook; aSheet: TXlsxWalkSheet): TArray<TXlsxPlaces>;
+class function TTablePlaces.All(aBook: TXlsxBook; aSheet: TXlsxNamedSheet): TArray<TXlsxPlaces>;
 begin
   Result := nil;
   for var table: TXlsxTable in aSheet.Store.Tables do
@@ -1869,7 +1869,7 @@ begin
     fStore.RemoveValue(at.Cell);
 end;
 
-constructor TPivotPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TPivotPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fPivots := TList<TPivotTable>.Create;
@@ -1929,7 +1929,7 @@ begin
   fBook.Package.RemovePart(fStore.Part, part);
 end;
 
-constructor TPivotSourcePlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TPivotSourcePlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fCaches := TList<string>.Create;
@@ -1968,7 +1968,7 @@ procedure TPivotSourcePlaces.Gone(aPlace: TPlace);
 begin
 end;
 
-constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fObjects := TList<TAnchored>.Create;
@@ -2324,7 +2324,7 @@ begin
   end;
 end;
 
-constructor TKeptPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxWalkSheet);
+constructor TKeptPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fSites := TList<TSite>.Create;

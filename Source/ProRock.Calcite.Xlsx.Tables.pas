@@ -17,24 +17,24 @@ type
   TXlsxTables = class abstract
   public
     // a table over aArea of aSheet; aName '' - Excel's TableN. The table's id; 0 with aWhy when refused, nothing changed then
-    class function Add(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aArea: TArea; const aName: string;
+    class function Add(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aArea: TArea; const aName: string;
       out aWhy: string): integer; static;
     // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
-    class function Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string; static;
+    class function Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
     // the totals row shown or hidden; aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
-    class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
+    class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
     // aCount rows before data row aIndex (one past the last: under it); an empty table's first is its insert row; aBeside as ShowTotals'
-    class function InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+    class function InsertRows(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex, aCount: integer;
       out aBeside: string): string; static;
     // aCount data rows from aIndex deleted, whole sheet rows; all of them: the first stays, emptied, the table's insert row
-    class function DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+    class function DeleteRows(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex, aCount: integer;
       out aBeside: string): string; static;
     // a column before column aIndex (from 1; one past the last: right of it), a whole sheet column; aName '' or aTaken: Excel's ColumnN
-    class function InsertColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; const aName: string;
+    class function InsertColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex: integer; const aName: string;
       out aBeside: string; out aTaken: boolean): string; static;
     // column aIndex deleted with its whole sheet column; aBeside: what stood above or under the table right of it
-    class function DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; out aBeside: string): string; static;
+    class function DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex: integer; out aBeside: string): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -45,7 +45,7 @@ type
     // the column with id aColumn made calculated by aText or with '' plain again; its cells are the caller's. Why when refused
     class function SetFormula(aStore: TXlsxSheet; aId, aColumn: integer; const aText: string): string; static;
     // Excel's sort of the rows, the first key the main one; aStale: sorted by formulas' results that may be stale. Why when refused
-    class function Sort(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aKeys: TArray<TSortKey>;
+    class function Sort(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aKeys: TArray<TSortKey>;
       out aStale: boolean): string; static;
   end;
 
@@ -74,7 +74,7 @@ end;
 function TakenNames(aRun: TXlsxRun): TArray<string>;
 begin
   Result := nil;
-  for var sheet: TXlsxWalkSheet in aRun.Sheets do
+  for var sheet: TXlsxNamedSheet in aRun.Sheets do
     for var table: TXlsxTable in sheet.Store.Tables do
       if table.Table <> nil then
         Result := Result + [table.Name, DecodeText(string(table.Table.Name))];
@@ -319,7 +319,7 @@ begin
   end;
 end;
 
-class function TXlsxTables.Add(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aArea: TArea; const aName: string;
+class function TXlsxTables.Add(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aArea: TArea; const aName: string;
   out aWhy: string): integer;
 begin
   Result := 0;
@@ -339,7 +339,7 @@ begin
   if aWhy <> '' then
     Exit;
   var id: cardinal := 0;
-  for var sheet: TXlsxWalkSheet in aRun.Sheets do
+  for var sheet: TXlsxNamedSheet in aRun.Sheets do
     for var table: TXlsxTable in sheet.Store.Tables do
       if (table.Table <> nil) and (table.Table.Id > id) then
         id := table.Table.Id;
@@ -355,7 +355,7 @@ begin
 end;
 
 // what Excel clears with the table's cells and Calcite cannot clear yet, '' when there is none
-function ClearBlocker(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aArea: TArea): string;
+function ClearBlocker(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aArea: TArea): string;
 begin
   Result := aRun.Standing(aSheet, aArea, TCellsAct.caClear);
   if Result <> '' then
@@ -382,7 +382,7 @@ begin
       end;
 end;
 
-class function TXlsxTables.Delete(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer): string;
+class function TXlsxTables.Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string;
 begin
   var store: TXlsxSheet := aSheet.Store;
   var found: TXlsxTable;
@@ -399,7 +399,7 @@ begin
 end;
 
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
-function Beside(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable; aRow: integer;
+function Beside(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aTable: TXlsxTable; aRow: integer;
   aBottom: integer = TUtility.cMaxRow): string;
 begin
   Result := '';
@@ -410,7 +410,7 @@ begin
 end;
 
 // the first thing above or under the table from aColumn on, as Beside tells it
-function Along(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aTable: TXlsxTable; aColumn: integer;
+function Along(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aTable: TXlsxTable; aColumn: integer;
   aRight: integer = TUtility.cMaxColumn): string;
 begin
   Result := '';
@@ -522,7 +522,7 @@ begin
   Result.Table := TableParts(aTable);
 end;
 
-class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; aShow: boolean;
+class function TXlsxTables.ShowTotals(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; aShow: boolean;
   out aBeside: string): string;
 begin
   aBeside := '';
@@ -566,7 +566,7 @@ begin
     ClearCells(store, totals);
 end;
 
-class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex, aCount: integer;
   out aBeside: string): string;
 begin
   Result := '';
@@ -595,7 +595,7 @@ begin
     aBeside := '';
 end;
 
-class function TXlsxTables.DeleteRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
+class function TXlsxTables.DeleteRows(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex, aCount: integer;
   out aBeside: string): string;
 begin
   aBeside := '';
@@ -638,7 +638,7 @@ begin
     end, False);
 end;
 
-class function TXlsxTables.InsertColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; const aName: string;
+class function TXlsxTables.InsertColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex: integer; const aName: string;
   out aBeside: string; out aTaken: boolean): string;
 begin
   aBeside := '';
@@ -670,7 +670,7 @@ begin
     StyleCells(store, TArea.Make(row, at, row, at), store.EffectiveStyle(row, at + 1));
 end;
 
-class function TXlsxTables.DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex: integer; out aBeside: string): string;
+class function TXlsxTables.DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex: integer; out aBeside: string): string;
 begin
   aBeside := '';
   var store: TXlsxSheet := aSheet.Store;
@@ -780,7 +780,7 @@ type
   end;
 
 // what stands in the way of sorting the rows of aBody, '' when nothing does
-function SortBlocker(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aBody: TArea): string;
+function SortBlocker(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; const aBody: TArea): string;
 begin
   Result := '';
   for var merged: TArea in aSheet.Store.AreasOver(akMerge, aBody) do
@@ -976,7 +976,7 @@ begin
   end;
 end;
 
-class function TXlsxTables.Sort(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId: integer; const aKeys: TArray<TSortKey>;
+class function TXlsxTables.Sort(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aKeys: TArray<TSortKey>;
   out aStale: boolean): string;
 begin
   aStale := False;

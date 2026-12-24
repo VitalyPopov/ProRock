@@ -187,7 +187,7 @@ type
   end;
 
   // a worksheet as the run sees it: its name, its storage
-  TXlsxWalkSheet = class
+  TXlsxNamedSheet = class
   private
     fName: string;
     fStore: TXlsxSheet;
@@ -1567,7 +1567,7 @@ end;
 function TXlsxSheet.MoveRefusal(aLines: TSheetMap): string;
 const
   cLater = ', which Calcite does not move yet';
-  cNotYet = ', which Calcite does not do yet';
+  cNotDone = ', which Calcite does not do yet';
 
   function IsSpill(const aArea: TArea): boolean;
   begin
@@ -1594,7 +1594,7 @@ begin
       var anchor: string := TUtility.CellName(area.Top, area.Left);
       if moved + high - low > limit then
         Exit(Format('the dynamic array at %s spilled past the end of the worksheet (Excel shows #SPILL!)', [anchor]) +
-          cNotYet);
+          cNotDone);
       var gone: integer := Max(-change.Delta, 0); // a cell further on does not reach the spill
       var near: TArea := area;
       if change.ByRows then
@@ -1606,7 +1606,7 @@ begin
         begin
           var place: integer := LineNow(aLines, IfThen(change.ByRows, at.Row, at.Column));
           if (place >= moved) and (place <= moved + high - low) then
-            Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) + cNotYet);
+            Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) + cNotDone);
         end;
       Continue;
     end;
@@ -1727,7 +1727,7 @@ end;
 
 {$ENDREGION}
 
-constructor TXlsxWalkSheet.Create(const aName: string; aStore: TXlsxSheet);
+constructor TXlsxNamedSheet.Create(const aName: string; aStore: TXlsxSheet);
 begin
   inherited Create;
   fName := aName;

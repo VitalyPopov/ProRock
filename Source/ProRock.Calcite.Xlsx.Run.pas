@@ -12,13 +12,13 @@ type
   TXlsxRun = class
   private
     fBook: TXlsxBook;
-    fSheets: TObjectList<TXlsxWalkSheet>;
+    fSheets: TObjectList<TXlsxNamedSheet>;
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
-    fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
+    fSheet: TXlsxNamedSheet; // the one whose rows or columns move, or which is deleted
     fPlaces: TPlacesRun; // the features of the registry's kinds, the names; one change's
     // the formulas alone of aSheet's features of the kind
-    procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
+    procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxNamedSheet);
     // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
     procedure AddBooks(aSheetGone: boolean = False);
     procedure AddNames(aSheetGone: boolean = False);
@@ -34,30 +34,30 @@ type
     // the sheet's extensions the run does not know (by index) kept or dropped, Notes telling which
     procedure SettleExtensions(const aUnknown: TArray<integer>);
     // a run's end: every sheet but aGone finds its things anew, the workbook is told
-    procedure Changed(aGone: TXlsxWalkSheet = nil);
+    procedure Changed(aGone: TXlsxNamedSheet = nil);
     // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
-    function Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
+    function Topmost(aSheet: TXlsxNamedSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
   public
     constructor Create(aBook: TXlsxBook);
     destructor Destroy; override;
     // the next worksheet: its name and its storage (borrowed)
-    function Add(const aName: string; aStore: TXlsxSheet): TXlsxWalkSheet;
+    function Add(const aName: string; aStore: TXlsxSheet): TXlsxNamedSheet;
     property Book: TXlsxBook read fBook;
-    property Sheets: TObjectList<TXlsxWalkSheet> read fSheets;
+    property Sheets: TObjectList<TXlsxNamedSheet> read fSheets;
     // what the run does with an extension it does not know on the sheet it changes
     property UnknownExtensions: TUnknownExtensions read fUnknownExtensions write fUnknownExtensions;
     // what the run did that its caller warns of (an extension kept or dropped), once it applied
     property Notes: TList<string> read fNotes;
     // rows or columns of aSheet inserted or deleted: why when refused, nothing changed then
-    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string; overload;
+    function Run(aSheet: TXlsxNamedSheet; const aChange: TSheetChange): string; overload;
     // the same, aInput for the table that aChange joins
-    function Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string; overload;
+    function Run(aSheet: TXlsxNamedSheet; const aChange: TSheetChange; const aInput: TTableInput): string; overload;
     // the first thing in aArea that goes with its cells in aAct, as 'a note (B2)'; '' when nothing does
-    function Standing(aSheet: TXlsxWalkSheet; const aArea: TArea; aAct: TCellsAct): string;
+    function Standing(aSheet: TXlsxNamedSheet; const aArea: TArea; aAct: TCellsAct): string;
     // aSheet deleted; aSheets: the worksheets' names in order, its own among them. Why when refused, nothing changed then
-    function DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
+    function DeleteSheet(aSheet: TXlsxNamedSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
-    function DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
+    function DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<string>): string;
   end;
 
 implementation
@@ -70,7 +70,7 @@ type
   TSheetRemoval = class
   private
     fRun: TXlsxRun;
-    fSheet: TXlsxWalkSheet;
+    fSheet: TXlsxNamedSheet;
     fBook: TXlsxBook;
     fStore: TXlsxSheet;
     fIndex: integer; // the sheet's in the workbook
@@ -80,7 +80,7 @@ type
     procedure Unlist(aCaches: TList<string>);
     procedure RemoveParts(aCaches: TList<string>);
   public
-    constructor Create(aRun: TXlsxRun; aSheet: TXlsxWalkSheet);
+    constructor Create(aRun: TXlsxRun; aSheet: TXlsxNamedSheet);
     function Refusal: string;
     // before anything is written: it reads every row, the user's OnIssue may raise
     procedure CountStrings;
@@ -105,7 +105,7 @@ constructor TXlsxRun.Create(aBook: TXlsxBook);
 begin
   inherited Create;
   fBook := aBook;
-  fSheets := TObjectList<TXlsxWalkSheet>.Create;
+  fSheets := TObjectList<TXlsxNamedSheet>.Create;
   fNotes := TList<string>.Create;
 end;
 
@@ -116,9 +116,9 @@ begin
   inherited;
 end;
 
-function TXlsxRun.Add(const aName: string; aStore: TXlsxSheet): TXlsxWalkSheet;
+function TXlsxRun.Add(const aName: string; aStore: TXlsxSheet): TXlsxNamedSheet;
 begin
-  Result := TXlsxWalkSheet.Create(aName, aStore);
+  Result := TXlsxNamedSheet.Create(aName, aStore);
   fSheets.Add(Result);
 end;
 
@@ -129,7 +129,7 @@ begin
   Result := aPart.Substring(0, slash + 1) + '_rels/' + aPart.Substring(slash + 1) + '.rels';
 end;
 
-constructor TSheetRemoval.Create(aRun: TXlsxRun; aSheet: TXlsxWalkSheet);
+constructor TSheetRemoval.Create(aRun: TXlsxRun; aSheet: TXlsxNamedSheet);
 begin
   inherited Create;
   fRun := aRun;
@@ -161,7 +161,7 @@ begin
       active := i;
   if fBook.MoveActiveSheet(fIndex, active) then
   begin
-    for var sheet: TXlsxWalkSheet in fRun.Sheets do
+    for var sheet: TXlsxNamedSheet in fRun.Sheets do
       if (sheet <> fSheet) and (fBook.SheetIndex(sheet.Name) = active) then
         sheet.Store.SetTabSelected(True);
     fBook.SetChartTabSelected(active, True);
@@ -203,7 +203,7 @@ procedure TSheetRemoval.ListCaches(aTo: TList<string>);
 begin
   var used: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
   try
-    for var sheet: TXlsxWalkSheet in fRun.Sheets do
+    for var sheet: TXlsxNamedSheet in fRun.Sheets do
       if sheet <> fSheet then
         Add(sheet.Store, used);
     Add(fStore, aTo);
@@ -313,7 +313,7 @@ begin
   fBook.Package.Part<TWorkbookE>(fBook.WorkbookPart).Sheets.Sheet.Delete(fIndex);
 end;
 
-procedure TXlsxRun.AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
+procedure TXlsxRun.AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxNamedSheet);
 begin
   if TXlsxKinds.OnSheet(aSheet.Store, aKind) then // what holds formulas has its element on the sheet
     for var places: TXlsxPlaces in aKind.All(fBook, aSheet) do
@@ -345,7 +345,7 @@ begin
   var axis: TBandMap := fSheet.Store.Lines.Columns;
   if aChange.ByRows then
     axis := fSheet.Store.Lines.Rows;
-  for var sheet: TXlsxWalkSheet in fSheets do
+  for var sheet: TXlsxNamedSheet in fSheets do
   begin
     var rows: TXlsxRows := sheet.Store.RowList(False);
     var last: integer := rows.LastNamed(aChange.ByRows);
@@ -375,7 +375,7 @@ begin
         fPlaces.Add(places);
       end;
     if (aChange.Count <> 0) and (kind.Reach in [TFormulaReach.frSheets, TFormulaReach.frOthers]) then
-      for var sheet: TXlsxWalkSheet in Sheets do
+      for var sheet: TXlsxNamedSheet in Sheets do
         if sheet <> fSheet then
           AddFormulas(kind, sheet);
   end;
@@ -391,7 +391,7 @@ begin
   fPlaces := TPlacesRun.CreateGone(aMap);
   for var kind: TXlsxPlacesClass in TXlsxKinds.Places do
     if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and aMap.SheetGone then
-      for var sheet: TXlsxWalkSheet in Sheets do
+      for var sheet: TXlsxNamedSheet in Sheets do
         if (sheet <> fSheet) or not aMap.SheetGone then
           AddFormulas(kind, sheet);
   if aMap.SheetGone then
@@ -490,12 +490,12 @@ begin
   end;
 end;
 
-function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
+function TXlsxRun.Run(aSheet: TXlsxNamedSheet; const aChange: TSheetChange): string;
 begin
   Result := Run(aSheet, aChange, Default(TTableInput));
 end;
 
-function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
+function TXlsxRun.Run(aSheet: TXlsxNamedSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
 begin
   fSheet := aSheet;
   try
@@ -505,7 +505,7 @@ begin
   end;
 end;
 
-function TXlsxRun.Topmost(aSheet: TXlsxWalkSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
+function TXlsxRun.Topmost(aSheet: TXlsxNamedSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
 begin
   Result := Default(TArea);
   var features: TObjectList<TXlsxPlaces> := TObjectList<TXlsxPlaces>.Create;
@@ -519,7 +519,7 @@ begin
   end;
 end;
 
-function TXlsxRun.Standing(aSheet: TXlsxWalkSheet; const aArea: TArea; aAct: TCellsAct): string;
+function TXlsxRun.Standing(aSheet: TXlsxNamedSheet; const aArea: TArea; aAct: TCellsAct): string;
 begin
   var store: TXlsxSheet := aSheet.Store;
   if aAct = TCellsAct.caMove then // the cells themselves
@@ -549,7 +549,7 @@ begin
       Result := Result + [item.Name];
 end;
 
-function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
+function TXlsxRun.DeleteSheet(aSheet: TXlsxNamedSheet; const aSheets: TArray<string>): string;
 begin
   fSheet := aSheet;
   try
@@ -559,7 +559,7 @@ begin
   end;
 end;
 
-function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
+function TXlsxRun.DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<string>): string;
 begin
   fSheet := aSheet;
   try
@@ -575,9 +575,9 @@ begin
 end;
 
 // edited as objects; other sheets' shared formulas may be plain now
-procedure TXlsxRun.Changed(aGone: TXlsxWalkSheet);
+procedure TXlsxRun.Changed(aGone: TXlsxNamedSheet);
 begin
-  for var sheet: TXlsxWalkSheet in fSheets do
+  for var sheet: TXlsxNamedSheet in fSheets do
     if sheet <> aGone then
       sheet.Store.Forget;
   fBook.ValueChanged;
