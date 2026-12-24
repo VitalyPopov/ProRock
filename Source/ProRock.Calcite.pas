@@ -470,7 +470,7 @@ type
       property Items[const aName: string]: TColumn read GetItemByName; default;
     end;
 
-    // a body row by its number from 1: Rows[3]['Amount'], Rows[3][2]; after an insert Rows[3] is the third row then
+    // a body row by its number from 1: Rows[3]['Amount'], Rows[3][2]; after an insert or a delete Rows[3] is the third row then
     TRow = record
     private
       fSheet: TWorksheet;

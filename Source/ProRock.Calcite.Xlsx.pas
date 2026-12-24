@@ -61,6 +61,7 @@ type
     fFormatIds: TDictionary<string, integer>; // FormatId's answers by the code asked for
     fFormulas: TWaitingFormulas;
     fFormats: TDictionary<cardinal, TCellFormat>; // FormatOf's answers by style
+    fGoneIds: TDictionary<cardinal, cardinal>; // the highest id deleted: of a table's columns by its id, of the tables by 0
     fValuesChanged: boolean;
     fFormulasWritten: boolean;
 
@@ -121,6 +122,10 @@ type
     function IsLockedStyle(aStyle: cardinal): boolean;
     procedure ValueChanged;
     procedure FormulaChanged;
+    // a deleted column's id in table aTable, or a deleted table's (aTable 0), is not given again: a handle kept of it stays dead
+    procedure IdGone(aTable, aId: cardinal);
+    // the next id after aHighest, the highest there is now
+    function NewId(aTable, aHighest: cardinal): cardinal;
     function Date1904: boolean;
     function SharedString(aIndex: integer): string;
     function SharedStringIndex(const aText: string): integer;
@@ -407,6 +412,7 @@ constructor TXlsxBook.Create;
 begin
   inherited Create;
   fFormulas := TWaitingFormulas.Create;
+  fGoneIds := TDictionary<cardinal, cardinal>.Create;
   fPackage := TPackageOoxml.Create;
   fPackage.PartLazy[TWorksheetE] := [TRowCT];
   fPackage.PartLazy[TSstE] := [TRstCT];
@@ -425,6 +431,7 @@ begin
   fDateStyles.Free;
   fFormatIds.Free;
   fFormats.Free;
+  fGoneIds.Free;
   inherited;
 end;
 
@@ -741,6 +748,21 @@ begin
     Exit;
   fPackage.RemovePart(fWorkbookPart, fCalcChainPart);
   fCalcChainPart := '';
+end;
+
+procedure TXlsxBook.IdGone(aTable, aId: cardinal);
+begin
+  var gone: cardinal;
+  if not fGoneIds.TryGetValue(aTable, gone) or (aId > gone) then
+    fGoneIds.AddOrSetValue(aTable, aId);
+end;
+
+function TXlsxBook.NewId(aTable, aHighest: cardinal): cardinal;
+begin
+  var gone: cardinal;
+  if not fGoneIds.TryGetValue(aTable, gone) then
+    gone := 0;
+  Result := Max(gone, aHighest) + 1;
 end;
 
 function TXlsxBook.Date1904: boolean;

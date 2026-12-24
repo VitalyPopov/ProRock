@@ -343,7 +343,7 @@ begin
     for var table: TXlsxTable in sheet.Store.Tables do
       if (table.Table <> nil) and (table.Table.Id > id) then
         id := table.Table.Id;
-  Inc(id);
+  id := aRun.Book.NewId(0, id);
   if not store.AddTable(NewTable(id, tableName, area, columns, aArea.Top = aArea.Bottom)) then
   begin
     aWhy := 'the package does not take the table''s part';

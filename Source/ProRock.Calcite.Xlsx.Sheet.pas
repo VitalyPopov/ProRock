@@ -932,6 +932,7 @@ end;
 
 procedure TXlsxSheet.RemoveTable(const aTable: TXlsxTable);
 begin
+  fBook.IdGone(0, aTable.Table.Id);
   var sheet: TWorksheetE := Objects(True);
   if sheet.IsPresent('TableParts') then
   begin

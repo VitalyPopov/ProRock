@@ -1728,7 +1728,10 @@ begin
   var columns: TTableColumnCTList := fTable.Table.TableColumns.TableColumn;
   for var index: integer := columns.Count - 1 downto 0 do
     if fPlace.ColumnNow(index) < 0 then
+    begin
+      fBook.IdGone(fTable.Table.Id, columns[index].Id);
       columns.Delete(index);
+    end;
   if fPlace.Grown then
   begin
     var id: cardinal := 0;
@@ -1740,14 +1743,15 @@ begin
         id := Max(id, column.Id);
         names.Add(column.Name);
       end;
+      id := fBook.NewId(fTable.Table.Id, id);
       var number: integer := 1;
       for var index: integer := fPlace.Added.Left to fPlace.Added.Right do
       begin
         while names.IndexOf('Column' + IntToStr(number)) >= 0 do
           Inc(number);
         var column: TTableColumnCT := TTableColumnCT.Create;
-        Inc(id);
         column.Id := id;
+        Inc(id);
         column.Name := 'Column' + IntToStr(number);
         if fInput.ColumnName <> '' then
           column.Name := EncodeText(fInput.ColumnName);
