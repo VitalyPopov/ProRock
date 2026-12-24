@@ -1658,8 +1658,7 @@ begin
       spill.Values := spill.Values + [value];
       cell.Clear(@cell.V);
       cell.Clear(@cell.T);
-      if not cell.Present[@cell.S] and not cell.Present[@cell.Cm] and not cell.Present[@cell.Vm] and
-        ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
+      if IsBare(cell, ['S', 'Cm', 'Vm', 'Ph', 'ExtLst']) then
         rows.RowAt(at.Row).Remove(cell);
     end;
     Result := Result + [spill];
