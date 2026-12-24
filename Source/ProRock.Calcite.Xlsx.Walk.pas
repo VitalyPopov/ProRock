@@ -88,7 +88,6 @@ type
     function LineNow(aLine: integer): integer;
     function ShownStyle(aRow: TRowCT; aColumn: integer): cardinal;
     function NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
-    procedure ShiftColumnEntries;
     procedure ShiftCells;
     function LiftSpills: TArray<TSpill>;
     procedure PlaceSpills(const aSpills: TArray<TSpill>);
@@ -258,7 +257,7 @@ begin
     Exit(aRow.C[index].S);
   if (aRow <> nil) and aRow.CustomFormat then
     Exit(aRow.S);
-  Result := fStore.ColumnStyle(aColumn);
+  Result := fStore.RowList(False).ColumnStyle(aColumn);
 end;
 
 // a row inserted as the row above; in the columns of the table it joins as the change says; nil when there is nothing to copy
@@ -268,7 +267,7 @@ var
 
   procedure Add(aColumn: integer; aStyle: cardinal);
   begin
-    var shown: cardinal := fStore.ColumnStyle(aColumn);
+    var shown: cardinal := fStore.RowList(False).ColumnStyle(aColumn);
     if made.CustomFormat then
       shown := made.S;
     if aStyle = shown then
@@ -326,143 +325,33 @@ begin
     FreeAndNil(Result);
 end;
 
-// the <col> entries moved
-procedure TCellsHandler.ShiftColumnEntries;
-begin
-  var sheet: TWorksheetE := fStore.Objects(True);
-  if sheet.Cols.Count = 0 then
-    Exit;
-  var columns: TColCTList := fStore.SortedColumns;
-  var last: integer := fChange.Last;
-  SplitColumns(columns, fChange.First);
-  if fChange.Delta < 0 then
-  begin
-    if last < TUtility.cMaxColumn then
-      SplitColumns(columns, last + 1);
-    for var i := columns.Count - 1 downto 0 do
-      if (integer(columns[i].Min) >= fChange.First) and (integer(columns[i].Max) <= last) then
-        columns.Delete(i)
-      else if integer(columns[i].Min) > last then
-      begin
-        columns[i].Min := integer(columns[i].Min) + fChange.Delta;
-        columns[i].Max := integer(columns[i].Max) + fChange.Delta;
-      end;
-  end
-  else
-  begin
-    var source: integer := -1;
-    for var i := columns.Count - 1 downto 0 do
-      if integer(columns[i].Min) >= fChange.First then
-      begin
-        if integer(columns[i].Min) + fChange.Delta > TUtility.cMaxColumn then
-          columns.Delete(i)
-        else
-        begin
-          columns[i].Min := integer(columns[i].Min) + fChange.Delta;
-          columns[i].Max := Min(integer(columns[i].Max) + fChange.Delta, TUtility.cMaxColumn);
-        end;
-      end
-      else if integer(columns[i].Max) = fChange.First - 1 then
-        source := i;
-    if source >= 0 then
-      if not columns[source].Hidden and (columns[source].Width > 0) then
-        columns[source].Max := integer(columns[source].Max) + fChange.Delta
-      else
-      begin
-        var copy: TColCT := columns[source].Clone<TColCT>;
-        copy.Min := fChange.First;
-        copy.Max := fChange.First + fChange.Delta - 1;
-        copy.Clear(@copy.Hidden);
-        copy.Clear(@copy.Collapsed);
-        if copy.Width = 0 then
-        begin
-          copy.Clear(@copy.Width);
-          copy.Clear(@copy.CustomWidth);
-        end;
-        if copy.Present[@copy.Width] or (copy.Style <> 0) then
-          columns.Insert(source + 1, copy)
-        else
-          copy.Free;
-      end;
-  end;
-  if columns.Count = 0 then
-    sheet.Cols.Clear;
-end;
-
-// the rows or columns moved, those deleted gone (their values released), new ones as the row above or the column left
+// the rows or columns moved, the deleted ones' strings released, new rows as the row above
 procedure TCellsHandler.ShiftCells;
-var
-  map: TColumnMap;
 begin
   var rows: TXlsxRows := fStore.RowList(True);
-  var last: integer := fChange.Last;
-  if fChange.ByRows then
+  if not fChange.ByRows then
   begin
-    var index: integer;
-    rows.Find(fChange.First, index);
-    if fChange.Delta < 0 then
-      while (index < rows.Count) and (rows.Number(index) <= last) do
-      begin
-        for var cell: TCellCT in rows.Row(index).C do
-          fStore.RemoveValue(cell);
-        rows.Delete(index);
-      end
-    else
-      for var i := rows.Count - 1 downto index do
-        if rows.Number(i) + fChange.Delta > TUtility.cMaxRow then // only formats there (Plan)
-          rows.Delete(i);
-    rows.Shift(index, fChange.Delta);
-    if fChange.Delta < 0 then
-      Exit;
-    var source: integer;
-    var above: TRowCT := nil;
-    if (fChange.First > 1) and rows.Find(fChange.First - 1, source) then
-      above := rows.Row(source);
-    var below: TRowCT := nil;
-    if fChange.LeadsBody and rows.Find(fChange.First + fChange.Delta, source) then
-      below := rows.Row(source);
-    if (above <> nil) or (below <> nil) then
-    begin
-      var copies: TArray<TRowCT>;
-      SetLength(copies, fChange.Delta);
-      for var i := 0 to High(copies) do
-        copies[i] := NewRow(above, below, fChange.First + i);
-      if copies[0] <> nil then // nil: all are
-        rows.Insert(index, copies);
-    end;
+    fBook.SharedStringReleased(rows.MoveColumns(fChange.First, fChange.Delta));
     Exit;
   end;
-  ShiftColumnEntries;
-  var released: integer;
-  rows.ColumnsMoved(fChange.First, fChange.Delta, fStore.ColumnStyle(fChange.First), released);
-  for var i := 1 to released do
-    fBook.SharedStringReleased;
-  map.Clear;
+  fBook.SharedStringReleased(rows.MoveRows(fChange.First, fChange.Delta));
   if fChange.Delta < 0 then
-    map.Delete(fChange.First, last)
-  else
-    map.Insert(fChange.First, fChange.Delta, fStore.ColumnStyle(fChange.First));
-  for var rowIndex: integer := 0 to rows.Count - 1 do
-  begin
-    if rows.Waits(rowIndex) then
-      Continue;
-    var leftmost, rightmost: integer;
-    rows.Ends(rowIndex, leftmost, rightmost);
-    if rightmost < fChange.First - Ord(fChange.Delta > 0) then // a column inserted takes the format left of it
-      Continue;
-    var row: TRowCT := rows.Row(rowIndex);
-    if fChange.Delta < 0 then
-    begin
-      var index: integer;
-      FindInRow(row, fChange.First, index);
-      while (index < row.C.Count) and (TUtility.ColumnOf(row.C[index].R) <= last) do
-      begin
-        fStore.RemoveValue(row.C[index]);
-        Inc(index);
-      end;
-    end;
-    MoveCells(row, map);
-  end;
+    Exit;
+  var source: integer;
+  var above: TRowCT := nil;
+  if (fChange.First > 1) and rows.Find(fChange.First - 1, source) then
+    above := rows.Row(source);
+  var below: TRowCT := nil;
+  if fChange.LeadsBody and rows.Find(fChange.First + fChange.Delta, source) then
+    below := rows.Row(source);
+  if (above = nil) and (below = nil) then
+    Exit;
+  var copies: TArray<TRowCT>;
+  SetLength(copies, fChange.Delta);
+  for var i := 0 to High(copies) do
+    copies[i] := NewRow(above, below, fChange.First + i);
+  if copies[0] <> nil then // nil: all are
+    rows.InsertRows(fChange.First, copies);
 end;
 
 // the dynamic arrays' spilled values taken out before rows or columns move (Plan let them)
@@ -555,18 +444,8 @@ begin
     for var area: TArea in fStore.Areas(akMerge) do
       if (area.Left < fChange.First) and (area.Right >= fChange.First) then
         moved := True;
-  if not moved then
-    Exit;
-  rows.FitLater;
-  for var index: integer := 0 to rows.Count - 1 do
-    if not rows.Waits(index) and rows.MayHoldHeight(index) then
-    begin
-      var row: TRowCT := rows.Row(index);
-      if not row.Present[@row.Ht] or row.CustomHeight then
-        Continue;
-      fStore.Objects(True);
-      row.Clear(@row.Ht);
-    end;
+  if moved then
+    fStore.RowList(True).FitHeights;
 end;
 
 procedure TCellsHandler.Apply;

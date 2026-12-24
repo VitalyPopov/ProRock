@@ -49,10 +49,6 @@ type
     fTablesEdited: boolean;
     fTablesPackage: TPackageOoxml;
     fTablesVersion: cardinal;
-    // dropped with fObjects: another text may stand at the same address
-    fPlace: TPeekPlace;
-    // where ColumnEntry found the last one
-    fColumnAt: integer;
 
     procedure Find(aKind: TAreaKind);
     procedure FindFormulas;
@@ -69,8 +65,6 @@ type
     function StillFound(aKind: TAreaKind): boolean;
     function CellForValue(aRow, aColumn: integer): TCellCT;
     function CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
-    // the cell from an unread row's text, the row left unread; pkUnknown: aObject is the answer, the row read (nil: no cell)
-    function Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
     // the cell's own formula, Text as FormulaText gives it
     function FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula): boolean;
     function Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
@@ -82,8 +76,8 @@ type
     procedure Forget;
     // the part's objects for the user to keep and change
     function HandOut: TWorksheetE;
-    // the objects as the file takes them: before a save
-    procedure Settle;
+    // around a save, whatever it ends with
+    procedure Saving;
     procedure Saved;
 
     // the part's objects, a missing r filled on the first call; the rows only through RowList
@@ -99,9 +93,6 @@ type
     procedure ApplyAxis(aByRows: boolean; aFirst, aLast: integer; const aChange: TAxisChange);
     // each cell of the area given aNewStyle of its style, a whole column's or row's own style too; aExisting: only the cells there already
     procedure SetStyles(const aArea: TArea; const aNewStyle: TFunc<cardinal, cardinal>; aExisting: boolean);
-    function ColumnEntry(aColumn: integer): TColCT;
-    function ColumnStyle(aColumn: integer): cardinal;
-    function SortedColumns: TColCTList;
     function ColumnEntries(aLeft, aRight: integer): TArray<TColCT>;
     function RowEntries(aTop, aBottom: integer): TArray<TRowCT>;
     // those of aTop..aBottom that are hidden
@@ -165,8 +156,6 @@ type
     property Part: string read fPart;
   end;
 
-// the <col> entry across aAt split there: ...aAt-1 and aAt...
-procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);
 function HasValue(aCell: TCellCT): boolean;
 // nothing left but its address: Excel keeps a cell with a format, a row with its own settings
 function IsBare(aObject: TXmlite; const aProperties: array of string): boolean;
@@ -208,19 +197,6 @@ function ColumnAxis(aColumn: TColCT): TAxisFormat;
 begin
   Result.Hidden := aColumn.Hidden;
   Result.Size := FileToWidth(aColumn.Width);
-end;
-
-procedure SplitColumns(aColumns: TColCTList; aAt: cardinal);
-begin
-  for var i := 0 to aColumns.Count - 1 do
-    if (aColumns[i].Min < aAt) and (aColumns[i].Max >= aAt) then
-    begin
-      var copy: TColCT := aColumns[i].Clone<TColCT>;
-      copy.Min := aAt;
-      aColumns[i].Max := aAt - 1;
-      aColumns.Insert(i + 1, copy);
-      Exit;
-    end;
 end;
 
 function HasValue(aCell: TCellCT): boolean;
@@ -279,14 +255,13 @@ end;
 function TXlsxSheet.HandOut: TWorksheetE;
 begin
   Forget;
-  fPlace.Text := nil;
   Result := Objects(True);
   fRows.HandOut;
 end;
 
-procedure TXlsxSheet.Settle;
+procedure TXlsxSheet.Saving;
 begin
-  fRows.Settle;
+  fRows.Saving;
 end;
 
 procedure TXlsxSheet.Saved;
@@ -305,7 +280,6 @@ begin
   else
     Result := package.Part<TWorksheetE>(fPart);
   fObjects := Result;
-  fPlace.Text := nil;
   fObjectsPackage := package;
   fObjectsVersion := package.Version;
   fObjectsEdited := aEdit;
@@ -314,44 +288,8 @@ end;
 
 function TXlsxSheet.RowList(aEdit: boolean): TXlsxRows;
 begin
-  fRows.Attach(Objects(aEdit));
+  Objects(aEdit);
   Result := fRows;
-end;
-
-function TXlsxSheet.Peek(aRow, aColumn: integer; out aCell: TPeekCell; out aObject: TCellCT): TPeeked;
-begin
-  aObject := nil;
-  var rows: TXlsxRows := RowList(False);
-  var text: PChar;
-  var size: integer;
-  var index: integer := fPlace.Index;
-  var kept: boolean := (fPlace.Text <> nil) and (index < rows.Count) and (rows.Number(index) = aRow) and
-    rows.Text(index, text, size) and (text = fPlace.Text);
-  if not kept and not rows.Find(aRow, index) then
-    Exit(pkEnd);
-  // the text is in the file's columns, whatever moved since
-  var column: integer := rows.TextColumn(index, aColumn);
-  Result := pkUnknown;
-  if column >= 0 then
-  begin
-    if not kept or fPlace.Passed(column) then
-    begin
-      // a row read already leaves the place kept: an array's cells ask its first one in between
-      kept := rows.Look(index, text, size);
-      if kept then
-        fPlace.Start(text, size, index);
-    end;
-    if kept then
-    begin
-      Result := fPlace.Find(column, aCell);
-      if Result <> pkUnknown then
-        Exit;
-      fPlace.Text := nil;
-    end;
-  end;
-  var cellIndex: integer;
-  if FindInRow(rows.Row(index), aColumn, cellIndex) then
-    aObject := rows.Row(index).C[cellIndex];
 end;
 
 function TXlsxSheet.FindCell(aRow, aColumn: integer): TCellCT;
@@ -368,25 +306,13 @@ function TXlsxSheet.EffectiveStyle(aRow, aColumn: integer): cardinal;
 begin
   var cell: TPeekCell;
   var cellObject: TCellCT;
-  if Peek(aRow, aColumn, cell, cellObject) = pkCell then
+  var rows: TXlsxRows := RowList(False);
+  if rows.Peek(aRow, aColumn, cell, cellObject) = pkCell then
     Exit(cell.Style);
   if cellObject <> nil then
     Exit(cellObject.S);
-  var rows: TXlsxRows := RowList(False);
-  var index, size: integer;
-  if rows.Find(aRow, index) then
-  begin
-    var text: PChar;
-    var formatted: boolean;
-    if not rows.Text(index, text, size) or not RowStyle(text, size, formatted, Result) then
-    begin
-      formatted := rows.Row(index).CustomFormat;
-      Result := rows.Row(index).S;
-    end;
-    if formatted then
-      Exit;
-  end;
-  Result := ColumnStyle(aColumn);
+  if not rows.RowFormat(aRow, Result) then
+    Result := rows.ColumnStyle(aColumn);
 end;
 
 // the cell as it is, created where Excel expects it (rows in order, cells by column) with the style it shows
@@ -483,7 +409,7 @@ begin
   end
   else
   begin
-    var column: TColCT := ColumnEntry(aIndex);
+    var column: TColCT := RowList(False).ColumnEntry(aIndex);
     if column = nil then
       Result := AxisDefault(False)
     else
@@ -653,66 +579,10 @@ begin
       end;
 end;
 
-// the column's <col>, nil when it has none
-function TXlsxSheet.ColumnEntry(aColumn: integer): TColCT;
-
-  function Found(aColumns: TColCTList; aFirst, aLast: integer): TColCT;
-  begin
-    for var index: integer := aFirst to Min(aLast, integer(aColumns.Count) - 1) do
-      if (cardinal(aColumn) >= aColumns[index].Min) and (cardinal(aColumn) <= aColumns[index].Max) then
-      begin
-        fColumnAt := index;
-        Exit(aColumns[index]);
-      end;
-    Result := nil;
-  end;
-
-begin
-  Result := nil;
-  for var columns: TColsCT in Objects(False).Cols do
-  begin
-    Result := Found(columns.Col, fColumnAt, fColumnAt + 1); // columns are mostly asked for in order
-    if Result = nil then
-      Result := Found(columns.Col, 0, MaxInt);
-    if Result <> nil then
-      Exit;
-  end;
-end;
-
-function TXlsxSheet.ColumnStyle(aColumn: integer): cardinal;
-begin
-  var column: TColCT := ColumnEntry(aColumn);
-  if column = nil then
-    Result := 0
-  else
-    Result := column.Style;
-end;
-
-// the <col> entries in one <cols> sorted, as Excel writes them (a <cols> added when there is none)
-function TXlsxSheet.SortedColumns: TColCTList;
-begin
-  var sheet: TWorksheetE := Objects(True);
-  if sheet.Cols.Count = 0 then
-    sheet.Cols.Add(TColsCT.Create);
-  Result := sheet.Cols[0].Col;
-  while sheet.Cols.Count > 1 do
-  begin
-    var other: TColCTList := sheet.Cols[1].Col;
-    while other.Count > 0 do
-      Result.Add(other.Extract(other[0]));
-    sheet.Cols.Delete(1);
-  end;
-  Result.Sort(TComparer<TColCT>.Construct(
-    function(const aLeftColumn, aRightColumn: TColCT): integer
-    begin
-      Result := CompareValue(int64(aLeftColumn.Min), int64(aRightColumn.Min));
-    end));
-end;
-
 // the <col> entries covering aLeft..aRight exactly, in order: those there split at the ends, the gaps filled
 function TXlsxSheet.ColumnEntries(aLeft, aRight: integer): TArray<TColCT>;
 begin
-  var columns: TColCTList := SortedColumns;
+  var columns: TColCTList := RowList(True).SortedColumns;
   SplitColumns(columns, aLeft);
   if aRight < TUtility.cMaxColumn then
     SplitColumns(columns, aRight + 1);
@@ -1314,7 +1184,7 @@ function TXlsxSheet.ValueAt(aRow, aColumn: integer; out aValue: Variant): TCellV
 begin
   var cell: TPeekCell;
   var cellObject: TCellCT;
-  case Peek(aRow, aColumn, cell, cellObject) of
+  case RowList(False).Peek(aRow, aColumn, cell, cellObject) of
     pkCell:
       if cell.ValueSize >= 0 then
         Exit(Decode(cell.Kind, cell.Style, cell.ValueText, aValue));
@@ -1330,7 +1200,7 @@ begin
   var text: string := '';
   var cell: TPeekCell;
   var cellObject: TCellCT;
-  case Peek(aRow, aColumn, cell, cellObject) of
+  case RowList(False).Peek(aRow, aColumn, cell, cellObject) of
     pkCell:
       text := cell.ValueText;
     pkUnknown:
@@ -1405,7 +1275,7 @@ function TXlsxSheet.FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula
 begin
   var cell: TPeekCell;
   var cellObject: TCellCT;
-  case Peek(aRow, aColumn, cell, cellObject) of
+  case RowList(False).Peek(aRow, aColumn, cell, cellObject) of
     pkEnd:
       Exit(False);
     pkCell:

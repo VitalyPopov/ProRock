@@ -797,7 +797,7 @@ type
     function Load: boolean;
     function Fail(const aCode, aError: string): boolean;
     procedure Exchange(aOther: TWorkbook);
-    procedure Settle;
+    procedure Saving;
     procedure Saved;
     function SheetNameError(const aName: string; aExcept: TWorksheet): string;
     function AddSheet(const aName: string): TWorksheet;
@@ -3623,10 +3623,10 @@ begin
 end;
 
 // the sheets' objects as the file takes them: before every save, Saved after it
-procedure TWorkbook.Settle;
+procedure TWorkbook.Saving;
 begin
   for var sheet: TWorksheet in fSheets do
-    sheet.fStore.Settle;
+    sheet.fStore.Saving;
 end;
 
 procedure TWorkbook.Saved;
@@ -3637,7 +3637,7 @@ end;
 
 function TWorkbook.Save: boolean;
 begin
-  Settle;
+  Saving;
   try
     Result := fBook.Package.Save;
   finally
@@ -3651,7 +3651,7 @@ begin
   var error: string := ExtensionError(aFileName);
   if not error.IsEmpty then
     Exit(Fail('Extension', error));
-  Settle;
+  Saving;
   try
     Result := fBook.Package.SaveAs(aFileName);
   finally
@@ -3662,7 +3662,7 @@ end;
 
 function TWorkbook.SaveAs(aStream: TStream): boolean;
 begin
-  Settle;
+  Saving;
   try
     Result := fBook.Package.SaveAs(aStream);
   finally

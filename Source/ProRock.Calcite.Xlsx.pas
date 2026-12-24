@@ -122,7 +122,7 @@ type
     function Date1904: boolean;
     function SharedString(aIndex: integer): string;
     function SharedStringIndex(const aText: string): integer;
-    procedure SharedStringReleased;
+    procedure SharedStringReleased(aTimes: integer = 1);
     function IsDateStyle(aStyle: cardinal): boolean;
     // aStyle with aFormat's aspects that differ, found in cellXfs or added; aStyle itself when none differs; -1 when there are no styles
     function ChangedStyle(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): integer;
@@ -812,14 +812,14 @@ begin
   end;
 end;
 
-procedure TXlsxBook.SharedStringReleased;
+procedure TXlsxBook.SharedStringReleased(aTimes: integer);
 begin
-  if fSharedStringsPart.IsEmpty then
+  if fSharedStringsPart.IsEmpty or (aTimes = 0) then
     Exit;
   var strings: TSstE := fPackage.EditPart<TSstE>(fSharedStringsPart);
   if strings.Present[@strings.Count] and (strings.Count > 0) then
   begin
-    strings.Count := strings.Count - 1;
+    strings.Count := strings.Count - Min(strings.Count, cardinal(aTimes));
     strings.SetPresent(@strings.Count);
   end;
 end;
