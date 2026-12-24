@@ -42,6 +42,7 @@ type
     fAreas: array[TAreaKind] of TAreaList;
     fFound: set of TAreaKind;
     fShared: TDictionary<cardinal, TGridCell>;
+    fSharedTwice: boolean; // an si of two groups: fShared knows one of them
     // the table parts in Excel's order as KnowTables found them, valid as fObjects is (handed out: TablesStillListed)
     fTables: TArray<TXlsxTable>;
     fTablesListed: integer;
@@ -58,6 +59,7 @@ type
     function TablesStillListed: boolean;
     function TablesFault: string;
     procedure KnowTables(aEdit: boolean);
+    procedure ForgetTables;
     function IsSpilled(aCell: TCellCT): boolean;
     // the shared formula's first cell: its text, the group's area
     function SharedFirst(aIndex: cardinal; out aFirst: TGridCell): boolean;
@@ -108,8 +110,8 @@ type
     function FindTable(aId: integer; aEdit: boolean; out aTable: TXlsxTable): boolean;
     // the table's data rows: none while its one row is Excel's insert row (the part says so and the row is empty)
     function TableRows(const aTable: TXlsxTable): integer;
-    // after a table part added to the sheet
-    procedure ForgetTables;
+    // aTable's part and its entry on the sheet, aTable the package's then; False: the package does not take it, nothing changed
+    function AddTable(aTable: TTableE): boolean;
     // the table's part, its query's and its entry on the sheet gone; the cells stay
     procedure RemoveTable(const aTable: TXlsxTable);
     function Areas(aKind: TAreaKind): TArray<TArea>;
@@ -171,6 +173,7 @@ const
   cDefaultRowHeight = 15;
   // found together, with the shared formulas
   cFormulaKinds = [akArray, akSpill, akDataTable];
+  cTableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
 
 function WidthToFile(aCharacters: Double): Double;
 begin
@@ -606,6 +609,7 @@ begin
   var spills: TList<TArea> := TList<TArea>.Create;
   var dataTables: TList<TArea> := TList<TArea>.Create;
   var shared: TDictionary<cardinal, TGridCell> := TDictionary<cardinal, TGridCell>.Create;
+  var twice: boolean := False;
   try
     for var row: TGridRow in RowList(False).AreaRows do
       for var at: TGridCell in row.Cells do
@@ -616,7 +620,10 @@ begin
         if cell.F.T = stcftShared then
         begin
           if cell.F.Ref <> '' then // the first cell: its text, the group's area
+          begin
+            twice := twice or shared.ContainsKey(cell.F.Si);
             shared.AddOrSetValue(cell.F.Si, at);
+          end;
           Continue;
         end;
         var area: TArea;
@@ -636,6 +643,7 @@ begin
     fAreas[akDataTable].Assign(dataTables.ToArray);
     fShared.Free;
     fShared := shared;
+    fSharedTwice := twice;
     shared := nil;
   finally
     shared.Free;
@@ -741,6 +749,7 @@ end;
 procedure TXlsxSheet.ForgetTables;
 begin
   fTablesKnown := False;
+  fFound := fFound - [akTable, akTableRow];
 end;
 
 function TXlsxSheet.Tables(aEdit: boolean): TArray<TXlsxTable>;
@@ -828,6 +837,38 @@ begin
       Result := Result + [table];
 end;
 
+// a free part beside the sheets' folder: its target from the sheet's part
+function NewTarget(aPackage: TPackageOoxml; const aSheetPart: string): string;
+begin
+  var levels: TArray<string> := aSheetPart.Split(['/']);
+  var folder: string := '';
+  for var index := 0 to Length(levels) - 3 do
+    folder := folder + levels[index] + '/';
+  var number: integer := 0;
+  repeat
+    Inc(number);
+    Result := Format('tables/table%d.xml', [number]);
+  until not aPackage.HasPart(folder + Result);
+  if Length(levels) >= 2 then
+    Result := '../' + Result;
+end;
+
+function TXlsxSheet.AddTable(aTable: TTableE): boolean;
+begin
+  var package: TPackageOoxml := fBook.Package;
+  var relationship: string;
+  Result := package.AddPart(fPart, cTable, NewTarget(package, fPart), cTableType, aTable, relationship) <> '';
+  if not Result then
+    Exit;
+  var sheet: TWorksheetE := Objects(True);
+  var listed: TTablePartCT := TTablePartCT.Create;
+  listed.Id := relationship;
+  sheet.TableParts.TablePart.Add(listed);
+  sheet.TableParts.Count := sheet.TableParts.TablePart.Count;
+  sheet.TableParts.SetPresent(@sheet.TableParts.Count);
+  ForgetTables;
+end;
+
 procedure TXlsxSheet.RemoveTable(const aTable: TXlsxTable);
 begin
   var sheet: TWorksheetE := Objects(True);
@@ -846,7 +887,7 @@ begin
   for var query: TRelationshipOoxml in package.Relationships(aTable.Part, cQueryTable) do
     package.RemovePart(aTable.Part, query.Part);
   package.RemovePart(fPart, aTable.Part);
-  fFound := fFound - [akTable, akTableRow];
+  ForgetTables;
 end;
 
 procedure TXlsxSheet.FindMerges;
@@ -911,6 +952,9 @@ begin
   found := fFound;
   for var kind: TAreaKind in found do
     kept[kind] := fAreas[kind].ToArray;
+  var shared: integer := 0;
+  if fShared <> nil then
+    shared := fShared.Count;
   Forget;
   for var kind: TAreaKind in found do
   begin
@@ -922,6 +966,8 @@ begin
       Exit(Format('%s: %d areas known, %d there, or not the same', [GetEnumName(TypeInfo(TAreaKind), Ord(kind)),
         Length(kept[kind]), Length(there)]));
   end;
+  if (akArray in found) and (fShared.Count <> shared) then
+    Result := Format('%d shared formulas known, %d there', [shared, fShared.Count]);
 end;
 
 // the kept list as KnowTables would keep it, against the tables found anew
@@ -1272,7 +1318,10 @@ begin
       formula.Clear('Ref');
       formula.XmlValue := EncodeText(moved);
     end;
-  ForgetFormulas;
+  if StillFound(akArray) and not fSharedTwice then
+    fShared.Remove(aIndex)
+  else
+    ForgetFormulas;
   fBook.FormulaChanged;
   Result := True;
 end;
@@ -1300,6 +1349,8 @@ begin
     fBook.SharedStringReleased;
   if aCell.IsPresent('F') then
   begin
+    if (aCell.F.T = stcftShared) and (aCell.F.Ref <> '') then
+      Unshare(aCell.F.Si); // the group's other cells hold no text of their own
     if aCell.F.T <> stcftNormal then
       ForgetFormula(aCell);
     aCell.Clear('F');

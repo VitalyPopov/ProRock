@@ -52,10 +52,9 @@ type
 implementation
 
 uses System.SysUtils, System.Character, System.Math, System.Generics.Collections, System.Generics.Defaults, ProRock.Xmlite,
-  ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
 
 const
-  cTableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
   cDefaultStyle = 'TableStyleMedium2';
   cGone = 'the table is no longer on the sheet';
   cTotalKinds: array[TTableTotal] of TTotalsRowFunctionST = (sttrfNone, sttrfSum, sttrfAverage, sttrfCount, sttrfCountNums,
@@ -307,22 +306,6 @@ begin
     Result := Format('the name "%s" is not one Excel takes: %s', [aName, Result]);
 end;
 
-// a free part beside the sheets' folder: its target from the sheet's part
-function NewTarget(aPackage: TPackageOoxml; const aSheetPart: string): string;
-begin
-  var levels: TArray<string> := aSheetPart.Split(['/']);
-  var folder: string := '';
-  for var index := 0 to Length(levels) - 3 do
-    folder := folder + levels[index] + '/';
-  var number: integer := 0;
-  repeat
-    Inc(number);
-    Result := Format('tables/table%d.xml', [number]);
-  until not aPackage.HasPart(folder + Result);
-  if Length(levels) >= 2 then
-    Result := '../' + Result;
-end;
-
 // the header cells as the columns' names: Excel writes them as texts
 procedure WriteHeaders(aStore: TXlsxSheet; const aArea: TArea; const aColumns: TArray<string>);
 begin
@@ -341,7 +324,6 @@ class function TXlsxTables.Add(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; const aAr
 begin
   Result := 0;
   var store: TXlsxSheet := aSheet.Store;
-  var package: TPackageOoxml := aRun.Book.Package;
   var area: TArea := aArea;
   var tableName: string;
   var columns: TArray<string>;
@@ -362,23 +344,13 @@ begin
       if (table.Table <> nil) and (table.Table.Id > id) then
         id := table.Table.Id;
   Inc(id);
-  var relationship: string;
-  if package.AddPart(store.Part, cTable, NewTarget(package, store.Part), cTableType, NewTable(id, tableName, area, columns,
-    aArea.Top = aArea.Bottom), relationship) = '' then
+  if not store.AddTable(NewTable(id, tableName, area, columns, aArea.Top = aArea.Bottom)) then
   begin
     aWhy := 'the package does not take the table''s part';
     Exit;
   end;
   store.RemoveMerges(area);
   WriteHeaders(store, area, columns);
-  var sheet: TWorksheetE := store.Objects(True);
-  var listed: TTablePartCT := TTablePartCT.Create;
-  listed.Id := relationship;
-  sheet.TableParts.TablePart.Add(listed);
-  sheet.TableParts.Count := sheet.TableParts.TablePart.Count;
-  sheet.TableParts.SetPresent(@sheet.TableParts.Count);
-  store.ForgetTables;
-  store.Forget;
   Result := integer(id);
 end;
 
@@ -424,7 +396,6 @@ begin
     Exit;
   store.RemoveTable(found);
   ClearCells(store, found.Area);
-  store.Forget;
 end;
 
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
@@ -593,7 +564,6 @@ begin
     WriteTotals(aRun.Book, store, aId)
   else if under = '' then
     ClearCells(store, totals);
-  store.Forget;
 end;
 
 class function TXlsxTables.InsertRows(aRun: TXlsxRun; aSheet: TXlsxWalkSheet; aId, aIndex, aCount: integer;
@@ -751,7 +721,6 @@ begin
         aBook.ValueChanged;
         aBook.FormulaChanged;
       end;
-      aStore.Forget;
       Exit('');
     end;
 end;
@@ -988,7 +957,6 @@ begin
       aStore.ApplyAxis(True, target, target, change);
     end;
   end;
-  aStore.Forget;
 end;
 
 // the sort as Excel records it in the table: the header's button shows it
