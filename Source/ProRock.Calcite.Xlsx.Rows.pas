@@ -69,6 +69,8 @@ type
     // an entry a row; First, Last and Height hold for an unread row only
     fEntries: TArray<TRowShape>;
     fCount: integer;
+    // over all entries, told by Fill and FormulaAdded; once True it stays
+    fAnyFormula, fAnyArea: boolean;
     // False: the rows themselves answer - the objects are handed out, or Fill did not end (the user's OnIssue may raise)
     fKept, fHandedOut: boolean;
     // from this row on a read row's cells may tell the row before a Shift (the column is right), until a save; cNone: nowhere
@@ -240,6 +242,10 @@ type
     function StyleAt(aRow, aColumn: integer): cardinal;
     // the <col> entries in one <cols> sorted, as Excel writes them (a <cols> added when there is none)
     function SortedColumns: TColCTList;
+
+    // False: no row has a formula (of AreaRows' kinds), nothing to walk for; True: look
+    function AnyFormula: boolean;
+    function AnyArea: boolean;
 
     // for the tests: how many rows have no objects yet
     function UnreadCount: integer;
@@ -490,6 +496,8 @@ begin
   Result.fIndex := 0;
   if aTop > 1 then
     Find(aTop, Result.fIndex);
+  if (aWalk in [gwFormulas, gwNamingCells]) and not AnyFormula or (aWalk = gwAreas) and not AnyArea then
+    Result.fIndex := Count;
 end;
 
 function TXlsxRows.Wanted(aIndex: integer; const aWalk: TGridRows): boolean;
@@ -761,6 +769,13 @@ begin
       end;
   fEntries := entries;
   fCount := Length(entries);
+  fAnyFormula := False;
+  fAnyArea := False;
+  for var index: integer := 0 to High(entries) do
+  begin
+    fAnyFormula := fAnyFormula or entries[index].MayHoldFormula;
+    fAnyArea := fAnyArea or entries[index].MayHoldArea;
+  end;
   fKept := True;
 end;
 
@@ -896,6 +911,16 @@ begin
     Exit(fEntries[aIndex].MayHoldFormula and fEntries[aIndex].MayHoldArea);
   var shape: TRowShape;
   Result := not Unread(aIndex, shape) or shape.MayHoldArea;
+end;
+
+function TXlsxRows.AnyFormula: boolean;
+begin
+  Result := not fKept or fAnyFormula;
+end;
+
+function TXlsxRows.AnyArea: boolean;
+begin
+  Result := not fKept or fAnyArea;
 end;
 
 function TXlsxRows.NoCell(aIndex: integer): boolean;
@@ -1795,6 +1820,8 @@ begin
     Exit;
   fEntries[index].MayHoldFormula := True;
   fEntries[index].MayHoldArea := fEntries[index].MayHoldArea or aArea;
+  fAnyFormula := True;
+  fAnyArea := fAnyArea or aArea;
   fEntries[index].NoCell := False;
 end;
 
@@ -1814,6 +1841,8 @@ begin
     if entry.Number <= before then
       Exit(Format('row %d stands after row %d', [entry.Number, before]));
     before := entry.Number;
+    if entry.MayHoldFormula and not fAnyFormula or entry.MayHoldArea and not fAnyArea then
+      Exit(Format('row %d may hold a formula or an area, the sheet is told to have none', [entry.Number]));
     var source: PChar;
     var size: integer;
     var shape: TRowShape;
