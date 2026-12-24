@@ -71,6 +71,7 @@ type
     fBook: TXlsxBook;
     fStore: TXlsxSheet;
     fIndex: integer; // the sheet's in the workbook
+    fStrings: integer; // its cells' shared strings
     procedure ShowAnother;
     procedure ListCaches(aTo: TList<string>);
     procedure Unlist(aCaches: TList<string>);
@@ -78,6 +79,8 @@ type
   public
     constructor Create(aRun: TXlsxRun; aSheet: TXlsxWalkSheet);
     function Refusal: string;
+    // before anything is written: it reads every row, the user's OnIssue may raise
+    procedure CountStrings;
     procedure Apply;
   end;
 
@@ -284,12 +287,18 @@ begin
   end;
 end;
 
+procedure TSheetRemoval.CountStrings;
+begin
+  fStrings := 0;
+  for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn)) do
+    if (at.Cell.T = stctS) and at.Cell.Present[@at.Cell.V] then
+      Inc(fStrings);
+end;
+
 procedure TSheetRemoval.Apply;
 begin
   ShowAnother;
-  for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn)) do
-    if (at.Cell.T = stctS) and at.Cell.Present[@at.Cell.V] then
-      fBook.SharedStringReleased;
+  fBook.SharedStringReleased(fStrings);
   var caches: TList<string> := TList<string>.Create(TIStringComparer.Ordinal);
   try
     ListCaches(caches);
@@ -585,6 +594,7 @@ begin
       Result := fPlaces.Refusal;
     if Result <> '' then
       Exit;
+    removal.CountStrings;
     fPlaces.Apply;
     removal.Apply;
   finally

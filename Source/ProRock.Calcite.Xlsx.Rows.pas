@@ -1162,9 +1162,6 @@ procedure TXlsxRows.Shift(aIndex, aFirst, aDelta: integer);
 begin
   if not fKept then
   begin
-    // all read before the first changes: the user's OnIssue may raise, or take the objects
-    for var index: integer := aIndex to Count - 1 do
-      fList[index];
     for var index: integer := aIndex to Count - 1 do
     begin
       var moved: TRowCT := fList[index];
@@ -1188,23 +1185,32 @@ function TXlsxRows.MoveRows(const aChange: TSheetChange): integer;
 begin
   Result := 0;
   var first, last: integer;
-  if not aChange.Inserted then
+  // all read before the first changes: the user's OnIssue may raise, or take the objects
+  if aChange.Inserted then
+  begin
+    RowAt(aChange.First - 1);
+    if aChange.LeadsBody then
+      RowAt(aChange.First);
+    Find(aChange.First, first);
+  end
+  else
   begin
     Span(aChange.First, aChange.Last, first, last);
     for var index: integer := first to last do
       Inc(Result, StringsIn(Read(index), 1, TUtility.cMaxColumn));
+  end;
+  if not fKept then
+    for var index: integer := first to Count - 1 do
+      fList[index];
+  if not aChange.Inserted then
     for var index: integer := last downto first do
-      Delete(index);
-  end
+      Delete(index)
   else
-  begin
-    Find(aChange.First, first);
     for var index: integer := Count - 1 downto first do
       if Number(index) + aChange.Count > TUtility.cMaxRow then // only formats there: the caller has looked
         Delete(index)
       else
         Break;
-  end;
   Shift(first, aChange.First, aChange.Delta);
   if aChange.Inserted then
     InsertRows(aChange);
@@ -1213,7 +1219,7 @@ end;
 function TXlsxRows.MoveColumns(const aChange: TSheetChange): integer;
 begin
   Result := ColumnsMoved(aChange.First, aChange.Delta);
-  if not fKept then // all read before the first changes, as in Shift
+  if not fKept then // all read before the first changes, as in MoveRows
     for var index: integer := 0 to Count - 1 do
       fList[index];
   MoveColumnEntries(aChange.First, aChange.Delta);

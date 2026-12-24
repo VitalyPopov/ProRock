@@ -1585,7 +1585,10 @@ begin
   begin
     var edge: TArea := TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn);
     if change.ByRows then
-      edge.Top := limit - change.Delta + 1
+    begin
+      edge.Top := limit - change.Delta + 1;
+      edge.Bottom := MaxInt; // a faulty file's rows below the sheet too
+    end
     else
       edge.Left := limit - change.Delta + 1;
     for var at: TGridCell in rows.Cells(edge) do
