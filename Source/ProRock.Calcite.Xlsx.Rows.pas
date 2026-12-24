@@ -133,6 +133,9 @@ type
     // whole columns moved, the waiting rows' part, before the <col> entries': their deleted cells with a shared string
     function ColumnsMoved(aFirst, aDelta: integer): integer;
     procedure MoveColumnEntries(aFirst, aDelta: integer);
+    function NewRow(const aChange: TSheetChange; aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
+    // the rows moved, aChange's new ones where none stand
+    procedure InsertRows(const aChange: TSheetChange);
     function MayHoldHeight(aIndex: integer): boolean;
     // a waiting row's entry after a column move; False: its text does not tell
     function Shifted(aIndex, aFirst, aDelta: integer; var aEntry: TRowShape; out aReleased: integer): boolean;
@@ -176,12 +179,10 @@ type
     // a formula was put into a cell of the row; aArea: an array formula, a data table, a shared formula's first cell
     procedure FormulaAdded(aRow: integer; aArea: boolean = False);
 
-    // whole rows moved, those of a delete (aDelta < 0) gone; the cells' shared strings that went with them. All are read first
-    function MoveRows(aFirst, aDelta: integer): integer;
+    // whole rows inserted, as the one above, or deleted; the cells' shared strings that went with them
+    function MoveRows(const aChange: TSheetChange): integer;
     // the same for columns, their <col> entries too; an inserted one takes the format of the one left of it
-    function MoveColumns(aFirst, aDelta: integer): integer;
-    // new rows from row aNumber on, where none stand
-    procedure InsertRows(aNumber: integer; const aRows: TArray<TRowCT>);
+    function MoveColumns(const aChange: TSheetChange): integer;
     // before a <col> entry gets another style: the cells of added columns are made by the one they have now
     procedure ReadMoved;
     // the automatic heights dropped: Excel fits them on open
@@ -194,6 +195,8 @@ type
     // the column's <col>, nil when it has none
     function ColumnEntry(aColumn: integer): TColCT;
     function ColumnStyle(aColumn: integer): cardinal;
+    // the cell's style, or the one a new cell takes there, as in Excel: a formatted row's, else its column's
+    function StyleAt(aRow, aColumn: integer): cardinal;
     // the <col> entries in one <cols> sorted, as Excel writes them (a <cols> added when there is none)
     function SortedColumns: TColCTList;
 
@@ -1061,21 +1064,88 @@ begin
   fEntries[aIndex].Number := aNumber;
 end;
 
-procedure TXlsxRows.InsertRows(aNumber: integer; const aRows: TArray<TRowCT>);
+// a row inserted as the row above; in the columns of the table it joins as the change says; nil when there is nothing to copy
+function TXlsxRows.NewRow(const aChange: TSheetChange; aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
+var
+  made: TRowCT;
+
+  procedure Add(aColumn: integer; aStyle: cardinal);
+  begin
+    var shown: cardinal := ColumnStyle(aColumn);
+    if made.CustomFormat then
+      shown := made.S;
+    if aStyle = shown then
+      Exit;
+    var added: TCellCT := TCellCT.Create;
+    added.R := TUtility.CellName(aNumber, aColumn);
+    added.S := aStyle;
+    made.C.Add(added);
+  end;
+
+  // the row above's cells in aLeft..aRight
+  procedure CopyAbove(aLeft, aRight: integer);
+  begin
+    for var at: TGridCell in Cells(TArea.Make(aChange.First - 1, aLeft, aChange.First - 1, aRight)) do
+      Add(at.Column, at.Cell.S);
+  end;
+
 begin
+  made := TRowCT.Create;
+  Result := made;
+  made.R := aNumber;
+  var totals: boolean := aChange.Joins = TTablePart.tpTotals;
+  if (aAbove <> nil) and aAbove.CustomFormat and not totals then
+  begin
+    made.S := aAbove.S;
+    made.CustomFormat := True;
+  end;
+  var sized: TRowCT := aAbove;
+  if aChange.LeadsBody then // the row above is the table's header
+    sized := aBelow;
+  if (sized <> nil) and sized.CustomHeight and not totals then
+  begin
+    made.Ht := sized.Ht;
+    made.CustomHeight := True;
+  end;
+  if (aAbove <> nil) and aAbove.Present[@aAbove.Spans] then
+    made.Spans := aAbove.Spans;
+  if totals or aChange.LeadsBody then
+  begin
+    CopyAbove(1, aChange.Table.Left - 1);
+    if aChange.LeadsBody then
+      for var column: integer := aChange.Table.Left to aChange.Table.Right do
+        Add(column, StyleAt(aChange.First + aChange.Delta, column));
+    CopyAbove(aChange.Table.Right + 1, TUtility.cMaxColumn);
+  end
+  else
+    CopyAbove(1, TUtility.cMaxColumn);
+  if (made.C.Count = 0) and not made.CustomFormat and not made.CustomHeight then
+    FreeAndNil(Result);
+end;
+
+procedure TXlsxRows.InsertRows(const aChange: TSheetChange);
+begin
+  var above: TRowCT := RowAt(aChange.First - 1);
+  var below: TRowCT := nil;
+  if aChange.LeadsBody then
+    below := RowAt(aChange.First + aChange.Count);
+  if (above = nil) and (below = nil) then
+    Exit;
+  var made: TArray<TRowCT>;
+  SetLength(made, aChange.Count);
+  for var index: integer := 0 to High(made) do
+    made[index] := NewRow(aChange, above, below, aChange.First + index);
+  if made[0] = nil then // all are
+    Exit;
   var at: integer;
-  Find(aNumber, at);
-  for var index: integer := High(aRows) downto 0 do
-    fList.Insert(at, aRows[index]);
+  Find(aChange.First, at);
+  for var index: integer := High(made) downto 0 do
+    fList.Insert(at, made[index]);
   if not fKept then
     Exit;
-  OpenEntries(at, Length(aRows));
-  for var index: integer := 0 to High(aRows) do
-  begin
-    fEntries[at + index].Number := NumberOf(aRows[index]);
-    fEntries[at + index].MayHoldFormula := HasFormula(aRows[index]);
-    fEntries[at + index].MayHoldArea := HasArea(aRows[index]);
-  end;
+  OpenEntries(at, Length(made)); // cells with a format alone: no formula, no area
+  for var index: integer := 0 to High(made) do
+    fEntries[at + index].Number := aChange.First + index;
 end;
 
 procedure TXlsxRows.Delete(aIndex: integer);
@@ -1114,13 +1184,13 @@ begin
   MoveBands(fBands, aFirst, aDelta);
 end;
 
-function TXlsxRows.MoveRows(aFirst, aDelta: integer): integer;
+function TXlsxRows.MoveRows(const aChange: TSheetChange): integer;
 begin
   Result := 0;
   var first, last: integer;
-  if aDelta < 0 then
+  if not aChange.Inserted then
   begin
-    Span(aFirst, aFirst - aDelta - 1, first, last);
+    Span(aChange.First, aChange.Last, first, last);
     for var index: integer := first to last do
       Inc(Result, StringsIn(Read(index), 1, TUtility.cMaxColumn));
     for var index: integer := last downto first do
@@ -1128,38 +1198,40 @@ begin
   end
   else
   begin
-    Find(aFirst, first);
+    Find(aChange.First, first);
     for var index: integer := Count - 1 downto first do
-      if Number(index) + aDelta > TUtility.cMaxRow then // only formats there: the caller has looked
+      if Number(index) + aChange.Count > TUtility.cMaxRow then // only formats there: the caller has looked
         Delete(index)
       else
         Break;
   end;
-  Shift(first, aFirst, aDelta);
+  Shift(first, aChange.First, aChange.Delta);
+  if aChange.Inserted then
+    InsertRows(aChange);
 end;
 
-function TXlsxRows.MoveColumns(aFirst, aDelta: integer): integer;
+function TXlsxRows.MoveColumns(const aChange: TSheetChange): integer;
 begin
-  Result := ColumnsMoved(aFirst, aDelta);
+  Result := ColumnsMoved(aChange.First, aChange.Delta);
   if not fKept then // all read before the first changes, as in Shift
     for var index: integer := 0 to Count - 1 do
       fList[index];
-  MoveColumnEntries(aFirst, aDelta);
+  MoveColumnEntries(aChange.First, aChange.Delta);
   var move: TColumnMoves := fColumns;
   move.Bands := TBandMap.Create(TUtility.cMaxColumn);
   try
-    MoveBands(move.Bands, aFirst, aDelta);
+    MoveBands(move.Bands, aChange.First, aChange.Delta);
     for var index: integer := 0 to Count - 1 do
     begin
       if Waits(index) then
         Continue;
       var leftmost, rightmost: integer;
       Ends(index, leftmost, rightmost);
-      if rightmost < aFirst - Ord(aDelta > 0) then // a column inserted takes the format left of it
+      if rightmost < aChange.First - Ord(aChange.Inserted) then // a column inserted takes the format left of it
         Continue;
       var row: TRowCT := Read(index);
-      if aDelta < 0 then
-        Inc(Result, StringsIn(row, aFirst, aFirst - aDelta - 1));
+      if not aChange.Inserted then
+        Inc(Result, StringsIn(row, aChange.First, aChange.Last));
       MoveCells(row, move);
     end;
   finally
@@ -1362,6 +1434,18 @@ begin
     Result := 0
   else
     Result := column.Style;
+end;
+
+function TXlsxRows.StyleAt(aRow, aColumn: integer): cardinal;
+begin
+  var cell: TPeekCell;
+  var cellObject: TCellCT;
+  if Peek(aRow, aColumn, cell, cellObject) = pkCell then
+    Exit(cell.Style);
+  if cellObject <> nil then
+    Exit(cellObject.S);
+  if not RowFormat(aRow, Result) then
+    Result := ColumnStyle(aColumn);
 end;
 
 function TXlsxRows.SortedColumns: TColCTList;

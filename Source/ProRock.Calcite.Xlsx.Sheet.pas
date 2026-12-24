@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Utility, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
+  ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
   ProRock.Calcite.Xlsx.Rows;
 
 type
@@ -29,6 +29,19 @@ type
   end;
 
   TXlsxSheet = class
+  private type
+    // a dynamic array's spilled value, lifted while rows or columns move: its place from the formula's cell
+    TSpillValue = record
+      Row, Column: integer;
+      Typed: boolean;
+      T: TCellTypeST;
+      V: string;
+    end;
+    // a dynamic array through rows or columns moved: its area before, its spilled values
+    TSpill = record
+      Area: TArea;
+      Values: TArray<TSpillValue>;
+    end;
   private
     fBook: TXlsxBook;
     fPart: string;
@@ -71,6 +84,9 @@ type
     function CellForFormula(aRow, aColumn: integer; aArea: boolean = False): TCellCT;
     // the cell's own formula, Text as FormulaText gives it
     function FormulaOf(aRow, aColumn: integer; out aFormula: TPeekFormula): boolean;
+    function LiftSpills: TArray<TSpill>;
+    procedure PlaceSpills(aLines: TSheetMap; const aSpills: TArray<TSpill>);
+    procedure FitAgain(const aChange: TSheetChange);
     function Decode(aKind: TCellTypeST; aStyle: cardinal; const aText: string; out aValue: Variant): TCellValueType;
   public
     constructor Create(aBook: TXlsxBook; const aPart: string);
@@ -146,6 +162,10 @@ type
     // the merged areas overlapping aArea gone
     procedure RemoveMerges(const aArea: TArea);
     procedure AddMerge(const aArea: TArea);
+    // aLines' change of rows or columns: why Excel or Calcite does not make it, '' when nothing in the cells does
+    function MoveRefusal(aLines: TSheetMap): string;
+    // the change made where MoveRefusal lets it: the cells, the rows' and columns' entries, the spills
+    procedure MoveLines(aLines: TSheetMap);
     procedure SetTabSelected(aValue: boolean);
     // the cell below and right of a frozen pane, '' when there is none
     function FrozenAt: string;
@@ -159,6 +179,12 @@ type
 
     property Part: string read fPart;
   end;
+
+const
+  // Excel's words
+  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
+    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
+    'enough rows or columns to make room for what you want to insert and then try again.';
 
 function HasValue(aCell: TCellCT): boolean;
 // nothing left but its address: Excel keeps a cell with a format, a row with its own settings
@@ -302,18 +328,9 @@ begin
   Result := RowList(False).CellAt(aRow, aColumn);
 end;
 
-// the style a new cell takes, as in Excel: a formatted row's, else its column's
 function TXlsxSheet.EffectiveStyle(aRow, aColumn: integer): cardinal;
 begin
-  var cell: TPeekCell;
-  var cellObject: TCellCT;
-  var rows: TXlsxRows := RowList(False);
-  if rows.Peek(aRow, aColumn, cell, cellObject) = pkCell then
-    Exit(cell.Style);
-  if cellObject <> nil then
-    Exit(cellObject.S);
-  if not rows.RowFormat(aRow, Result) then
-    Result := rows.ColumnStyle(aColumn);
+  Result := RowList(False).StyleAt(aRow, aColumn);
 end;
 
 // the cell as it is, created where Excel expects it (rows in order, cells by column) with the style it shows
@@ -1485,6 +1502,178 @@ begin
       rows.DeleteRow(row.Number);
     end;
   end;
+end;
+
+{$ENDREGION}
+
+{$REGION 'rows and columns moved'}
+
+// where the row (column) of the change's axis stands after it, 0: gone
+function LineNow(aLines: TSheetMap; aLine: integer): integer;
+begin
+  if aLines.Change.ByRows then
+    Result := aLines.Rows.Now(aLine)
+  else
+    Result := aLines.Columns.Now(aLine);
+end;
+
+// why Excel or Calcite does not move the cells so: arrays, spills, data tables, cells pushed off; '' when nothing does
+function TXlsxSheet.MoveRefusal(aLines: TSheetMap): string;
+const
+  cLater = ', which Calcite does not move yet';
+  cNotYet = ', which Calcite does not do yet';
+
+  function IsSpill(const aArea: TArea): boolean;
+  begin
+    for var spill: TArea in Areas(akSpill) do
+      if (spill.Top = aArea.Top) and (spill.Left = aArea.Left) then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  var change: TSheetChange := aLines.Change;
+  var rows: TXlsxRows := RowList(False);
+  var last: integer := change.Last;
+  var limit: integer := change.Limit;
+  for var area: TArea in Areas(akArray) do
+  begin
+    var low: integer := IfThen(change.ByRows, area.Top, area.Left);
+    var high: integer := IfThen(change.ByRows, area.Bottom, area.Right);
+    if IsSpill(area) then
+    begin // Excel moves the formula's cell and spills it again from there; with that cell it goes whole
+      var moved: integer := LineNow(aLines, low);
+      if moved = 0 then
+        Continue;
+      var anchor: string := TUtility.CellName(area.Top, area.Left);
+      if moved + high - low > limit then
+        Exit(Format('the dynamic array at %s spilled past the end of the worksheet (Excel shows #SPILL!)', [anchor]) +
+          cNotYet);
+      var gone: integer := Max(-change.Delta, 0); // a cell further on does not reach the spill
+      var near: TArea := area;
+      if change.ByRows then
+        Inc(near.Bottom, gone)
+      else
+        Inc(near.Right, gone);
+      for var at: TGridCell in rows.Cells(near) do
+        if HasValue(at.Cell) and not area.Holds(at.Row, at.Column) then
+        begin
+          var place: integer := LineNow(aLines, IfThen(change.ByRows, at.Row, at.Column));
+          if (place >= moved) and (place <= moved + high - low) then
+            Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) + cNotYet);
+        end;
+      Continue;
+    end;
+    if (change.Delta > 0) and (change.First > low) and (change.First <= high) or
+      (change.Delta < 0) and (change.First <= high) and (last >= low) and ((change.First > low) or (last < high)) then
+      Exit('You can''t change part of an array.');
+  end;
+  if Length(Areas(akDataTable)) > 0 then
+    Exit('a data table' + cLater);
+  if change.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
+  begin
+    var edge: TArea := TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn);
+    if change.ByRows then
+      edge.Top := limit - change.Delta + 1
+    else
+      edge.Left := limit - change.Delta + 1;
+    for var at: TGridCell in rows.Cells(edge) do
+      if HasValue(at.Cell) then
+        Exit(cPushedOff);
+  end;
+  Result := '';
+end;
+
+// the dynamic arrays' spilled values taken out before rows or columns move (MoveRefusal let them)
+function TXlsxSheet.LiftSpills: TArray<TSpill>;
+begin
+  Result := nil;
+  var rows: TXlsxRows := RowList(False);
+  for var area: TArea in Areas(akSpill) do
+  begin
+    var spill: TSpill;
+    spill.Area := area;
+    spill.Values := nil;
+    for var at: TGridCell in rows.Cells(area) do
+    begin
+      var cell: TCellCT := at.Cell;
+      if not cell.Present[@cell.V] or cell.IsPresent('F') or cell.IsPresent('Is') then
+        Continue;
+      Objects(True);
+      var value: TSpillValue;
+      value.Row := at.Row - area.Top;
+      value.Column := at.Column - area.Left;
+      value.Typed := cell.Present[@cell.T];
+      value.T := cell.T;
+      value.V := cell.V;
+      spill.Values := spill.Values + [value];
+      cell.Clear(@cell.V);
+      cell.Clear(@cell.T);
+      if not cell.Present[@cell.S] and not cell.Present[@cell.Cm] and not cell.Present[@cell.Vm] and
+        ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
+        rows.RowAt(at.Row).Remove(cell);
+    end;
+    Result := Result + [spill];
+  end;
+end;
+
+// the spilled values back, from where the formula's cell went; gone with it
+procedure TXlsxSheet.PlaceSpills(aLines: TSheetMap; const aSpills: TArray<TSpill>);
+begin
+  var byRows: boolean := aLines.Change.ByRows;
+  for var spill: TSpill in aSpills do
+  begin
+    var moved: integer;
+    if byRows then
+      moved := LineNow(aLines, spill.Area.Top)
+    else
+      moved := LineNow(aLines, spill.Area.Left);
+    var top: integer := IfThen(byRows, moved, spill.Area.Top);
+    var left: integer := IfThen(byRows, spill.Area.Left, moved);
+    for var value: TSpillValue in spill.Values do
+      if moved = 0 then
+      begin
+        if value.Typed and (value.T = stctS) then
+          fBook.SharedStringReleased;
+      end
+      else
+      begin
+        var cell: TCellCT := CellForStyle(top + value.Row, left + value.Column);
+        cell.V := value.V;
+        cell.SetPresent(@cell.V);
+        if value.Typed then
+        begin
+          cell.T := value.T;
+          cell.SetPresent(@cell.T);
+        end;
+      end;
+  end;
+end;
+
+// the rows' automatic heights dropped when columns move cells or grow a merged area: Excel fits them on open
+procedure TXlsxSheet.FitAgain(const aChange: TSheetChange);
+begin
+  if aChange.ByRows then
+    Exit;
+  var moved: boolean := RowList(False).UsedArea.Right >= aChange.First;
+  if not moved and (aChange.Delta > 0) then
+    for var area: TArea in Areas(akMerge) do
+      if (area.Left < aChange.First) and (area.Right >= aChange.First) then
+        moved := True;
+  if moved then
+    RowList(True).FitHeights;
+end;
+
+procedure TXlsxSheet.MoveLines(aLines: TSheetMap);
+begin
+  FitAgain(aLines.Change);
+  var spills: TArray<TSpill> := LiftSpills;
+  if aLines.Change.ByRows then
+    fBook.SharedStringReleased(RowList(True).MoveRows(aLines.Change))
+  else
+    fBook.SharedStringReleased(RowList(True).MoveColumns(aLines.Change));
+  PlaceSpills(aLines, spills);
+  Forget;
 end;
 
 {$ENDREGION}

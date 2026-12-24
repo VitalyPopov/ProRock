@@ -5,56 +5,28 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects,
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects,
   ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Sheet;
 
 type
-  TXlsxWalk = class;
-
   // a worksheet as the walk sees it: its name, its storage
   TXlsxWalkSheet = class
   private
-    fBook: TXlsxBook;
     fName: string;
     fStore: TXlsxSheet;
   public
-    constructor Create(aWalk: TXlsxWalk; const aName: string; aStore: TXlsxSheet);
+    constructor Create(const aName: string; aStore: TXlsxSheet);
     property Name: string read fName;
     property Store: TXlsxSheet read fStore;
   end;
-
-  // one kind of what a change moves: Plan gives why it refuses ('' when nothing does) and keeps its moves, Apply never refuses
-  TXlsxHandler = class
-  protected
-    fWalk: TXlsxWalk;
-    fChange: TSheetChange; // the walk's; empty when a sheet or tables alone are deleted
-    fLines: TSheetMap; // where the change leaves the sheet's rows and columns, borrowed; nil then too
-    // the sheet whose rows or columns move, or which is deleted: its book, storage and name
-    fSheet: TXlsxWalkSheet;
-    fBook: TXlsxBook;
-    fStore: TXlsxSheet;
-    fName: string;
-  public
-    constructor Create(aWalk: TXlsxWalk); virtual;
-    function Plan: string; virtual;
-    procedure Apply; virtual;
-  end;
-
-  TXlsxHandlerClass = class of TXlsxHandler;
 
   // the workbook's worksheets in order, for one insert, delete or sheet delete
   TXlsxWalk = class
   protected
     fBook: TXlsxBook;
     fSheets: TObjectList<TXlsxWalkSheet>;
-    fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
-    fChange: TSheetChange;
-    fHandlers: TObjectList<TXlsxHandler>; // the run's, in the order they plan
     fUnknownExtensions: TUnknownExtensions;
     fNotes: TList<string>;
-    function Planned: string;
-    // the change and where it leaves the sheet's lines to every handler
-    procedure Mapped(aLines: TSheetMap);
   public
     constructor Create(aBook: TXlsxBook);
     destructor Destroy; override;
@@ -68,56 +40,27 @@ type
     property Notes: TList<string> read fNotes;
   end;
 
-  // the cells, the rows' and columns' entries, the spills
-  TCellsHandler = class(TXlsxHandler)
-  private type
-    // a dynamic array's spilled value, lifted while rows or columns move: its place from the formula's cell
-    TSpillValue = record
-      Row, Column: integer;
-      Typed: boolean;
-      T: TCellTypeST;
-      V: string;
-    end;
-    // a dynamic array through rows or columns moved: its area before, its spilled values
-    TSpill = record
-      Area: TArea;
-      Values: TArray<TSpillValue>;
-    end;
-  private
-    // where the row (column) stands after the change, 0: gone
-    function LineNow(aLine: integer): integer;
-    function NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
-    procedure ShiftCells;
-    function LiftSpills: TArray<TSpill>;
-    procedure PlaceSpills(const aSpills: TArray<TSpill>);
-    procedure FitAgain;
-  public
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
   // a sheet deleted: the sheet itself, its entry, its parts and those only they lead to
-  TSheetHandler = class(TXlsxHandler)
+  TSheetRemoval = class
   private
+    fWalk: TXlsxWalk;
+    fSheet: TXlsxWalkSheet;
+    fBook: TXlsxBook;
+    fStore: TXlsxSheet;
     fIndex: integer; // the sheet's in the workbook
     procedure ShowAnother;
     procedure ListCaches(aTo: TList<string>);
     procedure Unlist(aCaches: TList<string>);
     procedure RemoveParts(aCaches: TList<string>);
   public
-    function Plan: string; override;
-    procedure Apply; override;
+    constructor Create(aWalk: TXlsxWalk; aSheet: TXlsxWalkSheet);
+    function Refusal: string;
+    procedure Apply;
   end;
-
-const
-  // Excel's words
-  cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
-    'worksheet. These non-empty cells might appear empty but have blank values, some formatting, or a formula. Delete ' +
-    'enough rows or columns to make room for what you want to insert and then try again.';
 
 implementation
 
-uses System.StrUtils, System.Math, System.Generics.Defaults;
+uses System.Math, System.Generics.Defaults;
 
 constructor TXlsxWalk.Create(aBook: TXlsxBook);
 begin
@@ -136,302 +79,15 @@ end;
 
 function TXlsxWalk.Add(const aName: string; aStore: TXlsxSheet): TXlsxWalkSheet;
 begin
-  Result := TXlsxWalkSheet.Create(Self, aName, aStore);
+  Result := TXlsxWalkSheet.Create(aName, aStore);
   fSheets.Add(Result);
 end;
 
-constructor TXlsxWalkSheet.Create(aWalk: TXlsxWalk; const aName: string; aStore: TXlsxSheet);
+constructor TXlsxWalkSheet.Create(const aName: string; aStore: TXlsxSheet);
 begin
   inherited Create;
-  fBook := aWalk.fBook;
   fName := aName;
   fStore := aStore;
-end;
-
-constructor TXlsxHandler.Create(aWalk: TXlsxWalk);
-begin
-  inherited Create;
-  fWalk := aWalk;
-  fSheet := aWalk.fSheet;
-  fBook := fSheet.fBook;
-  fStore := fSheet.fStore;
-  fName := fSheet.fName;
-end;
-
-function TXlsxHandler.Plan: string;
-begin
-  Result := '';
-end;
-
-procedure TXlsxHandler.Apply;
-begin
-end;
-
-function TCellsHandler.LineNow(aLine: integer): integer;
-begin
-  if fChange.ByRows then
-    Result := fLines.Rows.Now(aLine)
-  else
-    Result := fLines.Columns.Now(aLine);
-end;
-
-// why Excel or Calcite does not move the cells so: arrays, spills, data tables, cells pushed off; '' when nothing does
-function TCellsHandler.Plan: string;
-const
-  cLater = ', which Calcite does not move yet';
-  cNotYet = ', which Calcite does not do yet';
-
-  function IsSpill(const aArea: TArea): boolean;
-  begin
-    for var spill: TArea in fStore.Areas(akSpill) do
-      if (spill.Top = aArea.Top) and (spill.Left = aArea.Left) then
-        Exit(True);
-    Result := False;
-  end;
-
-begin
-  var rows: TXlsxRows := fStore.RowList(False);
-  var last: integer := fChange.Last;
-  var limit: integer := fChange.Limit;
-  for var area: TArea in fStore.Areas(akArray) do
-  begin
-    var low: integer := IfThen(fChange.ByRows, area.Top, area.Left);
-    var high: integer := IfThen(fChange.ByRows, area.Bottom, area.Right);
-    if IsSpill(area) then
-    begin // Excel moves the formula's cell and spills it again from there; with that cell it goes whole
-      var moved: integer := LineNow(low);
-      if moved = 0 then
-        Continue;
-      var anchor: string := TUtility.CellName(area.Top, area.Left);
-      if moved + high - low > limit then
-        Exit(Format('the dynamic array at %s spilled past the end of the worksheet (Excel shows #SPILL!)', [anchor]) +
-          cNotYet);
-      var gone: integer := Max(-fChange.Delta, 0); // a cell further on does not reach the spill
-      var near: TArea := area;
-      if fChange.ByRows then
-        Inc(near.Bottom, gone)
-      else
-        Inc(near.Right, gone);
-      for var at: TGridCell in rows.Cells(near) do
-        if HasValue(at.Cell) and not area.Holds(at.Row, at.Column) then
-        begin
-          var place: integer := LineNow(IfThen(fChange.ByRows, at.Row, at.Column));
-          if (place >= moved) and (place <= moved + high - low) then
-            Exit(Format('cells moved into the spill of the dynamic array at %s (Excel shows #SPILL!)', [anchor]) + cNotYet);
-        end;
-      Continue;
-    end;
-    if (fChange.Delta > 0) and (fChange.First > low) and (fChange.First <= high) or
-      (fChange.Delta < 0) and (fChange.First <= high) and (last >= low) and ((fChange.First > low) or (last < high)) then
-      Exit('You can''t change part of an array.');
-  end;
-  if Length(fStore.Areas(akDataTable)) > 0 then
-    Exit('a data table' + cLater);
-  if fChange.Delta > 0 then // a cell with only a format there is dropped, as Excel drops it
-  begin
-    var edge: TArea := TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn);
-    if fChange.ByRows then
-      edge.Top := limit - fChange.Delta + 1
-    else
-      edge.Left := limit - fChange.Delta + 1;
-    for var at: TGridCell in rows.Cells(edge) do
-      if HasValue(at.Cell) then
-        Exit(cPushedOff);
-  end;
-  Result := '';
-end;
-
-// a row inserted as the row above; in the columns of the table it joins as the change says; nil when there is nothing to copy
-function TCellsHandler.NewRow(aAbove, aBelow: TRowCT; aNumber: integer): TRowCT;
-var
-  made: TRowCT;
-
-  procedure Add(aColumn: integer; aStyle: cardinal);
-  begin
-    var shown: cardinal := fStore.RowList(False).ColumnStyle(aColumn);
-    if made.CustomFormat then
-      shown := made.S;
-    if aStyle = shown then
-      Exit;
-    var added: TCellCT := TCellCT.Create;
-    added.R := TUtility.CellName(aNumber, aColumn);
-    added.S := aStyle;
-    made.C.Add(added);
-  end;
-
-  // the row above's cells in aLeft..aRight
-  procedure CopyAbove(aLeft, aRight: integer);
-  begin
-    for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(fChange.First - 1, aLeft, fChange.First - 1, aRight)) do
-      Add(at.Column, at.Cell.S);
-  end;
-
-begin
-  made := TRowCT.Create;
-  Result := made;
-  made.R := aNumber;
-  var totals: boolean := fChange.Joins = TTablePart.tpTotals;
-  if (aAbove <> nil) and aAbove.CustomFormat and not totals then
-  begin
-    made.S := aAbove.S;
-    made.CustomFormat := True;
-  end;
-  var sized: TRowCT := aAbove;
-  if fChange.LeadsBody then // the row above is the table's header
-    sized := aBelow;
-  if (sized <> nil) and sized.CustomHeight and not totals then
-  begin
-    made.Ht := sized.Ht;
-    made.CustomHeight := True;
-  end;
-  if (aAbove <> nil) and aAbove.Present[@aAbove.Spans] then
-    made.Spans := aAbove.Spans;
-  if totals or fChange.LeadsBody then
-  begin
-    CopyAbove(1, fChange.Table.Left - 1);
-    if fChange.LeadsBody then
-      for var column: integer := fChange.Table.Left to fChange.Table.Right do
-        Add(column, fStore.EffectiveStyle(fChange.First + fChange.Delta, column));
-    CopyAbove(fChange.Table.Right + 1, TUtility.cMaxColumn);
-  end
-  else
-    CopyAbove(1, TUtility.cMaxColumn);
-  if (made.C.Count = 0) and not made.CustomFormat and not made.CustomHeight then
-    FreeAndNil(Result);
-end;
-
-// the rows or columns moved, the deleted ones' strings released, new rows as the row above
-procedure TCellsHandler.ShiftCells;
-begin
-  var rows: TXlsxRows := fStore.RowList(True);
-  if not fChange.ByRows then
-  begin
-    fBook.SharedStringReleased(rows.MoveColumns(fChange.First, fChange.Delta));
-    Exit;
-  end;
-  fBook.SharedStringReleased(rows.MoveRows(fChange.First, fChange.Delta));
-  if fChange.Delta < 0 then
-    Exit;
-  var above: TRowCT := rows.RowAt(fChange.First - 1);
-  var below: TRowCT := nil;
-  if fChange.LeadsBody then
-    below := rows.RowAt(fChange.First + fChange.Delta);
-  if (above = nil) and (below = nil) then
-    Exit;
-  var copies: TArray<TRowCT>;
-  SetLength(copies, fChange.Delta);
-  for var i := 0 to High(copies) do
-    copies[i] := NewRow(above, below, fChange.First + i);
-  if copies[0] <> nil then // nil: all are
-    rows.InsertRows(fChange.First, copies);
-end;
-
-// the dynamic arrays' spilled values taken out before rows or columns move (Plan let them)
-function TCellsHandler.LiftSpills: TArray<TSpill>;
-begin
-  Result := nil;
-  var rows: TXlsxRows := fStore.RowList(False);
-  for var area: TArea in fStore.Areas(akSpill) do
-  begin
-    var spill: TSpill;
-    spill.Area := area;
-    spill.Values := nil;
-    for var at: TGridCell in rows.Cells(area) do
-    begin
-      var cell: TCellCT := at.Cell;
-      if not cell.Present[@cell.V] or cell.IsPresent('F') or cell.IsPresent('Is') then
-        Continue;
-      fStore.Objects(True);
-      var value: TSpillValue;
-      value.Row := at.Row - area.Top;
-      value.Column := at.Column - area.Left;
-      value.Typed := cell.Present[@cell.T];
-      value.T := cell.T;
-      value.V := cell.V;
-      spill.Values := spill.Values + [value];
-      cell.Clear(@cell.V);
-      cell.Clear(@cell.T);
-      if not cell.Present[@cell.S] and not cell.Present[@cell.Cm] and not cell.Present[@cell.Vm] and
-        ((cell.XmlAttributes = nil) or (cell.XmlAttributes.Count = 0)) then
-        rows.RowAt(at.Row).Remove(cell);
-    end;
-    Result := Result + [spill];
-  end;
-end;
-
-// the spilled values back, from where the formula's cell went; gone with it
-procedure TCellsHandler.PlaceSpills(const aSpills: TArray<TSpill>);
-begin
-  for var spill: TSpill in aSpills do
-  begin
-    var moved: integer;
-    if fChange.ByRows then
-      moved := LineNow(spill.Area.Top)
-    else
-      moved := LineNow(spill.Area.Left);
-    var top: integer := IfThen(fChange.ByRows, moved, spill.Area.Top);
-    var left: integer := IfThen(fChange.ByRows, spill.Area.Left, moved);
-    for var value: TSpillValue in spill.Values do
-      if moved = 0 then
-      begin
-        if value.Typed and (value.T = stctS) then
-          fBook.SharedStringReleased;
-      end
-      else
-      begin
-        var cell: TCellCT := fStore.CellForStyle(top + value.Row, left + value.Column);
-        cell.V := value.V;
-        cell.SetPresent(@cell.V);
-        if value.Typed then
-        begin
-          cell.T := value.T;
-          cell.SetPresent(@cell.T);
-        end;
-      end;
-  end;
-end;
-
-// the rows' automatic heights dropped when columns move cells or grow a merged area: Excel fits them on open
-procedure TCellsHandler.FitAgain;
-begin
-  if fChange.ByRows then
-    Exit;
-  var moved: boolean := fStore.RowList(False).UsedArea.Right >= fChange.First;
-  if not moved and (fChange.Delta > 0) then
-    for var area: TArea in fStore.Areas(akMerge) do
-      if (area.Left < fChange.First) and (area.Right >= fChange.First) then
-        moved := True;
-  if moved then
-    fStore.RowList(True).FitHeights;
-end;
-
-procedure TCellsHandler.Apply;
-begin
-  FitAgain;
-  var spills: TArray<TSpill> := LiftSpills;
-  ShiftCells;
-  PlaceSpills(spills);
-end;
-
-// every handler's Plan in order: the first why, '' when none refuses
-function TXlsxWalk.Planned: string;
-begin
-  for var handler: TXlsxHandler in fHandlers do
-  begin
-    Result := handler.Plan;
-    if Result <> '' then
-      Exit;
-  end;
-  Result := '';
-end;
-
-procedure TXlsxWalk.Mapped(aLines: TSheetMap);
-begin
-  for var handler: TXlsxHandler in fHandlers do
-  begin
-    handler.fChange := fChange;
-    handler.fLines := aLines;
-  end;
 end;
 
 // a part's own relationships part
@@ -441,9 +97,18 @@ begin
   Result := aPart.Substring(0, slash + 1) + '_rels/' + aPart.Substring(slash + 1) + '.rels';
 end;
 
-function TSheetHandler.Plan: string;
+constructor TSheetRemoval.Create(aWalk: TXlsxWalk; aSheet: TXlsxWalkSheet);
 begin
-  fIndex := fBook.SheetIndex(fName);
+  inherited Create;
+  fWalk := aWalk;
+  fSheet := aSheet;
+  fBook := aWalk.fBook;
+  fStore := aSheet.fStore;
+  fIndex := fBook.SheetIndex(aSheet.fName);
+end;
+
+function TSheetRemoval.Refusal: string;
+begin
   for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
     if relationship.&Type.EndsWith(cSlicer) or relationship.&Type.EndsWith(cTimeline) then
       Exit('slicers or timelines, which Calcite does not remove yet');
@@ -451,7 +116,7 @@ begin
 end;
 
 // the active sheet deleted: another one active and selected, the views' tabs after it one less
-procedure TSheetHandler.ShowAnother;
+procedure TSheetRemoval.ShowAnother;
 begin
   var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
   var entries: TSheetCTList := workbook.Sheets.Sheet;
@@ -493,7 +158,7 @@ begin
 end;
 
 // the pivot caches only its pivot tables use
-procedure TSheetHandler.ListCaches(aTo: TList<string>);
+procedure TSheetRemoval.ListCaches(aTo: TList<string>);
 
   procedure Add(aStore: TXlsxSheet; aList: TList<string>);
   begin
@@ -519,7 +184,7 @@ begin
 end;
 
 // out of the workbook's list
-procedure TSheetHandler.Unlist(aCaches: TList<string>);
+procedure TSheetRemoval.Unlist(aCaches: TList<string>);
 begin
   var workbook: TWorkbookE := fBook.Package.EditPart<TWorkbookE>(fBook.WorkbookPart);
   if not workbook.IsPresent('PivotCaches') then
@@ -535,7 +200,7 @@ begin
 end;
 
 // the parts only the sheet and aCaches lead to: those no other part reaches from the package's root
-procedure TSheetHandler.RemoveParts(aCaches: TList<string>);
+procedure TSheetRemoval.RemoveParts(aCaches: TList<string>);
 begin
   var package: TPackageOoxml := fBook.Package;
   var names: TList<string> := TList<string>.Create;
@@ -593,7 +258,7 @@ begin
   end;
 end;
 
-procedure TSheetHandler.Apply;
+procedure TSheetRemoval.Apply;
 begin
   ShowAnother;
   for var at: TGridCell in fStore.RowList(False).Cells(TArea.Make(1, 1, TUtility.cMaxRow, TUtility.cMaxColumn)) do

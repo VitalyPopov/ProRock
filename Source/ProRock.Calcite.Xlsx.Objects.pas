@@ -29,12 +29,11 @@ type
 
   TXlsxPlacesClass = class of TXlsxPlaces;
 
-  // a worksheet's element or a relationship's type as the walk knows it; Handler nil: none there, or refused with Why
+  // a worksheet's element or a relationship's type as the walk knows it: moved, refused with Why, or neither: nothing to move there
   TKnownKind = record
     Name: string;
-    Handler: TXlsxHandlerClass;
     Why: string;
-    Places: TXlsxPlacesClass; // whose addresses and formulas TPlacesHandler moves; the cells' formulas beside TCellsHandler
+    Places: TXlsxPlacesClass; // whose addresses and formulas move
   end;
 
   // what a table's own operation says of its new column or row
@@ -46,15 +45,24 @@ type
   // what Excel does with cells and what stands on them: moves their rows or columns, clears them, sorts their rows
   TCellsAct = (caMove, caClear, caSort);
 
-  // the walk with its handlers: the orders they plan and apply in
+  // the walk's changes: what may refuse one, then what it writes, both in their orders
   TXlsxRun = class(TXlsxWalk)
   private
-    function Handler<T: TXlsxHandler>: T;
-    // a run's handlers for aSheet and what it does; they live as long as it
-    procedure Open(aSheet: TXlsxWalkSheet; const aKinds: array of TXlsxHandlerClass);
-    function Shift(const aInput: TTableInput): string;
+    fSheet: TXlsxWalkSheet; // the one whose rows or columns move, or which is deleted
+    fPlaces: TPlacesRun; // the features of cElements and cParts, the names; one change's
+    // the formulas alone of aSheet's features of the kind
+    procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
+    // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
+    procedure AddBooks(aSheetGone: boolean = False);
+    procedure AddNames(aSheetGone: boolean = False);
+    // lists them, before anything is asked; the change as it will be made (a table keeps a row)
+    function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
+    // the same for the sheet or its tables gone: the formulas alone
+    procedure StartGone(const aMap: TFormulaMap);
+    function Shift(const aChange: TSheetChange; const aInput: TTableInput): string;
     function SheetGone(const aMap: TFormulaMap): string;
-    function TablesGone(const aMap: TFormulaMap): string;
+    // the sheet's extensions the walk does not know (by index) kept or dropped, Notes telling which
+    procedure SettleExtensions(const aUnknown: TArray<integer>);
     // a run's end: every sheet but aGone finds its things anew, the workbook is told
     procedure Changed(aGone: TXlsxWalkSheet = nil);
     // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
@@ -70,8 +78,7 @@ type
     function DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
     function DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
-    // for the coverage test: the handlers in plan order, every element of CT_Worksheet, the relationship types
-    class function ShiftOrder: TArray<TXlsxHandlerClass>;
+    // for the coverage test: every element of CT_Worksheet, the relationship types
     class function Elements: TArray<TKnownKind>;
     class function Parts: TArray<TKnownKind>;
   end;
@@ -116,22 +123,6 @@ type
     destructor Destroy; override;
     function Start(aIndex: integer): Int64;
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
-  end;
-
-  // what the walk refuses a sheet for (cElements, cExtensions); an extension it does not know is kept or dropped
-  TRefusedElementsHandler = class(TXlsxHandler)
-  private
-    fUnknown: TArray<integer>; // by index in ExtLst.Ext
-    function PlanExtensions(aExtensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList): string;
-  public
-    function Plan: string; override;
-    procedure Apply; override;
-  end;
-
-  // the parts the workbook reaches, by their relationships' types (cParts): an unknown or refused one refuses the run
-  TPartsHandler = class(TXlsxHandler)
-  public
-    function Plan: string; override;
   end;
 
   // the cells' formulas, plain, shared and arrays', a data table has no text
@@ -417,7 +408,7 @@ type
     destructor Destroy; override;
   end;
 
-  // the other sheets' extensions (extLst); the changed sheet's are refused or kept as they are: TRefusedElementsHandler
+  // the other sheets' extensions (extLst); the changed sheet's are refused or kept as they are: ElementsRefusal
   TExtensionPlaces = class(TKeptPlaces)
   protected
     procedure ListFormulas; override;
@@ -454,27 +445,6 @@ type
     function Unread(aFormula: TFormulaPlace; const aWhy: string): string; override;
   end;
 
-  // what goes through ProRock.Calcite.Places: the lines of cElements and cParts with its class, the names
-  TPlacesHandler = class(TXlsxHandler)
-  private
-    fRun: TPlacesRun;
-    // the formulas alone of aSheet's features of the kind
-    procedure AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
-    // the workbook's own; TRAP: after every sheet's, a part a faulty file names as a chart too is read as the sheet it is
-    procedure AddBooks(aSheetGone: boolean = False);
-    procedure AddNames(aSheetGone: boolean = False);
-  public
-    destructor Destroy; override;
-    // lists them, before the plan; the change as it will be made (a table keeps a row)
-    function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
-    // the same for the sheet or its tables gone: the formulas alone
-    procedure StartGone(const aMap: TFormulaMap);
-    function Plan: string; override;
-    procedure Apply; override;
-    // where the sheet's rows and columns stand, after Start
-    function Lines: TSheetMap;
-  end;
-
 const
   cNotYet = ', which Calcite does not move yet';
   // what is filtered (list, table) and its address or name
@@ -486,119 +456,114 @@ const
   {$REGION 'what the walk knows: the elements, the relationship types'}
   // CT_Worksheet's elements in the schema's order; the coverage test holds the list to the schema
   cElements: array[0 .. 38] of TKnownKind = (
-    (Name: 'SheetPr'; Handler: nil; Why: ''),
-    (Name: 'Dimension'; Handler: TPlacesHandler; Why: ''; Places: TDimensionPlaces),
-    (Name: 'SheetViews'; Handler: TPlacesHandler; Why: ''; Places: TPanePlaces),
-    (Name: 'SheetFormatPr'; Handler: nil; Why: ''),
-    (Name: 'Cols'; Handler: TCellsHandler; Why: ''),
-    (Name: 'SheetData'; Handler: TCellsHandler; Why: ''; Places: TCellFormulaPlaces),
-    (Name: 'SheetCalcPr'; Handler: nil; Why: ''),
-    (Name: 'SheetProtection'; Handler: nil; Why: ''),
-    (Name: 'ProtectedRanges'; Handler: TPlacesHandler; Why: ''; Places: TProtectedRangePlaces),
-    (Name: 'Scenarios'; Handler: nil; Why: 'scenarios'),
-    (Name: 'AutoFilter'; Handler: TPlacesHandler; Why: ''; Places: TFilterPlaces),
-    (Name: 'SortState'; Handler: TPlacesHandler; Why: ''; Places: TSortPlaces),
-    (Name: 'DataConsolidate'; Handler: nil; Why: 'a data consolidation'),
-    (Name: 'CustomSheetViews'; Handler: nil; Why: 'custom views'),
-    (Name: 'MergeCells'; Handler: TPlacesHandler; Why: ''; Places: TMergePlaces),
-    (Name: 'PhoneticPr'; Handler: nil; Why: ''),
-    (Name: 'ConditionalFormatting'; Handler: TPlacesHandler; Why: ''; Places: TFormattingPlaces),
-    (Name: 'DataValidations'; Handler: TPlacesHandler; Why: ''; Places: TValidationPlaces),
-    (Name: 'Hyperlinks'; Handler: TPlacesHandler; Why: ''; Places: TLinkPlaces),
-    (Name: 'PrintOptions'; Handler: nil; Why: ''),
-    (Name: 'PageMargins'; Handler: nil; Why: ''),
-    (Name: 'PageSetup'; Handler: nil; Why: ''),
-    (Name: 'HeaderFooter'; Handler: nil; Why: ''),
-    (Name: 'RowBreaks'; Handler: TPlacesHandler; Why: ''; Places: TRowBreakPlaces),
-    (Name: 'ColBreaks'; Handler: TPlacesHandler; Why: ''; Places: TColumnBreakPlaces),
-    (Name: 'CustomProperties'; Handler: nil; Why: ''),
-    (Name: 'CellWatches'; Handler: nil; Why: 'watched cells'),
-    (Name: 'IgnoredErrors'; Handler: TPlacesHandler; Why: ''; Places: TIgnoredErrorPlaces),
-    (Name: 'SmartTags'; Handler: nil; Why: 'smart tags'),
-    (Name: 'Drawing'; Handler: TPlacesHandler; Why: ''; Places: TDrawingPlaces),
-    (Name: 'LegacyDrawing'; Handler: TPlacesHandler; Why: ''; Places: TNoteBoxPlaces),
-    (Name: 'LegacyDrawingHF'; Handler: nil; Why: ''),
-    (Name: 'DrawingHF'; Handler: nil; Why: ''),
-    (Name: 'Picture'; Handler: nil; Why: ''),
-    (Name: 'OleObjects'; Handler: nil; Why: 'embedded objects'),
-    (Name: 'Controls'; Handler: nil; Why: 'controls'),
-    (Name: 'WebPublishItems'; Handler: nil; Why: 'items published to the web'),
-    (Name: 'TableParts'; Handler: TPlacesHandler; Why: ''; Places: TTablePlaces),
-    (Name: 'ExtLst'; Handler: TPlacesHandler; Why: ''; Places: TExtensionPlaces));
+    (Name: 'SheetPr'; Why: ''),
+    (Name: 'Dimension'; Why: ''; Places: TDimensionPlaces),
+    (Name: 'SheetViews'; Why: ''; Places: TPanePlaces),
+    (Name: 'SheetFormatPr'; Why: ''),
+    (Name: 'Cols'; Why: ''), // TXlsxSheet.MoveLines
+    (Name: 'SheetData'; Why: ''; Places: TCellFormulaPlaces),
+    (Name: 'SheetCalcPr'; Why: ''),
+    (Name: 'SheetProtection'; Why: ''),
+    (Name: 'ProtectedRanges'; Why: ''; Places: TProtectedRangePlaces),
+    (Name: 'Scenarios'; Why: 'scenarios'),
+    (Name: 'AutoFilter'; Why: ''; Places: TFilterPlaces),
+    (Name: 'SortState'; Why: ''; Places: TSortPlaces),
+    (Name: 'DataConsolidate'; Why: 'a data consolidation'),
+    (Name: 'CustomSheetViews'; Why: 'custom views'),
+    (Name: 'MergeCells'; Why: ''; Places: TMergePlaces),
+    (Name: 'PhoneticPr'; Why: ''),
+    (Name: 'ConditionalFormatting'; Why: ''; Places: TFormattingPlaces),
+    (Name: 'DataValidations'; Why: ''; Places: TValidationPlaces),
+    (Name: 'Hyperlinks'; Why: ''; Places: TLinkPlaces),
+    (Name: 'PrintOptions'; Why: ''),
+    (Name: 'PageMargins'; Why: ''),
+    (Name: 'PageSetup'; Why: ''),
+    (Name: 'HeaderFooter'; Why: ''),
+    (Name: 'RowBreaks'; Why: ''; Places: TRowBreakPlaces),
+    (Name: 'ColBreaks'; Why: ''; Places: TColumnBreakPlaces),
+    (Name: 'CustomProperties'; Why: ''),
+    (Name: 'CellWatches'; Why: 'watched cells'),
+    (Name: 'IgnoredErrors'; Why: ''; Places: TIgnoredErrorPlaces),
+    (Name: 'SmartTags'; Why: 'smart tags'),
+    (Name: 'Drawing'; Why: ''; Places: TDrawingPlaces),
+    (Name: 'LegacyDrawing'; Why: ''; Places: TNoteBoxPlaces),
+    (Name: 'LegacyDrawingHF'; Why: ''),
+    (Name: 'DrawingHF'; Why: ''),
+    (Name: 'Picture'; Why: ''),
+    (Name: 'OleObjects'; Why: 'embedded objects'),
+    (Name: 'Controls'; Why: 'controls'),
+    (Name: 'WebPublishItems'; Why: 'items published to the web'),
+    (Name: 'TableParts'; Why: ''; Places: TTablePlaces),
+    (Name: 'ExtLst'; Why: ''; Places: TExtensionPlaces));
 
   // the relationship types from the workbook down; a type not here refuses
   cParts: array[0 .. 63] of TKnownKind = (
-    (Name: 'worksheet'; Handler: TCellsHandler; Why: ''),
-    (Name: 'chartsheet'; Handler: TPlacesHandler; Why: ''; Places: TChartPlaces),
-    (Name: 'sharedStrings'; Handler: nil; Why: ''),
-    (Name: 'styles'; Handler: nil; Why: ''),
-    (Name: 'theme'; Handler: nil; Why: ''),
-    (Name: 'themeOverride'; Handler: nil; Why: ''),
-    (Name: 'calcChain'; Handler: nil; Why: ''), // the book drops it with any formula changed
-    (Name: 'sheetMetadata'; Handler: nil; Why: ''),
-    (Name: 'connections'; Handler: nil; Why: ''),
-    (Name: 'queryTable'; Handler: TPlacesHandler; Why: ''),
-    (Name: 'customXml'; Handler: nil; Why: ''),
-    (Name: 'customXmlProps'; Handler: nil; Why: ''),
-    (Name: 'xmlMaps'; Handler: nil; Why: ''),
-    (Name: 'tableSingleCells'; Handler: nil; Why: 'cells mapped to XML'),
-    (Name: 'externalLink'; Handler: nil; Why: ''),
-    (Name: 'externalLinkPath'; Handler: nil; Why: ''),
-    (Name: 'xlPathMissing'; Handler: nil; Why: ''),
-    (Name: 'volatileDependencies'; Handler: nil; Why: 'real-time data (volatile dependencies)'),
-    (Name: 'revisionHeaders'; Handler: nil; Why: 'a shared workbook''s revisions'),
-    (Name: 'usernames'; Handler: nil; Why: ''),
-    (Name: 'person'; Handler: nil; Why: ''),
-    (Name: 'vbaProject'; Handler: nil; Why: ''),
-    (Name: 'attachedToolbars'; Handler: nil; Why: ''),
-    (Name: 'customProperty'; Handler: nil; Why: ''),
-    (Name: 'printerSettings'; Handler: nil; Why: ''),
-    (Name: 'hyperlink'; Handler: nil; Why: ''),
-    (Name: 'image'; Handler: nil; Why: ''),
-    (Name: 'media'; Handler: nil; Why: ''),
-    (Name: 'audio'; Handler: nil; Why: ''),
-    (Name: 'video'; Handler: nil; Why: ''),
-    (Name: 'oleObject'; Handler: nil; Why: ''),
-    (Name: 'package'; Handler: nil; Why: ''),
-    (Name: 'control'; Handler: nil; Why: ''),
-    (Name: 'ctrlProp'; Handler: nil; Why: ''),
-    (Name: 'activeXControlBinary'; Handler: nil; Why: ''),
-    (Name: 'pivotTable'; Handler: TPlacesHandler; Why: ''; Places: TPivotPlaces),
-    (Name: 'pivotCacheDefinition'; Handler: TPlacesHandler; Why: ''; Places: TPivotSourcePlaces),
-    (Name: 'table'; Handler: TPlacesHandler; Why: ''; Places: TTablePlaces), // after the pivots: they refuse first, as in Excel
-    (Name: 'pivotCacheRecords'; Handler: nil; Why: ''),
-    (Name: 'slicer'; Handler: nil; Why: ''),
-    (Name: 'slicerCache'; Handler: nil; Why: ''),
-    (Name: 'timeline'; Handler: nil; Why: ''),
-    (Name: 'timelineCache'; Handler: nil; Why: ''),
-    (Name: 'comments'; Handler: TPlacesHandler; Why: ''; Places: TCommentPlaces),
-    (Name: 'vmlDrawing'; Handler: TPlacesHandler; Why: ''; Places: TNoteBoxPlaces),
-    (Name: 'threadedComment'; Handler: TPlacesHandler; Why: ''; Places: TCommentPlaces),
-    (Name: 'namedSheetView'; Handler: nil; Why: 'named sheet views'),
-    (Name: 'drawing'; Handler: TPlacesHandler; Why: ''; Places: TDrawingPlaces),
-    (Name: 'chart'; Handler: TPlacesHandler; Why: ''; Places: TChartPlaces),
-    (Name: 'chartEx'; Handler: TPlacesHandler; Why: ''; Places: TChartPlaces),
-    (Name: 'chartUserShapes'; Handler: nil; Why: ''),
-    (Name: 'chartStyle'; Handler: nil; Why: ''),
-    (Name: 'chartColorStyle'; Handler: nil; Why: ''),
-    (Name: 'diagramData'; Handler: nil; Why: ''),
-    (Name: 'diagramLayout'; Handler: nil; Why: ''),
-    (Name: 'diagramQuickStyle'; Handler: nil; Why: ''),
-    (Name: 'diagramColors'; Handler: nil; Why: ''),
-    (Name: 'diagramDrawing'; Handler: nil; Why: ''),
-    (Name: 'webextension'; Handler: nil; Why: ''),
-    (Name: 'rdRichValue'; Handler: nil; Why: ''),
-    (Name: 'rdRichValueStructure'; Handler: nil; Why: ''),
-    (Name: 'rdRichValueTypes'; Handler: nil; Why: ''),
-    (Name: 'richStyles'; Handler: nil; Why: ''),
-    (Name: 'rdRichValueWebImage'; Handler: nil; Why: ''));
+    (Name: 'worksheet'; Why: ''), // cElements
+    (Name: 'chartsheet'; Why: ''; Places: TChartPlaces),
+    (Name: 'sharedStrings'; Why: ''),
+    (Name: 'styles'; Why: ''),
+    (Name: 'theme'; Why: ''),
+    (Name: 'themeOverride'; Why: ''),
+    (Name: 'calcChain'; Why: ''), // the book drops it with any formula changed
+    (Name: 'sheetMetadata'; Why: ''),
+    (Name: 'connections'; Why: ''),
+    (Name: 'queryTable'; Why: ''), // with its table
+    (Name: 'customXml'; Why: ''),
+    (Name: 'customXmlProps'; Why: ''),
+    (Name: 'xmlMaps'; Why: ''),
+    (Name: 'tableSingleCells'; Why: 'cells mapped to XML'),
+    (Name: 'externalLink'; Why: ''),
+    (Name: 'externalLinkPath'; Why: ''),
+    (Name: 'xlPathMissing'; Why: ''),
+    (Name: 'volatileDependencies'; Why: 'real-time data (volatile dependencies)'),
+    (Name: 'revisionHeaders'; Why: 'a shared workbook''s revisions'),
+    (Name: 'usernames'; Why: ''),
+    (Name: 'person'; Why: ''),
+    (Name: 'vbaProject'; Why: ''),
+    (Name: 'attachedToolbars'; Why: ''),
+    (Name: 'customProperty'; Why: ''),
+    (Name: 'printerSettings'; Why: ''),
+    (Name: 'hyperlink'; Why: ''),
+    (Name: 'image'; Why: ''),
+    (Name: 'media'; Why: ''),
+    (Name: 'audio'; Why: ''),
+    (Name: 'video'; Why: ''),
+    (Name: 'oleObject'; Why: ''),
+    (Name: 'package'; Why: ''),
+    (Name: 'control'; Why: ''),
+    (Name: 'ctrlProp'; Why: ''),
+    (Name: 'activeXControlBinary'; Why: ''),
+    (Name: 'pivotTable'; Why: ''; Places: TPivotPlaces),
+    (Name: 'pivotCacheDefinition'; Why: ''; Places: TPivotSourcePlaces),
+    (Name: 'table'; Why: ''; Places: TTablePlaces), // after the pivots: they refuse first, as in Excel
+    (Name: 'pivotCacheRecords'; Why: ''),
+    (Name: 'slicer'; Why: ''),
+    (Name: 'slicerCache'; Why: ''),
+    (Name: 'timeline'; Why: ''),
+    (Name: 'timelineCache'; Why: ''),
+    (Name: 'comments'; Why: ''; Places: TCommentPlaces),
+    (Name: 'vmlDrawing'; Why: ''; Places: TNoteBoxPlaces),
+    (Name: 'threadedComment'; Why: ''; Places: TCommentPlaces),
+    (Name: 'namedSheetView'; Why: 'named sheet views'),
+    (Name: 'drawing'; Why: ''; Places: TDrawingPlaces),
+    (Name: 'chart'; Why: ''; Places: TChartPlaces),
+    (Name: 'chartEx'; Why: ''; Places: TChartPlaces),
+    (Name: 'chartUserShapes'; Why: ''),
+    (Name: 'chartStyle'; Why: ''),
+    (Name: 'chartColorStyle'; Why: ''),
+    (Name: 'diagramData'; Why: ''),
+    (Name: 'diagramLayout'; Why: ''),
+    (Name: 'diagramQuickStyle'; Why: ''),
+    (Name: 'diagramColors'; Why: ''),
+    (Name: 'diagramDrawing'; Why: ''),
+    (Name: 'webextension'; Why: ''),
+    (Name: 'rdRichValue'; Why: ''),
+    (Name: 'rdRichValueStructure'; Why: ''),
+    (Name: 'rdRichValueTypes'; Why: ''),
+    (Name: 'richStyles'; Why: ''),
+    (Name: 'rdRichValueWebImage'; Why: ''));
 
   {$ENDREGION}
-
-  // the plan orders: the first why is the refusal
-  cShift: array[0 .. 3] of TXlsxHandlerClass = (TCellsHandler, TPlacesHandler, TRefusedElementsHandler, TPartsHandler);
-  cDeleteSheet: array[0 .. 2] of TXlsxHandlerClass = (TSheetHandler, TPartsHandler, TPlacesHandler);
-  cDropTables: array[0 .. 0] of TXlsxHandlerClass = (TPlacesHandler);
 
 type
   // an extension's URI as the walk knows it: Why - refused, '' - it names no cells
@@ -2639,12 +2604,6 @@ begin
   Result := Format('the defined name %s does not read: %s', [TDefinedNameCT(aFormula.Owner).Name, aWhy]);
 end;
 
-destructor TPlacesHandler.Destroy;
-begin
-  fRun.Free;
-  inherited;
-end;
-
 // an element of the sheet's has addresses or formulas of aKind
 function HasElement(aStore: TXlsxSheet; aKind: TXlsxPlacesClass): boolean;
 begin
@@ -2686,142 +2645,131 @@ begin
   end;
 end;
 
-procedure TPlacesHandler.AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
+procedure TXlsxRun.AddFormulas(aKind: TXlsxPlacesClass; aSheet: TXlsxWalkSheet);
 begin
   if HasElement(aSheet.Store, aKind) then // what holds formulas has its element on the sheet
     for var places: TXlsxPlaces in aKind.All(fBook, aSheet) do
-      fRun.AddFormulas(places, aSheet.Name);
+      fPlaces.AddFormulas(places, aSheet.Name);
 end;
 
-procedure TPlacesHandler.AddBooks(aSheetGone: boolean);
+procedure TXlsxRun.AddBooks(aSheetGone: boolean);
 begin
   for var kind: TXlsxPlacesClass in PlacesKinds do
     if kind.Reach = TFormulaReach.frBook then
     begin
       var places: TXlsxPlaces := kind.Create(fBook, fSheet);
       places.fSheetGone := aSheetGone;
-      fRun.AddFormulas(places, '');
+      fPlaces.AddFormulas(places, '');
     end;
 end;
 
-procedure TPlacesHandler.AddNames(aSheetGone: boolean);
+procedure TXlsxRun.AddNames(aSheetGone: boolean);
 begin
   var names: TNamePlaces := TNamePlaces.Create(fBook, fSheet);
   names.fSheetGone := aSheetGone;
-  fRun.AddNames(names);
+  fPlaces.AddNames(names);
 end;
 
-function TPlacesHandler.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
+function TXlsxRun.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
 begin
-  fRun := TPlacesRun.Create(aChange, fName);
+  fPlaces := TPlacesRun.Create(aChange, fSheet.Name);
   for var kind: TXlsxPlacesClass in PlacesKinds do
   begin
-    if (kind.Reach in [TFormulaReach.frNone, TFormulaReach.frSheets]) and HasKind(fBook, fStore, kind) then
+    if (kind.Reach in [TFormulaReach.frNone, TFormulaReach.frSheets]) and HasKind(fBook, fSheet.Store, kind) then
       for var places: TXlsxPlaces in kind.All(fBook, fSheet) do
       begin
         if (places is TTablePlaces) and (aChange.PartOf(places.fTable.Area) <> TTablePart.tpNone) then
           TTablePlaces(places).fInput := aInput;
-        fRun.Add(places);
+        fPlaces.Add(places);
       end;
     if (aChange.Count <> 0) and (kind.Reach in [TFormulaReach.frSheets, TFormulaReach.frOthers]) then
-      for var sheet: TXlsxWalkSheet in fWalk.Sheets do
+      for var sheet: TXlsxWalkSheet in Sheets do
         if sheet <> fSheet then
           AddFormulas(kind, sheet);
   end;
   if aChange.Count <> 0 then // no line moves: no formula changes
     AddBooks;
   AddNames;
-  Result := fRun.Start;
+  Result := fPlaces.Start;
 end;
 
 // tables gone: of what lists its formulas on every sheet, the changed one too; charts and extensions name cells, no table
-procedure TPlacesHandler.StartGone(const aMap: TFormulaMap);
+procedure TXlsxRun.StartGone(const aMap: TFormulaMap);
 begin
-  fRun := TPlacesRun.CreateGone(aMap);
+  fPlaces := TPlacesRun.CreateGone(aMap);
   for var kind: TXlsxPlacesClass in PlacesKinds do
     if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and aMap.SheetGone then
-      for var sheet: TXlsxWalkSheet in fWalk.Sheets do
+      for var sheet: TXlsxWalkSheet in Sheets do
         if (sheet <> fSheet) or not aMap.SheetGone then
           AddFormulas(kind, sheet);
   if aMap.SheetGone then
     AddBooks(True);
   AddNames(aMap.SheetGone);
-  fRun.Start;
+  fPlaces.Start;
 end;
 
-function TPlacesHandler.Lines: TSheetMap;
-begin
-  Result := fRun.Lines;
-end;
-
-function TPlacesHandler.Plan: string;
-begin
-  Result := fRun.Refusal;
-end;
-
-procedure TPlacesHandler.Apply;
-begin
-  fRun.Apply;
-end;
-
-function TRefusedElementsHandler.Plan: string;
-begin
-  var sheet: TWorksheetE := fStore.Objects(False);
-  for var known: TKnownKind in cElements do
-    if (known.Why <> '') and sheet.IsPresent(known.Name) then
-      Exit(known.Why + cNotYet);
-  Result := '';
-  if sheet.IsPresent('ExtLst') then
-    Result := PlanExtensions(sheet.ExtLst.Ext);
-end;
-
-// why one of the sheet's extensions naming cells refuses; those it does not know into fUnknown
-function TRefusedElementsHandler.PlanExtensions(aExtensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList): string;
+// why one of the sheet's extensions naming cells refuses; aUnknown: those the walk does not know, by index
+function ExtensionsRefusal(aExtensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList; out aUnknown: TArray<integer>): string;
 begin
   Result := '';
+  aUnknown := nil;
   for var index: integer := 0 to aExtensions.Count - 1 do
   begin
     var known: integer := High(cExtensions);
     while (known >= 0) and not SameText(cExtensions[known].Uri, aExtensions[index].Uri) do
       Dec(known);
     if known < 0 then
-      fUnknown := fUnknown + [index]
+      aUnknown := aUnknown + [index]
     else if cExtensions[known].Why <> '' then
       Exit(cExtensions[known].Why + cNotYet);
   end;
 end;
 
-// the extensions it does not know kept or dropped, the walk's notes telling which
-procedure TRefusedElementsHandler.Apply;
+// what the walk refuses the changed sheet for (cElements, cExtensions)
+function ElementsRefusal(aStore: TXlsxSheet; out aUnknown: TArray<integer>): string;
 begin
-  if fUnknown = nil then
+  Result := '';
+  aUnknown := nil;
+  var sheet: TWorksheetE := aStore.Objects(False);
+  for var known: TKnownKind in cElements do
+    if (known.Why <> '') and sheet.IsPresent(known.Name) then
+      Exit(known.Why + cNotYet);
+  if sheet.IsPresent('ExtLst') then
+    Result := ExtensionsRefusal(sheet.ExtLst.Ext, aUnknown);
+end;
+
+procedure TXlsxRun.SettleExtensions(const aUnknown: TArray<integer>);
+begin
+  if aUnknown = nil then
     Exit;
-  var objects: TWorksheetE := fStore.Objects(fWalk.UnknownExtensions = TUnknownExtensions.ueDrop);
+  var drop: boolean := UnknownExtensions = TUnknownExtensions.ueDrop;
+  var objects: TWorksheetE := fSheet.Store.Objects(drop);
   var extensions: ProRock.Xmlite.Schema.Ooxml.Sml.TExtensionCTList := objects.ExtLst.Ext;
-  var notes: TArray<string> := nil; // in the sheet's order, after what other sheets noted
-  for var i := High(fUnknown) downto 0 do
-    if fWalk.UnknownExtensions = TUnknownExtensions.ueDrop then
+  var told: TArray<string> := nil; // in the sheet's order
+  for var i := High(aUnknown) downto 0 do
+    if drop then
     begin
-      notes := [Format('an extension Calcite does not know (%s) dropped', [extensions[fUnknown[i]].Uri])] + notes;
-      extensions.Delete(fUnknown[i]);
+      told := [Format('an extension Calcite does not know (%s) dropped', [extensions[aUnknown[i]].Uri])] + told;
+      extensions.Delete(aUnknown[i]);
     end
     else
-      notes := [Format('an extension Calcite does not know (%s) kept as it was: its references may not have moved',
-        [extensions[fUnknown[i]].Uri])] + notes;
-  fWalk.Notes.AddRange(notes);
+      told := [Format('an extension Calcite does not know (%s) kept as it was: its references may not have moved',
+        [extensions[aUnknown[i]].Uri])] + told;
+  Notes.AddRange(told);
   if extensions.Count = 0 then
     objects.Clear('ExtLst');
 end;
 
-function TPartsHandler.Plan: string;
+// the parts the workbook reaches, by their relationships' types (cParts): why an unknown or refused one refuses the run
+function PartsRefusal(aBook: TXlsxBook): string;
 begin
   Result := '';
-  var package: TPackageOoxml := fBook.Package;
+  var package: TPackageOoxml := aBook.Package;
   var parts: TList<string> := TList<string>.Create;
   var seen: TDictionary<string, boolean> := TDictionary<string, boolean>.Create;
   try
-    parts.Add(fBook.WorkbookPart);
-    seen.Add(fBook.WorkbookPart, True);
+    parts.Add(aBook.WorkbookPart);
+    seen.Add(aBook.WorkbookPart, True);
     var next: integer := 0;
     while next < parts.Count do
     begin
@@ -2849,22 +2797,6 @@ begin
   end;
 end;
 
-function TXlsxRun.Handler<T>: T;
-begin
-  for var item: TXlsxHandler in fHandlers do
-    if item is T then
-      Exit(T(item));
-  Result := nil;
-end;
-
-procedure TXlsxRun.Open(aSheet: TXlsxWalkSheet; const aKinds: array of TXlsxHandlerClass);
-begin
-  fSheet := aSheet;
-  fHandlers := TObjectList<TXlsxHandler>.Create;
-  for var kind: TXlsxHandlerClass in aKinds do
-    fHandlers.Add(kind.Create(Self));
-end;
-
 function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange): string;
 begin
   Result := Run(aSheet, aChange, Default(TTableInput));
@@ -2872,12 +2804,11 @@ end;
 
 function TXlsxRun.Run(aSheet: TXlsxWalkSheet; const aChange: TSheetChange; const aInput: TTableInput): string;
 begin
-  fChange := aChange;
-  Open(aSheet, cShift);
+  fSheet := aSheet;
   try
-    Result := Shift(aInput);
+    Result := Shift(aChange, aInput);
   finally
-    FreeAndNil(fHandlers);
+    FreeAndNil(fPlaces);
   end;
 end;
 
@@ -2927,34 +2858,27 @@ end;
 
 function TXlsxRun.DeleteSheet(aSheet: TXlsxWalkSheet; const aSheets: TArray<string>): string;
 begin
-  fChange := Default(TSheetChange);
-  Open(aSheet, cDeleteSheet);
+  fSheet := aSheet;
   try
     Result := SheetGone(TFormulaMap.SheetDeleted(aSheet.Name, aSheets, TableNames(aSheet.Store)));
   finally
-    FreeAndNil(fHandlers);
+    FreeAndNil(fPlaces);
   end;
 end;
 
 function TXlsxRun.DropTables(aSheet: TXlsxWalkSheet; const aTables: TArray<string>): string;
 begin
-  fChange := Default(TSheetChange);
-  Open(aSheet, cDropTables);
+  fSheet := aSheet;
   try
-    Result := TablesGone(TFormulaMap.TablesDeleted(aSheet.Name, aTables));
+    StartGone(TFormulaMap.TablesDeleted(aSheet.Name, aTables));
+    Result := fPlaces.Refusal;
+    if Result <> '' then
+      Exit;
+    fPlaces.Apply;
+    Changed;
   finally
-    FreeAndNil(fHandlers);
+    FreeAndNil(fPlaces);
   end;
-end;
-
-function TXlsxRun.TablesGone(const aMap: TFormulaMap): string;
-begin
-  Handler<TPlacesHandler>.StartGone(aMap);
-  Result := Planned;
-  if Result <> '' then
-    Exit;
-  Handler<TPlacesHandler>.Apply;
-  Changed;
 end;
 
 // edited as objects; other sheets' shared formulas may be plain now
@@ -2967,38 +2891,48 @@ begin
   fBook.FormulaChanged;
 end;
 
-// the places say the change as it will be and where it leaves the lines, every handler plans, then they apply: the order matters
-function TXlsxRun.Shift(const aInput: TTableInput): string;
+// the refusals in the order of Excel's, the first is told; then the cells, for all after them read the rows and columns as they are now
+function TXlsxRun.Shift(const aChange: TSheetChange; const aInput: TTableInput): string;
 begin
   Result := '';
-  var cells: TCellsHandler := Handler<TCellsHandler>;
-  var places: TPlacesHandler := Handler<TPlacesHandler>;
-  fChange := places.Start(fChange, aInput);
-  Mapped(places.Lines);
-  if fChange.Count <> 0 then
+  var change: TSheetChange := Start(aChange, aInput);
+  if change.Count <> 0 then
   begin
-    Result := Planned;
+    var unknown: TArray<integer>;
+    Result := fSheet.Store.MoveRefusal(fPlaces.Lines);
+    if Result = '' then
+      Result := fPlaces.Refusal;
+    if Result = '' then
+      Result := ElementsRefusal(fSheet.Store, unknown);
+    if Result = '' then
+      Result := PartsRefusal(fBook);
     if Result <> '' then
       Exit;
-    cells.Apply;
-    fSheet.Store.Forget;
-    Handler<TRefusedElementsHandler>.Apply;
+    fSheet.Store.MoveLines(fPlaces.Lines);
+    SettleExtensions(unknown);
   end;
-  places.Apply; // when nothing moves too: a table's kept row, its totals row in place
+  fPlaces.Apply; // when nothing moves too: a table's kept row, its totals row in place
   Changed;
 end;
 
 // the same for a sheet deleted; its parts go last, what the places write is still reached through them
 function TXlsxRun.SheetGone(const aMap: TFormulaMap): string;
 begin
-  var deleted: TSheetHandler := Handler<TSheetHandler>;
-  var places: TPlacesHandler := Handler<TPlacesHandler>;
-  places.StartGone(aMap);
-  Result := Planned;
-  if Result <> '' then
-    Exit;
-  places.Apply;
-  deleted.Apply;
+  StartGone(aMap);
+  var removal: TSheetRemoval := TSheetRemoval.Create(Self, fSheet);
+  try
+    Result := removal.Refusal;
+    if Result = '' then
+      Result := PartsRefusal(fBook);
+    if Result = '' then
+      Result := fPlaces.Refusal;
+    if Result <> '' then
+      Exit;
+    fPlaces.Apply;
+    removal.Apply;
+  finally
+    removal.Free;
+  end;
   Changed(fSheet);
 end;
 
@@ -3007,13 +2941,6 @@ begin
   SetLength(Result, Length(aKinds));
   for var i := 0 to High(aKinds) do
     Result[i] := aKinds[i];
-end;
-
-class function TXlsxRun.ShiftOrder: TArray<TXlsxHandlerClass>;
-begin
-  SetLength(Result, Length(cShift));
-  for var i := 0 to High(cShift) do
-    Result[i] := cShift[i];
 end;
 
 class function TXlsxRun.Elements: TArray<TKnownKind>;
