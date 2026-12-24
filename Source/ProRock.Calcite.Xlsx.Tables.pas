@@ -5,7 +5,7 @@
 interface
 
 uses ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
-  ProRock.Calcite.Xlsx.Walk, ProRock.Calcite.Xlsx.Objects;
+  ProRock.Calcite.Xlsx.Objects, ProRock.Calcite.Xlsx.Run;
 
 type
   // a sort's key: the table's column from 0

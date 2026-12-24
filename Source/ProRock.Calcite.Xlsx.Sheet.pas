@@ -180,6 +180,17 @@ type
     property Part: string read fPart;
   end;
 
+  // a worksheet as the run sees it: its name, its storage
+  TXlsxWalkSheet = class
+  private
+    fName: string;
+    fStore: TXlsxSheet;
+  public
+    constructor Create(const aName: string; aStore: TXlsxSheet);
+    property Name: string read fName;
+    property Store: TXlsxSheet read fStore;
+  end;
+
 const
   // Excel's words
   cPushedOff = 'Microsoft Excel can''t insert new cells because it would push non-empty cells off the end of the ' +
@@ -1677,5 +1688,12 @@ begin
 end;
 
 {$ENDREGION}
+
+constructor TXlsxWalkSheet.Create(const aName: string; aStore: TXlsxSheet);
+begin
+  inherited Create;
+  fName := aName;
+  fStore := aStore;
+end;
 
 end.
