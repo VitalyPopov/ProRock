@@ -158,7 +158,7 @@ end;
 
 function TSharedFormulas.Looked(var aLastRow, aLastColumn: integer): boolean;
 
-  // a range ends furthest in the area's last cell
+  // a range ends furthest in the area's last cell; one over every line there alone: in the cell before
   function MayWaitAll(const aGroup: TGroup; var aRow, aColumn: integer): boolean;
   begin
     var last: string := Filled(aGroup, aGroup.Area.Bottom, aGroup.Area.Right);
@@ -166,7 +166,8 @@ function TSharedFormulas.Looked(var aLastRow, aLastColumn: integer): boolean;
       (aGroup.Cells.Top >= aGroup.Area.Top) and (aGroup.Cells.Left >= aGroup.Area.Left) and
       (aGroup.Cells.Bottom <= aGroup.Area.Bottom) and (aGroup.Cells.Right <= aGroup.Area.Right) and
       (aGroup.Text.IndexOf(#13) < 0) and (aGroup.Text.Contains(cGone) or not last.Contains(cGone)) and
-      MayWait(last, aRow, aColumn);
+      MayWait(last, aRow, aColumn) and MayWait(Filled(aGroup, Max(aGroup.Area.Bottom - 1, aGroup.Row),
+      Max(aGroup.Area.Right - 1, aGroup.Column)), aRow, aColumn);
   end;
 
 begin
@@ -243,7 +244,7 @@ begin
         var row: integer := fLines.Rows.InFile(member.Row);
         var column: integer := fLines.Columns.InFile(member.Column);
         hasFirst := hasFirst or (row = group.Row) and (column = group.Column);
-        changed := changed or (member.Text <> Filled(group, row, column));
+        changed := changed or (row <> member.Row) or (column <> member.Column) or (member.Text <> Filled(group, row, column));
       end;
       if hasFirst and not changed then
         Continue;

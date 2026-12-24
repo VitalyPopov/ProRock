@@ -101,6 +101,8 @@ type
     fLastRow, fLastColumn: integer;
     // the rows read since a change listed the formulas, theirs without it
     fBehind: TList<TRowCT>;
+    // the change that listed them (TWaitingFormulas.Change)
+    fListedFor: integer;
     // where the last look at a row's text stopped; dropped with the objects: another text may stand at the same address
     fPlace: TPeekPlace;
     // where ColumnEntry found the last one
@@ -134,6 +136,8 @@ type
     function Unread(aIndex: integer; out aShape: TRowShape): boolean;
     // a waiting row that may hold a formula, as the file has it
     function FormulaWaits(aIndex: integer): boolean;
+    // a change has listed this sheet's formulas and moved no line yet: a row read now is behind it
+    function Listed: boolean;
     // every formula of a waiting row is one that may; aShared: it has a shared one, which the row does not tell of
     function MayWaitOn(aIndex: integer; out aShared: boolean): boolean;
     // the row's shared formulas for the look
@@ -683,6 +687,7 @@ begin
   inherited Create;
   fFormulas := aFormulas;
   fBehind := TList<TRowCT>.Create;
+  fListedFor := cNone;
   fLines := TSheetMap.Create;
   fColumns.Bands := fLines.Columns;
   fColumns.StyleOf := ColumnStyle;
@@ -783,12 +788,12 @@ procedure TXlsxRows.HandOut;
 begin
   fPlace.Text := nil;
   SettleRead;
-  if fFormulas.Moved or fFormulas.Listed then
+  if fFormulas.Moved or Listed then
     SettleShared;
   fShared.Clear;
   for var index: integer := 0 to fCount - 1 do
     if Late(index) or Waits(index) and (Number(index) <> fEntries[index].Number) or
-      FormulaWaits(index) and (fFormulas.Moved or fFormulas.Listed) then
+      FormulaWaits(index) and (fFormulas.Moved or Listed) then
       Read(index);
   fFit := False;
   fHandedOut := True;
@@ -1011,7 +1016,7 @@ end;
 
 procedure TXlsxRows.SettleFormulas(aRow: TRowCT);
 begin
-  if fFormulas.Listed then
+  if Listed then
     fBehind.Add(aRow);
   if not fFormulas.Moved then
     Exit;
@@ -1141,11 +1146,11 @@ begin
     for var index: integer := 0 to Count - 1 do
       if HoldsShared(index) then
       begin
-        var listed: boolean := fFormulas.Listed and not Waits(index);
+        var passed: boolean := Listed and not Waits(index); // the change passed its shared ones by
         var row: TRowCT := Read(index);
         if not fShared.Wait then // a handler settled them
           Exit;
-        if listed and not fBehind.Contains(row) then // the change passed its shared ones by
+        if passed and not fBehind.Contains(row) then
           fBehind.Add(row);
         var member: TSharedCell;
         member.Row := Number(index);
@@ -1158,7 +1163,7 @@ begin
           end;
       end;
     var firsts: TArray<integer>;
-    Result := fShared.Settle(cells.ToArray, not fFormulas.Listed, firsts);
+    Result := fShared.Settle(cells.ToArray, not Listed, firsts);
     for var row: integer in firsts do
       FormulaAdded(row, True);
   finally
@@ -1200,7 +1205,12 @@ end;
 procedure TXlsxRows.FormulasListed;
 begin
   fBehind.Clear;
-  fFormulas.Listed := True;
+  fListedFor := fFormulas.Change;
+end;
+
+function TXlsxRows.Listed: boolean;
+begin
+  Result := fListedFor = fFormulas.Change;
 end;
 
 function TXlsxRows.Behind: TArray<TRowCT>;

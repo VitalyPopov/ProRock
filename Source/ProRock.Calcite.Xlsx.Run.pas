@@ -349,7 +349,8 @@ begin
   begin
     var rows: TXlsxRows := sheet.Store.RowList(False);
     var last: integer := rows.LastNamed(aChange.ByRows);
-    if (last > 0) and (axis.Follows(last) + aChange.Count >= aChange.Limit) then
+    // up to the next line: a table's new rows may have made the range longer
+    if (last > 0) and (axis.Follows(last + 1) - 1 + aChange.Count >= aChange.Limit) then
       sheet.Store.ReadFormulas;
   end;
 end;
@@ -357,7 +358,7 @@ end;
 procedure TXlsxRun.Close;
 begin
   FreeAndNil(fPlaces);
-  fBook.Formulas.Listed := False;
+  fBook.Formulas.Close;
 end;
 
 function TXlsxRun.Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;

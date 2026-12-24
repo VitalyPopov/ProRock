@@ -61,19 +61,22 @@ type
   private
     fLinesOf: TLinesOfSheet;
     fOwn: TSheetMap;
-    fMoved, fListed: boolean;
+    fMoved: boolean;
+    fChange: integer;
     function LinesFor(const aSheet: string): TSheetMap;
   public
     // a formula of the file, on a sheet of aOwn's lines, as it is now
     function Now(const aText: string; aOwn: TSheetMap): string;
     // a sheet's lines moved
     procedure Taken;
+    // a change is over, whether its lines moved or not
+    procedure Close;
     // the worksheet's lines by its name
     property LinesOf: TLinesOfSheet write fLinesOf;
     // lines moved since the file
     property Moved: boolean read fMoved;
-    // a change has listed the formulas and moved no line yet: a row read now is behind it
-    property Listed: boolean read fListed write fListed;
+    // what a sheet listed its formulas for: another number once lines moved or the change is over
+    property Change: integer read fChange;
   end;
 
 // its references changed by aMap; False: it does not read as pieces
@@ -1880,7 +1883,12 @@ end;
 procedure TWaitingFormulas.Taken;
 begin
   fMoved := True;
-  fListed := False;
+  Inc(fChange);
+end;
+
+procedure TWaitingFormulas.Close;
+begin
+  Inc(fChange);
 end;
 
 // the brackets of Excel's short spelling as a file holds them ('' - not short): [@], [@Qty], [@[Qty]:[Price]]
