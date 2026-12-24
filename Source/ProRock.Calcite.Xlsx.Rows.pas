@@ -79,9 +79,11 @@ type
     fHint: integer;
     // by index, how often Look let the row's text be walked; not moved with the rows: it decides the speed only
     fLooks: TArray<byte>;
-    // the column moves since the file: an unread row gets them as it is read or written
+    // every move since the file, the tables' new rows too; kept up when the objects are handed out: formulas anywhere name them
+    fLines: TSheetMap;
+    // its columns: an unread row gets their moves as it is read or written
     fColumns: TColumnMoves;
-    // the row moves since the file: an unread row's entry has the file's number, a read one's the number now
+    // its rows: an unread row's entry has the file's number, a read one's the number now
     fBands: TBandMap;
     // an unread row drops its automatic height as it is read or written
     fFit: boolean;
@@ -128,8 +130,8 @@ type
     function Text(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
     // Text, to walk it from its start; False too for a row walked often: its objects are faster then
     function Look(aIndex: integer; out aText: PChar; out aSize: integer): boolean;
-    // the rows from aFirst on, at aIndex, are aDelta further; their cells' addresses wait: take a cell's row from Number
-    procedure Shift(aIndex, aFirst, aDelta: integer);
+    // the rows from aIndex on are aDelta further; their cells' addresses wait: take a cell's row from Number
+    procedure Shift(aIndex, aDelta: integer);
     // whole columns moved, the waiting rows' part, before the <col> entries': their deleted cells with a shared string
     function ColumnsMoved(aFirst, aDelta: integer): integer;
     procedure MoveColumnEntries(aFirst, aDelta: integer);
@@ -179,10 +181,10 @@ type
     // a formula was put into a cell of the row; aArea: an array formula, a data table, a shared formula's first cell
     procedure FormulaAdded(aRow: integer; aArea: boolean = False);
 
-    // whole rows inserted, as the one above, or deleted; the cells' shared strings that went with them
-    function MoveRows(const aChange: TSheetChange): integer;
+    // aLines' change: whole rows inserted, as the one above, or deleted; the cells' shared strings that went with them
+    function MoveRows(aLines: TSheetMap): integer;
     // the same for columns, their <col> entries too; an inserted one takes the format of the one left of it
-    function MoveColumns(const aChange: TSheetChange): integer;
+    function MoveColumns(aLines: TSheetMap): integer;
     // before a <col> entry gets another style: the cells of added columns are made by the one they have now
     procedure ReadMoved;
     // the automatic heights dropped: Excel fits them on open
@@ -208,6 +210,8 @@ type
     function Fault(aSettled: boolean): string;
 
     property HandedOut: boolean read fHandedOut;
+    // where the file's rows and columns stand now, borrowed
+    property Lines: TSheetMap read fLines;
   end;
 
 // the <col> entry across aAt split there: ...aAt-1 and aAt...
@@ -630,15 +634,15 @@ end;
 constructor TXlsxRows.Create;
 begin
   inherited Create;
-  fColumns.Bands := TBandMap.Create(TUtility.cMaxColumn);
+  fLines := TSheetMap.Create;
+  fColumns.Bands := fLines.Columns;
   fColumns.StyleOf := ColumnStyle;
-  fBands := TBandMap.Create(TUtility.cMaxRow);
+  fBands := fLines.Rows;
 end;
 
 destructor TXlsxRows.Destroy;
 begin
-  fBands.Free;
-  fColumns.Bands.Free;
+  fLines.Free;
   inherited;
 end;
 
@@ -654,8 +658,7 @@ begin
   fStaleFrom := cNone;
   fHandedOut := False;
   fKept := False;
-  fColumns.Bands.Clear;
-  fBands.Clear;
+  fLines.Clear;
   fFit := False;
   Fill;
 end;
@@ -1002,14 +1005,6 @@ begin
     aEntry.Last := aFirst + aDelta - 1;
 end;
 
-procedure MoveBands(aBands: TBandMap; aFirst, aDelta: integer);
-begin
-  if aDelta < 0 then
-    aBands.Delete(aFirst, -aDelta)
-  else
-    aBands.Insert(aFirst, aDelta);
-end;
-
 function TXlsxRows.ColumnsMoved(aFirst, aDelta: integer): integer;
 begin
   Result := 0;
@@ -1039,7 +1034,6 @@ begin
     fEntries[index].First := entries[index].First;
     fEntries[index].Last := entries[index].Last;
   end;
-  MoveBands(fColumns.Bands, aFirst, aDelta);
 end;
 
 // aCount empty entries at aIndex
@@ -1158,7 +1152,7 @@ begin
     Move(fEntries[aIndex + 1], fEntries[aIndex], (fCount - aIndex) * SizeOf(TRowShape));
 end;
 
-procedure TXlsxRows.Shift(aIndex, aFirst, aDelta: integer);
+procedure TXlsxRows.Shift(aIndex, aDelta: integer);
 begin
   if not fKept then
   begin
@@ -1178,70 +1172,68 @@ begin
       fList[index].R := fEntries[index].Number;
       fStaleFrom := Min(fStaleFrom, fEntries[index].Number);
     end;
-  MoveBands(fBands, aFirst, aDelta);
 end;
 
-function TXlsxRows.MoveRows(const aChange: TSheetChange): integer;
+function TXlsxRows.MoveRows(aLines: TSheetMap): integer;
 begin
   Result := 0;
+  var change: TSheetChange := aLines.Change;
   var first, last: integer;
   // all read before the first changes: the user's OnIssue may raise, or take the objects
-  if aChange.Inserted then
+  if change.Inserted then
   begin
-    RowAt(aChange.First - 1);
-    if aChange.LeadsBody then
-      RowAt(aChange.First);
-    Find(aChange.First, first);
+    RowAt(change.First - 1);
+    if change.LeadsBody then
+      RowAt(change.First);
+    Find(change.First, first);
   end
   else
   begin
-    Span(aChange.First, aChange.Last, first, last);
+    Span(change.First, change.Last, first, last);
     for var index: integer := first to last do
       Inc(Result, StringsIn(Read(index), 1, TUtility.cMaxColumn));
   end;
   if not fKept then
     for var index: integer := first to Count - 1 do
       fList[index];
-  if not aChange.Inserted then
+  if not change.Inserted then
     for var index: integer := last downto first do
       Delete(index)
   else
     for var index: integer := Count - 1 downto first do
-      if Number(index) + aChange.Count > TUtility.cMaxRow then // only formats there: the caller has looked
+      if Number(index) + change.Count > TUtility.cMaxRow then // only formats there: the caller has looked
         Delete(index)
       else
         Break;
-  Shift(first, aChange.First, aChange.Delta);
-  if aChange.Inserted then
-    InsertRows(aChange);
+  Shift(first, change.Delta);
+  fLines.TakeFrom(aLines);
+  if change.Inserted then
+    InsertRows(change);
 end;
 
-function TXlsxRows.MoveColumns(const aChange: TSheetChange): integer;
+function TXlsxRows.MoveColumns(aLines: TSheetMap): integer;
 begin
-  Result := ColumnsMoved(aChange.First, aChange.Delta);
+  var change: TSheetChange := aLines.Change;
+  Result := ColumnsMoved(change.First, change.Delta);
   if not fKept then // all read before the first changes, as in MoveRows
     for var index: integer := 0 to Count - 1 do
       fList[index];
-  MoveColumnEntries(aChange.First, aChange.Delta);
+  fLines.TakeFrom(aLines);
+  MoveColumnEntries(change.First, change.Delta);
   var move: TColumnMoves := fColumns;
-  move.Bands := TBandMap.Create(TUtility.cMaxColumn);
-  try
-    MoveBands(move.Bands, aChange.First, aChange.Delta);
-    for var index: integer := 0 to Count - 1 do
-    begin
-      if Waits(index) then
-        Continue;
-      var leftmost, rightmost: integer;
-      Ends(index, leftmost, rightmost);
-      if rightmost < aChange.First - Ord(aChange.Inserted) then // a column inserted takes the format left of it
-        Continue;
-      var row: TRowCT := Read(index);
-      if not aChange.Inserted then
-        Inc(Result, StringsIn(row, aChange.First, aChange.Last));
-      MoveCells(row, move);
-    end;
-  finally
-    move.Bands.Free;
+  move.Bands := aLines.Columns;
+  for var index: integer := 0 to Count - 1 do
+  begin
+    if Waits(index) then
+      Continue;
+    var leftmost, rightmost: integer;
+    Ends(index, leftmost, rightmost);
+    if rightmost < change.First - Ord(change.Inserted) then // a column inserted takes the format left of it
+      Continue;
+    var row: TRowCT := Read(index);
+    if not change.Inserted then
+      Inc(Result, StringsIn(row, change.First, change.Last));
+    MoveCells(row, move);
   end;
 end;
 

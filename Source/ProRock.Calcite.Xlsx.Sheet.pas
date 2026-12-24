@@ -1683,9 +1683,9 @@ begin
   FitAgain(aLines.Change);
   var spills: TArray<TSpill> := LiftSpills;
   if aLines.Change.ByRows then
-    fBook.SharedStringReleased(RowList(True).MoveRows(aLines.Change))
+    fBook.SharedStringReleased(RowList(True).MoveRows(aLines))
   else
-    fBook.SharedStringReleased(RowList(True).MoveColumns(aLines.Change));
+    fBook.SharedStringReleased(RowList(True).MoveColumns(aLines));
   PlaceSpills(aLines, spills);
   Forget;
 end;

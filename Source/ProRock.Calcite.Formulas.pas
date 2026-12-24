@@ -13,7 +13,10 @@ type
   // what a sheet deleted does to a prefix: nothing, gone with it (#REF!), a 3-D one's end moved inward
   TPrefixChange = (pcSame, pcGone, pcMoved);
 
-  // a change as a formula's text takes it: rows or columns of a sheet moved, a sheet deleted, tables gone
+  // a sheet by its name as a formula writes it, unquoted, in any case, '': the formula's own; nil: none of its lines moved
+  TLinesOfSheet = function(const aSheet: string): TSheetMap of object;
+
+  // a change as a formula's text takes it: rows or columns of a sheet moved, a sheet deleted, tables gone; or every move since the file
   TFormulaMap = record
     Sheet: string; // whose rows or columns moved, or the one deleted
     Lines: TSheetMap; // its rows and columns, borrowed; nil: none moved
@@ -23,17 +26,20 @@ type
     GoneTables: TArray<string>;
     OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
     InName: boolean; // the formula is a defined name's
+    LinesOf: TLinesOfSheet; // every sheet's moves since the file; Sheet and Lines tell nothing then
     class function Moved(const aSheet: string; aLines: TSheetMap; const aGoneTables: TArray<string> = nil): TFormulaMap; static;
     class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>;
       const aGoneTables: TArray<string> = nil): TFormulaMap; static;
     // tables of aSheet deleted with nothing moved
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
-    // whether the references after a prefix change: aPrefix as written before its !, '' for none
-    function Changes(const aPrefix: string): boolean;
-    // a sheet deleted: what becomes of a prefix (as Changes takes it), aText the moved one (Data:Mid, 'A b:Last')
+    // a formula as the file has it through every move since, on any sheet
+    class function SinceFile(const aLinesOf: TLinesOfSheet): TFormulaMap; static;
+    // what the references after a prefix go through, nil: they stay; aPrefix as written before its !, '' for none
+    function LinesFor(const aPrefix: string): TSheetMap;
+    // a sheet deleted: what becomes of a prefix (as LinesFor takes it), aText the moved one (Data:Mid, 'A b:Last')
     function PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
-    // a reference: False for #REF!, aText '' when it stays as written
-    function Map(const aReference: TReference; out aText: string): boolean;
+    // a reference through its sheet's lines: False for #REF!, aText '' when it stays as written
+    function Map(aLines: TSheetMap; const aReference: TReference; out aText: string): boolean;
     // whether Table[...] (aBrackets with its [ and ]) names a table or column gone
     function TableGone(const aTable, aBrackets: string): boolean;
   private
@@ -1520,15 +1526,30 @@ begin
     Result := Copy(Result, 2, Result.Length - 2).Replace('''''', '''');
 end;
 
-function TFormulaMap.Changes(const aPrefix: string): boolean;
+class function TFormulaMap.SinceFile(const aLinesOf: TLinesOfSheet): TFormulaMap;
 begin
-  if Lines = nil then
-    Exit(False); // a sheet deleted: the prefix changes, PrefixChange
-  if aPrefix = '' then
-    Exit(OnSheet);
-  var name: string := UnquotedPrefix(aPrefix);
-  // another workbook's or 3-D: a sheet's name has neither [ nor :
-  Result := not name.StartsWith('[') and not name.Contains(':') and AnsiSameText(name, Sheet);
+  Result := Default(TFormulaMap);
+  Result.LinesOf := aLinesOf;
+end;
+
+function TFormulaMap.LinesFor(const aPrefix: string): TSheetMap;
+begin
+  Result := nil;
+  var whole: boolean := Assigned(LinesOf);
+  if (Lines = nil) and not whole then
+    Exit; // a sheet deleted: the prefix changes, PrefixChange
+  var name: string := '';
+  if aPrefix <> '' then
+  begin
+    name := UnquotedPrefix(aPrefix);
+    // another workbook's or 3-D: a sheet's name has neither [ nor :
+    if name.StartsWith('[') or name.Contains(':') then
+      Exit;
+  end;
+  if whole then
+    Result := LinesOf(name)
+  else if (name = '') and OnSheet or (name <> '') and AnsiSameText(name, Sheet) then
+    Result := Lines;
 end;
 
 function TFormulaMap.PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
@@ -1645,7 +1666,7 @@ begin
   aEnd2 := IfThen(swapped, low, high);
 end;
 
-function TFormulaMap.Map(const aReference: TReference; out aText: string): boolean;
+function TFormulaMap.Map(aLines: TSheetMap; const aReference: TReference; out aText: string): boolean;
 begin
   aText := '';
   Result := True;
@@ -1656,15 +1677,15 @@ begin
     lastRow := Max(lastRow, aReference.Row2);
     lastColumn := Max(lastColumn, aReference.Column2);
   end;
-  var rows: boolean := (aReference.Kind <> TReferenceKind.rkColumn) and not Lines.Rows.Stands(lastRow);
-  var columns: boolean := (aReference.Kind <> TReferenceKind.rkRow) and not Lines.Columns.Stands(lastColumn);
+  var rows: boolean := (aReference.Kind <> TReferenceKind.rkColumn) and not aLines.Rows.Stands(lastRow);
+  var columns: boolean := (aReference.Kind <> TReferenceKind.rkRow) and not aLines.Columns.Stands(lastColumn);
   if not rows and not columns then
     Exit;
   var now: TReference := aReference;
   if rows then
-    Result := MovedEnds(Lines.Rows, aReference, now.Row, now.Row2, now.RowFixed, now.RowFixed2, now.Column, now.Column2);
+    Result := MovedEnds(aLines.Rows, aReference, now.Row, now.Row2, now.RowFixed, now.RowFixed2, now.Column, now.Column2);
   if Result and columns then
-    Result := MovedEnds(Lines.Columns, aReference, now.Column, now.Column2, now.ColumnFixed, now.ColumnFixed2,
+    Result := MovedEnds(aLines.Columns, aReference, now.Column, now.Column2, now.ColumnFixed, now.ColumnFixed2,
       aReference.Row, aReference.Row2);
   if Result and ((now.Row <> aReference.Row) or (now.Column <> aReference.Column) or
     now.Range and ((now.Row2 <> aReference.Row2) or (now.Column2 <> aReference.Column2))) then
@@ -1698,12 +1719,16 @@ begin
         fkReference:
           if change = TPrefixChange.pcGone then
             output.Replace(token.Prefix, token.Finish, '#REF!')
-          else if not aMap.Changes(prefix) then
-            // stays
-          else if not aMap.Map(token.Reference, moved) then
-            output.Replace(token.Start, token.Finish, '#REF!')
-          else if (moved <> '') and not IsWord(aFormula, token.Start, token.Finish, moved) then
-            output.Replace(token.Start, token.Finish, moved);
+          else
+          begin
+            var lines: TSheetMap := aMap.LinesFor(prefix);
+            if lines = nil then
+              Continue;
+            if not aMap.Map(lines, token.Reference, moved) then
+              output.Replace(token.Start, token.Finish, '#REF!')
+            else if (moved <> '') and not IsWord(aFormula, token.Start, token.Finish, moved) then
+              output.Replace(token.Start, token.Finish, moved);
+          end;
         fkName, fkFunction, fkNumber, fkLogical:
           if change = TPrefixChange.pcGone then
           begin

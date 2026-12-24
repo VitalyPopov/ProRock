@@ -180,6 +180,7 @@ type
   private
     fRows, fColumns: TBandMap;
     fChange: TSheetChange;
+    fJoined: TArray<TJoinedPart>;
     // the areas that grow with the part: in its columns, over all its data rows and nothing beyond it
     function GrownWith(const aPart: TJoinedPart): TAreaSet;
     function LookOf(const aChange: TSheetChange): TBandLook;
@@ -187,11 +188,15 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    // nothing moved
+    procedure Clear;
     // aJoined: the tables whose body the new rows join (none for columns)
     procedure Insert(aByRows: boolean; aFirst, aCount: integer; const aJoined: TArray<TJoinedPart> = nil);
     procedure Delete(aByRows: boolean; aFirst, aCount: integer);
     // one change; aJoined: the tables whose body its new rows join, by what the formulas grow
     procedure Take(const aChange: TSheetChange; const aJoined: TArray<TJoinedPart> = nil);
+    // the change aOther took last, after those taken here
+    procedure TakeFrom(aOther: TSheetMap);
     // an area in the file's numbers as it stands now, False: nothing of it is left
     function Moved(var aArea: TArea; aRule: TAreaRule): boolean;
     // the last one taken
@@ -755,6 +760,14 @@ begin
   inherited;
 end;
 
+procedure TSheetMap.Clear;
+begin
+  fRows.Clear;
+  fColumns.Clear;
+  fChange := Default(TSheetChange);
+  fJoined := nil;
+end;
+
 function TSheetMap.GrownWith(const aPart: TJoinedPart): TAreaSet;
 begin
   Result := fRows.AreasAt(aPart.DataTop).Common(fRows.AreasAt(aPart.DataBottom));
@@ -819,12 +832,18 @@ end;
 procedure TSheetMap.Take(const aChange: TSheetChange; const aJoined: TArray<TJoinedPart>);
 begin
   fChange := aChange;
+  fJoined := aJoined;
   if not aChange.Inserted then
     Delete(aChange.ByRows, aChange.First, aChange.Count)
   else if aChange.ByRows then
     fRows.Insert(aChange.First, aChange.Count, GrownWithAll(aJoined), LookOf(aChange))
   else
     fColumns.Insert(aChange.First, aChange.Count, nil, LookOf(aChange));
+end;
+
+procedure TSheetMap.TakeFrom(aOther: TSheetMap);
+begin
+  Take(aOther.fChange, aOther.fJoined);
 end;
 
 function TSheetMap.Moved(var aArea: TArea; aRule: TAreaRule): boolean;
