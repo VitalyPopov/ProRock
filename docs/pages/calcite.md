@@ -423,6 +423,7 @@ conditional formats, validation, tables, charts and notes move as Excel moves th
 ??? example "Export a DataSet"
     In `ProRock.Calcite.Data`: the visible fields with their `DisplayLabel`, each value as its type, a number format from the
     field (`DisplayFormat`, currency, a date's kind). `ExportDataSet(Query, sheet, 'B3')` starts elsewhere.
+    One cell by hand: `sheet['B3'].Value := Field.Value` takes a number, a text or a date field as it is.
 
     A null is left empty, blobs and other binary fields are left out, and the data set is back at its record after.
 

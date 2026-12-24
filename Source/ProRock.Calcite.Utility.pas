@@ -151,6 +151,8 @@ type
     class function ArrayItem(const aArray: Variant; aRow, aColumn: integer): Variant; static;
     // empty, null or '': what clears a cell's formula
     class function IsNoFormula(const aValue: Variant): boolean; static;
+    // a custom Variant whose class is named so (TFMTBcdVariantType): by the name, Data units stay out of Calcite
+    class function IsVariantOf(const aValue: Variant; const aClass: string): boolean; static;
   end;
 
 implementation
@@ -536,6 +538,12 @@ end;
 class function TUtility.IsNoFormula(const aValue: Variant): boolean;
 begin
   Result := VarIsEmpty(aValue) or VarIsNull(aValue) or (VarIsStr(aValue) and (string(aValue) = ''));
+end;
+
+class function TUtility.IsVariantOf(const aValue: Variant; const aClass: string): boolean;
+begin
+  var kind: TCustomVariantType;
+  Result := FindCustomVariantType(VarType(aValue), kind) and kind.ClassName.StartsWith(aClass);
 end;
 
 procedure TTextCopy.Start(const aText: string);

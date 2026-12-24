@@ -1271,7 +1271,7 @@ begin
     why := 'the workbook has no styles to add a number format to';
   if why <> '' then
   begin
-    fSheet.fWorkbook.Tell(TIssueSeverity.isError, 'NumberFormat', fSheet.fName + '!' + Address, why + ' - not written');
+    fSheet.NotSet('NumberFormat', Self, why);
     Exit;
   end;
   if local <> '' then
@@ -2064,8 +2064,7 @@ begin
       end;
     fStore.SetStyles(aRange.Area, newStyle, aExisting);
     if failed then
-      fWorkbook.Tell(TIssueSeverity.isError, 'NoStyles', fName + '!' + aRange.Address,
-        'the workbook has no styles to change - not written');
+      NotSet('NoStyles', aRange, 'the workbook has no styles to change');
   finally
     changed.Free;
   end;
@@ -2322,7 +2321,7 @@ begin
     why := 'a pivot table, which Excel builds again';
   if why <> '' then
   begin
-    fWorkbook.Tell(TIssueSeverity.isError, 'Merge', fName + '!' + area.Address, 'over ' + why + ' - not merged');
+    fWorkbook.Tell(TIssueSeverity.isWarning, 'Merge', fName + '!' + area.Address, 'over ' + why + ' - not merged');
     Exit;
   end;
   // the merged areas met become part of this one
@@ -2434,7 +2433,7 @@ begin
   end;
   var why: string := fStore.PanesBlocker(not fFresh);
   if why <> '' then
-    fWorkbook.Tell(TIssueSeverity.isError, 'FreezePanes', fName, why + ' - not changed')
+    NotSet('FreezePanes', fName, why)
   else
     fStore.Freeze(row, column);
 end;
@@ -2592,7 +2591,13 @@ begin
       else
         WriteText(aRow, aColumn, aValue, aTarget);
   else
-    Refuse(aRow, aColumn, 'Value', Format('a cell takes a number, a date, a string or a Boolean, not a Variant of type %d',
+    // a field's Value: a NUMERIC column's is a TBcd, a date and time column's a TSQLTimeStamp
+    if TUtility.IsVariantOf(aValue, 'TFMTBcd') then
+      WriteNumber(aRow, aColumn, aValue, aTarget)
+    else if TUtility.IsVariantOf(aValue, 'TSQLTimeStamp') then
+      WriteDate(aRow, aColumn, VarToDateTime(aValue), aTarget)
+    else
+      Refuse(aRow, aColumn, 'Value', Format('a cell takes a number, a date, a string or a Boolean, not a Variant of type %d',
       [VarType(aValue)]));
   end;
 end;
