@@ -139,6 +139,10 @@ type
     function FormatId(const aCode: string): integer;
     // a style as Excel reads it (one beyond cellXfs as the first); kept
     function FormatOf(aStyle: cardinal): TCellFormat;
+    // the table style named aName (case ignored), Excel's or the workbook's own, as it is spelled there; '' - none
+    function TableStyle(const aName: string): string;
+    // a new table's: the workbook's default, Excel's when it names none it has
+    function DefaultTableStyle: string;
 
     // the parts handed to the user (Workbook.Xlsx), each nil when the file has none; every cache is dropped (Forget)
     function EditWorkbook: TWorkbookE;
@@ -174,6 +178,7 @@ type
   TColorCT = ProRock.Xmlite.Schema.Ooxml.Sml.TColorCT;
   TFillCT = ProRock.Xmlite.Schema.Ooxml.Sml.TFillCT;
   TNumFmtCT = ProRock.Xmlite.Schema.Ooxml.Sml.TNumFmtCT;
+  TTableStyleCT = ProRock.Xmlite.Schema.Ooxml.Sml.TTableStyleCT;
   {$ENDREGION}
 
 const
@@ -1565,6 +1570,41 @@ begin
   Result := nil;
   if not fWorkbookPart.IsEmpty then
     Result := fPackage.EditPart<TWorkbookE>(fWorkbookPart);
+end;
+
+function TXlsxBook.TableStyle(const aName: string): string;
+const
+  cKinds: array[0..2] of string = ('Light', 'Medium', 'Dark');
+  cCounts: array[0..2] of integer = (21, 28, 11);
+begin
+  for var kind := 0 to High(cKinds) do
+    for var number := 1 to cCounts[kind] do
+    begin
+      Result := 'TableStyle' + cKinds[kind] + IntToStr(number);
+      if SameText(Result, aName) then
+        Exit;
+    end;
+  Result := '';
+  if fStylesPart.IsEmpty then
+    Exit;
+  var styles: TStyleSheetE := fPackage.Part<TStyleSheetE>(fStylesPart);
+  if styles.IsPresent('TableStyles') then
+    for var style: TTableStyleCT in styles.TableStyles.TableStyle do
+      if AnsiSameText(style.Name, aName) then // not escaped here, as a table's part has it
+        Exit(style.Name);
+end;
+
+function TXlsxBook.DefaultTableStyle: string;
+begin
+  Result := '';
+  if not fStylesPart.IsEmpty then
+  begin
+    var styles: TStyleSheetE := fPackage.Part<TStyleSheetE>(fStylesPart);
+    if styles.IsPresent('TableStyles') then
+      Result := TableStyle(styles.TableStyles.DefaultTableStyle);
+  end;
+  if Result = '' then
+    Result := 'TableStyleMedium2';
 end;
 
 function TXlsxBook.EditSharedStrings: TSstE;

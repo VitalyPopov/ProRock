@@ -531,6 +531,8 @@ type
     fId: integer;
 
     function GetName: string;
+    function GetStyle: string;
+    procedure SetStyle(const aValue: string);
     function GetRange: TRange;
     function GetShowHeaders: boolean;
     function GetShowTotals: boolean;
@@ -542,10 +544,12 @@ type
     function GetRows: TRows;
     function GetCell(aRow, aColumn: integer): TRange;
     function GetCellByName(aRow: integer; const aColumn: string): TRange;
+    procedure NotSorted(const aWhy: string);
   public
     // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
     procedure Delete;
-    // Excel's sort of the rows: Sort(['Due', 'Invoice']) or by numbers, Sort([1, 4]); orders: Sort(['Amount'], [soDescending])
+    // Excel's sort of the rows: Sort(['Due', 'Invoice']) or by numbers, Sort([1, 4]); orders: Sort(['Amount'], [soDescending]).
+    // One that cannot be done (no such column, a merged area in the rows...) is a warning, the rows stay as they are
     procedure Sort(const aColumns: array of string); overload;
     procedure Sort(const aColumns: array of string; const aOrders: array of TSortOrder); overload;
     procedure Sort(const aColumns: array of integer); overload;
@@ -553,6 +557,9 @@ type
 
     property Sheet: TWorksheet read fSheet;
     property Name: string read GetName;
+    // Excel's names: 'TableStyleLight1'..21, 'TableStyleMedium1'..28, 'TableStyleDark1'..11, or a style of the workbook's own;
+    // '' - none. An unknown one is a warning, the table keeps the style it has
+    property Style: string read GetStyle write SetStyle;
     // the whole table: the header row, the rows and the totals row
     property Range: TRange read GetRange;
     property ShowHeaders: boolean read GetShowHeaders;
@@ -3067,6 +3074,20 @@ begin
   Result := fSheet.TableOf(fId).Name;
 end;
 
+function TTable.GetStyle: string;
+begin
+  Result := TXlsxTables.StyleOf(fSheet.TableOf(fId));
+end;
+
+procedure TTable.SetStyle(const aValue: string);
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  var why: string := TXlsxTables.SetStyle(fSheet.fWorkbook.fBook, fSheet.fStore, fId, aValue);
+  if why <> '' then
+    fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableStyle', fSheet.fName + '!' + table.Area.CellsAddress,
+      Format('the style of table %s not changed: %s', [table.Name, why]));
+end;
+
 function TTable.GetRange: TRange;
 begin
   Result := fSheet.MakeRange(fSheet.TableOf(fId).Area);
@@ -3173,24 +3194,37 @@ begin
       if AnsiSameText(table.ColumnName(column), aColumns[index]) then
         numbers[index] := column + 1;
     if numbers[index] = 0 then
-      raise EArgumentException.CreateFmt('There is no column "%s" in the table "%s"', [aColumns[index], table.Name]);
+    begin
+      NotSorted(Format('it has no column "%s"', [aColumns[index]]));
+      Exit;
+    end;
   end;
   Sort(numbers, aOrders);
+end;
+
+procedure TTable.NotSorted(const aWhy: string);
+begin
+  fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
+    Format('table %s not sorted: %s', [GetName, aWhy]));
 end;
 
 procedure TTable.Sort(const aColumns: array of integer; const aOrders: array of TSortOrder);
 begin
   var table: TXlsxTable := fSheet.TableOf(fId);
   if (Length(aColumns) = 0) or (Length(aOrders) > Length(aColumns)) then
-    raise EArgumentException.CreateFmt('Sort of the table "%s" takes a column or more, and no more orders than columns',
-      [table.Name]);
+  begin
+    NotSorted('a sort takes a column or more, and no more orders than columns');
+    Exit;
+  end;
   var keys: TArray<TSortKey>;
   SetLength(keys, Length(aColumns));
   for var index := 0 to High(aColumns) do
   begin
     if (aColumns[index] < 1) or (aColumns[index] > table.ColumnCount) then
-      raise EArgumentOutOfRangeException.CreateFmt('There is no column %d (the table "%s" has %d)',
-        [aColumns[index], table.Name, table.ColumnCount]);
+    begin
+      NotSorted(Format('it has no column %d, only %d', [aColumns[index], table.ColumnCount]));
+      Exit;
+    end;
     keys[index].Column := aColumns[index] - 1;
     keys[index].Descending := (index <= High(aOrders)) and (aOrders[index] = soDescending);
   end;
@@ -3204,8 +3238,8 @@ begin
     run.Free;
   end;
   if why <> '' then
-    fSheet.RefuseChange('TableSort', Format('Table %s of %s not sorted: %s', [table.Name, fSheet.fName, why]));
-  if stale then
+    NotSorted(why)
+  else if stale then
     fSheet.fWorkbook.fIssues.Add(TIssueSeverity.isWarning, 'TableSort', fSheet.fName + '!' + GetBody.Address,
       'sorted by formulas'' results as the file holds them: cells were written since Excel calculated them');
 end;

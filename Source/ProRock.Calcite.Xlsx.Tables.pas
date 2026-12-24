@@ -35,6 +35,10 @@ type
       out aBeside: string; out aTaken: boolean): string; static;
     // column aIndex deleted with its whole sheet column; aBeside: what stood above or under the table right of it
     class function DeleteColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aIndex: integer; out aBeside: string): string; static;
+    // the table's style as the file names it, '' - none
+    class function StyleOf(const aTable: TXlsxTable): string; static;
+    // the style named aName in any case, '' - none; stripes and the like stay. Why when refused, nothing changed then
+    class function SetStyle(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aName: string): string; static;
     // the total of the column with id aColumn: a function, or with ttNone the label aText ('' - nothing); a hidden row keeps it
     class function SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
       const aText: string): string; static;
@@ -55,7 +59,6 @@ uses System.SysUtils, System.Character, System.Math, System.Generics.Collections
   ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
 
 const
-  cDefaultStyle = 'TableStyleMedium2';
   cGone = 'the table is no longer on the sheet';
   cTotalKinds: array[TTableTotal] of TTotalsRowFunctionST = (sttrfNone, sttrfSum, sttrfAverage, sttrfCount, sttrfCountNums,
     sttrfMax, sttrfMin, sttrfStdDev, sttrfVar, sttrfCustom);
@@ -247,8 +250,32 @@ begin
   Result := AreaBlocker(aStore, aArea);
 end;
 
-// a table as Excel makes one: the header row, no totals row, a filter over all of it, Excel's default style; aEmpty: no rows yet
-function NewTable(aId: cardinal; const aName: string; const aArea: TArea; const aColumns: TArray<string>; aEmpty: boolean): TTableE;
+// aName '' - none; a table without the element gets Excel's: row stripes only
+procedure WriteStyle(aTable: TTableCT; const aName: string);
+begin
+  var isNew: boolean := not aTable.IsPresent('TableStyleInfo');
+  if isNew and (aName = '') then
+    Exit;
+  var style: TTableStyleInfoCT := aTable.TableStyleInfo;
+  if aName = '' then
+    style.Clear(@style.Name)
+  else
+    style.Name := EncodeText(aName);
+  if not isNew then
+    Exit;
+  style.ShowFirstColumn := False;
+  style.SetPresent(@style.ShowFirstColumn);
+  style.ShowLastColumn := False;
+  style.SetPresent(@style.ShowLastColumn);
+  style.ShowRowStripes := True;
+  style.SetPresent(@style.ShowRowStripes);
+  style.ShowColumnStripes := False;
+  style.SetPresent(@style.ShowColumnStripes);
+end;
+
+// a table as Excel makes one: the header row, no totals row, a filter over all of it; aEmpty: no rows yet
+function NewTable(aId: cardinal; const aName, aStyle: string; const aArea: TArea; const aColumns: TArray<string>;
+  aEmpty: boolean): TTableE;
 begin
   Result := TTableE.Create;
   Result.Id := aId;
@@ -272,16 +299,7 @@ begin
   end;
   Result.TableColumns.Count := Length(aColumns);
   Result.TableColumns.SetPresent(@Result.TableColumns.Count);
-  var style: TTableStyleInfoCT := Result.TableStyleInfo;
-  style.Name := cDefaultStyle;
-  style.ShowFirstColumn := False;
-  style.SetPresent(@style.ShowFirstColumn);
-  style.ShowLastColumn := False;
-  style.SetPresent(@style.ShowLastColumn);
-  style.ShowRowStripes := True;
-  style.SetPresent(@style.ShowRowStripes);
-  style.ShowColumnStripes := False;
-  style.SetPresent(@style.ShowColumnStripes);
+  WriteStyle(Result, aStyle);
 end;
 
 // the table's name: aWanted by Excel's rules for names, '' - the lowest TableN free in the workbook. Why, or ''
@@ -344,7 +362,7 @@ begin
       if (table.Table <> nil) and (table.Table.Id > id) then
         id := table.Table.Id;
   id := aRun.Book.NewId(0, id);
-  if not store.AddTable(NewTable(id, tableName, area, columns, aArea.Top = aArea.Bottom)) then
+  if not store.AddTable(NewTable(id, tableName, aRun.Book.DefaultTableStyle, area, columns, aArea.Top = aArea.Bottom)) then
   begin
     aWhy := 'the package does not take the table''s part';
     Exit;
@@ -692,6 +710,29 @@ begin
   Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpNone, TSheetChange.Delete(False, at, 1)));
   if Result <> '' then
     aBeside := '';
+end;
+
+class function TXlsxTables.StyleOf(const aTable: TXlsxTable): string;
+begin
+  Result := '';
+  if aTable.Table.IsPresent('TableStyleInfo') then
+    Result := DecodeText(string(aTable.Table.TableStyleInfo.Name));
+end;
+
+class function TXlsxTables.SetStyle(aBook: TXlsxBook; aStore: TXlsxSheet; aId: integer; const aName: string): string;
+begin
+  var name: string := '';
+  if aName <> '' then
+  begin
+    name := aBook.TableStyle(aName);
+    if name = '' then
+      Exit(Format('neither Excel nor the workbook has a table style "%s"', [aName]));
+  end;
+  var found: TXlsxTable;
+  if not aStore.FindTable(aId, True, found) then
+    Exit(cGone);
+  WriteStyle(found.Table, name);
+  Result := '';
 end;
 
 class function TXlsxTables.SetTotal(aBook: TXlsxBook; aStore: TXlsxSheet; aId, aColumn: integer; aTotal: TTableTotal;
