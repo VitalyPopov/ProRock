@@ -156,8 +156,9 @@ type
   TSheetChange = record
     ByRows, Inserted: boolean;
     First, Count: integer;
-    // an insert: the part they join, and of which table; a delete: tpTotals - the totals row is hidden, its labels stay
+    // an insert: the part they join; a delete: tpTotals - the totals row is hidden, its labels stay
     Joins: TTablePart;
+    // whose own operation it is, Right 0: the sheet's
     Table: TJoinedPart;
     class function Insert(aByRows: boolean; aFirst, aCount: integer): TSheetChange; static;
     class function Delete(aByRows: boolean; aFirst, aCount: integer): TSheetChange; static;
@@ -171,6 +172,8 @@ type
     function LeadsBody: boolean;
     // the part of the table over aArea that it joins, tpNone when it joins another or none
     function PartOf(const aArea: TArea): TTablePart;
+    // a table's own, and aArea is not wholly in its columns (rows, when columns change)
+    function Aside(const aArea: TArea): boolean;
     // lines of aFirst..aLast deleted, or new ones between them
     function Cuts(aFirst, aLast: integer): boolean;
   end;
@@ -908,6 +911,16 @@ begin
   Result := TTablePart.tpNone;
   if (Table.Top = aArea.Top) and (Table.Left = aArea.Left) then
     Result := Joins;
+end;
+
+function TSheetChange.Aside(const aArea: TArea): boolean;
+begin
+  if Table.Right = 0 then
+    Result := False
+  else if ByRows then
+    Result := (aArea.Left < Table.Left) or (aArea.Right > Table.Right)
+  else
+    Result := (aArea.Top < Table.Top) or (aArea.Bottom > Table.Bottom);
 end;
 
 function TSheetChange.Cuts(aFirst, aLast: integer): boolean;

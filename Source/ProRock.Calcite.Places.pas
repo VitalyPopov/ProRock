@@ -59,6 +59,8 @@ type
     // where its row (column) aIndex stands in it now, both from 0; -1: gone
     function RowNow(aIndex: integer): integer;
     function ColumnNow(aIndex: integer): integer;
+    // the change is a table's own, and what covers aArea is not wholly in its columns (rows, when columns change)
+    function Aside(const aArea: TArea): boolean;
   end;
 
   // one of an address's areas as it is written; Place nil: it does not read and stays so
@@ -356,11 +358,19 @@ begin
   Result := fNow.CellsAddress;
 end;
 
+// an object lies over the cells: it stands in an area when one row of it holds the whole object, as Excel's sort takes it
 procedure TPlace.Look(const aArea: TArea; var aFound: TArea);
 begin
+  if (fRule = TAreaRule.arAnchor) and ((fWas.Top <> fWas.Bottom) or (fWas.Left < aArea.Left) or (fWas.Right > aArea.Right)) then
+    Exit;
   if fWas.Overlaps(aArea) and ((aFound.Top = 0) or (fWas.Top < aFound.Top) or
     (fWas.Top = aFound.Top) and (fWas.Left < aFound.Left)) then
     aFound := fWas;
+end;
+
+function TPlace.Aside(const aArea: TArea): boolean;
+begin
+  Result := fMap.Change.Aside(aArea);
 end;
 
 function TPlace.RowNow(aIndex: integer): integer;

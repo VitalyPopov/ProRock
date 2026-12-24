@@ -514,7 +514,7 @@ begin
   end;
 end;
 
-// aChange as one of aTable's own: what it inserts joins aPart
+// aChange as one of aTable's own: what it inserts joins aPart (a delete: tpNone, or its totals row)
 function OfTable(const aTable: TXlsxTable; aPart: TTablePart; const aChange: TSheetChange): TSheetChange;
 begin
   Result := aChange;
@@ -616,15 +616,16 @@ begin
         (other.DataTop > other.Area.Top) then
         Exit(Format('beside the rows is the table %s, whose rows would go with the whole sheet rows', [other.Name]));
   end;
+  var change: TSheetChange := OfTable(found, TTablePart.tpNone, TSheetChange.Delete(True, first, aCount));
   if gone > last then
-    Exit(aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount)));
+    Exit(aRun.Run(aSheet, change));
   Result := Beside(aRun, aSheet, found, gone, last);
   if Result <> '' then
     Exit(Format('beside the rows is %s: it would go with the whole sheet rows, Calcite does not delete the table''s ' +
       'columns alone yet', [Result]));
   if last < TUtility.cMaxRow then
     aBeside := Beside(aRun, aSheet, found, last + 1);
-  Result := aRun.Run(aSheet, TSheetChange.Delete(True, first, aCount));
+  Result := aRun.Run(aSheet, change);
   if Result <> '' then
     aBeside := '';
 end;
@@ -688,7 +689,7 @@ begin
       'rows alone yet', [Result]));
   if at < TUtility.cMaxColumn then
     aBeside := Along(aRun, aSheet, found, at + 1);
-  Result := aRun.Run(aSheet, TSheetChange.Delete(False, at, 1));
+  Result := aRun.Run(aSheet, OfTable(found, TTablePart.tpNone, TSheetChange.Delete(False, at, 1)));
   if Result <> '' then
     aBeside := '';
 end;

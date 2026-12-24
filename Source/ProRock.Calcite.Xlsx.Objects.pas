@@ -329,13 +329,14 @@ type
     destructor Destroy; override;
   end;
 
-  // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind
+  // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind; one beside a changed table stays
   TDrawingPlaces = class(TXlsxPlaces)
   private type
     // an object and, when it is measured, where it started and ended on the changed axis before the change
     TAnchored = record
       Part: string;
       Anchor: TXmlite;
+      Covers: TArea; // the cells under it
       From, &To: Int64;
     end;
   private
@@ -343,6 +344,8 @@ type
     // the changed axis before the change and after it, nil until something is measured
     fBefore, fAfter: TAxis;
     procedure AddObject(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+    // it keeps its place on the sheet
+    function Stays(aPlace: TPlace): boolean;
     procedure WithCell(aMarker: TMarkerCT; aByRows, aCellGone: boolean; aLine: integer);
     procedure AtDistance(aMarker: TMarkerCT; aByRows: boolean; aDistance: Int64);
     procedure MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
@@ -563,14 +566,16 @@ const
 
 const
   // the features that go with the cells they stand on, in the order they are named
-  cThings: array[0 .. 6] of TKnownThing = (
+  cThings: array[0 .. 7] of TKnownThing = (
     (Places: TTablePlaces; Name: 'a table'; Acts: [TCellsAct.caMove]),
     (Places: TPivotPlaces; Name: 'a pivot table'; Acts: [TCellsAct.caMove]),
     (Places: TMergePlaces; Name: 'a merged area'; Acts: [TCellsAct.caMove]),
     (Places: TLinkPlaces; Name: 'a hyperlink'; Acts: [TCellsAct.caMove, TCellsAct.caClear, TCellsAct.caSort]),
     (Places: TFormattingPlaces; Name: 'a conditional format'; Acts: [TCellsAct.caMove, TCellsAct.caClear]),
     (Places: TCommentPlaces; Name: 'a note'; Acts: [TCellsAct.caMove, TCellsAct.caClear, TCellsAct.caSort]),
-    (Places: TValidationPlaces; Name: 'a validation'; Acts: [TCellsAct.caMove]));
+    (Places: TValidationPlaces; Name: 'a validation'; Acts: [TCellsAct.caMove]),
+    // beside a table it stays when the table's lines move
+    (Places: TDrawingPlaces; Name: 'a picture or chart'; Acts: [TCellsAct.caSort]));
 
 function TableParts(const aTable: TXlsxTable): TJoinedPart;
 begin
@@ -1992,6 +1997,13 @@ begin
   cells.Left := aFrom.Col + 1;
   cells.Bottom := aTo.Row + 1;
   cells.Right := aTo.Col + 1;
+  item.Covers := cells;
+  var index: integer;
+  var offset: Int64;
+  if (cells.Bottom > cells.Top) and MarkerPlace(aTo, True, index, offset) and (offset = 0) then // it ends where that row starts
+    Dec(item.Covers.Bottom);
+  if (cells.Right > cells.Left) and MarkerPlace(aTo, False, index, offset) and (offset = 0) then
+    Dec(item.Covers.Right);
   Add(fObjects.Add(item), cells, TAreaRule.arAnchor);
 end;
 
@@ -2030,20 +2042,33 @@ begin
     Result := Format('a drawing''s object whose place does not read (%s)', [item.Part]);
 end;
 
+function TDrawingPlaces.Stays(aPlace: TPlace): boolean;
+begin
+  var item: TAnchored := fObjects[aPlace.Item];
+  Result := aPlace.Aside(item.Covers) or
+    not (item.Anchor is TOneCellAnchorCT) and (TTwoCellAnchorCT(item.Anchor).EditAs = steaAbsolute);
+end;
+
 // an object that keeps its size, or its place on the sheet, is measured
 procedure TDrawingPlaces.Before(aPlace: TPlace);
 begin
   var item: TAnchored := fObjects[aPlace.Item];
-  if (item.Anchor is TOneCellAnchorCT) or (TTwoCellAnchorCT(item.Anchor).EditAs = steaTwoCell) then
+  var single: boolean := item.Anchor is TOneCellAnchorCT;
+  if not Stays(aPlace) and (single or (TTwoCellAnchorCT(item.Anchor).EditAs = steaTwoCell)) then
     Exit;
   if fBefore = nil then
     fBefore := TAxis.Create(fStore, aPlace.ByRows);
   var index: integer;
   var offset: Int64;
-  MarkerPlace(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset);
+  if single then
+    MarkerPlace(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset)
+  else
+  begin
+    MarkerPlace(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, index, offset);
+    item.&To := fBefore.Start(index) + offset;
+    MarkerPlace(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset);
+  end;
   item.From := fBefore.Start(index) + offset;
-  MarkerPlace(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, index, offset);
-  item.&To := fBefore.Start(index) + offset;
   fObjects[aPlace.Item] := item;
 end;
 
@@ -2071,7 +2096,17 @@ procedure TDrawingPlaces.Moved(aPlace: TPlace);
 begin
   var item: TAnchored := fObjects[aPlace.Item];
   fBook.Package.EditPart<TWsDrE>(item.Part);
-  if item.Anchor is TOneCellAnchorCT then
+  var free: boolean := Stays(aPlace);
+  if free and (fAfter = nil) then
+    fAfter := TAxis.Create(fStore, aPlace.ByRows);
+  if free and (item.Anchor is TOneCellAnchorCT) then
+    AtDistance(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, item.From)
+  else if free then
+  begin
+    AtDistance(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, item.From);
+    AtDistance(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, item.&To);
+  end
+  else if item.Anchor is TOneCellAnchorCT then
     WithCell(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, aPlace.StartGone,
       IfThen(aPlace.ByRows, aPlace.Now.Top, aPlace.Now.Left))
   else
@@ -2083,12 +2118,6 @@ begin
   var byRows: boolean := aPlace.ByRows;
   if (aAnchor.EditAs <> steaTwoCell) and (fAfter = nil) then
     fAfter := TAxis.Create(fStore, byRows);
-  if aAnchor.EditAs = steaAbsolute then
-  begin
-    AtDistance(aAnchor.From, byRows, aObject.From);
-    AtDistance(aAnchor.&To, byRows, aObject.&To);
-    Exit;
-  end;
   var first: integer := IfThen(byRows, aPlace.Now.Top, aPlace.Now.Left);
   var last: integer := IfThen(byRows, aPlace.Now.Bottom, aPlace.Now.Right);
   WithCell(aAnchor.From, byRows, aPlace.StartGone, first);
