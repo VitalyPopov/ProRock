@@ -5,7 +5,8 @@
 interface
 
 uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas,
-  ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Objects;
+  ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Places,
+  ProRock.Calcite.Xlsx.Objects;
 
 type
   // one change of a workbook's worksheets (in order): what may refuse it, then what it writes, both in their orders
