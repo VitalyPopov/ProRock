@@ -21,6 +21,8 @@ type
       out aWhy: string): integer; static;
     // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
+    // named aName in its part and in all that names it. Why when refused, nothing changed then
+    class function Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string; static;
     // the totals row shown or hidden; aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
     class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
@@ -73,13 +75,13 @@ begin
   Result := False;
 end;
 
-// the workbook's tables' names and its defined names: a table's name is none of them
-function TakenNames(aRun: TXlsxRun): TArray<string>;
+// the names of the workbook's tables but aExcept and its defined names: a table's name is none of them
+function TakenNames(aRun: TXlsxRun; aExcept: TTableE = nil): TArray<string>;
 begin
   Result := nil;
   for var sheet: TXlsxNamedSheet in aRun.Sheets do
     for var table: TXlsxTable in sheet.Store.Tables do
-      if table.Table <> nil then
+      if (table.Table <> nil) and (table.Table <> aExcept) then
         Result := Result + [table.Name, DecodeText(string(table.Table.Name))];
   var workbook: TWorkbookE := aRun.Book.Package.Part<TWorkbookE>(aRun.Book.WorkbookPart);
   if (workbook <> nil) and workbook.IsPresent('DefinedNames') then
@@ -108,6 +110,8 @@ end;
 function NameError(const aName: string): string;
 begin
   Result := '';
+  if aName = '' then
+    Exit('it is empty');
   if aName.Length > 255 then
     Exit('it is longer than 255 characters');
   var area: TArea;
@@ -302,6 +306,16 @@ begin
   WriteStyle(Result, aStyle);
 end;
 
+// why aName is not one for a table of the workbook, aExcept its own; '' when it is
+function NameRefusal(const aName: string; const aTaken: TArray<string>): string;
+begin
+  Result := NameError(aName);
+  if (Result = '') and IsTaken(aTaken, aName) then
+    Result := 'a table or a defined name of the workbook has it';
+  if Result <> '' then
+    Result := Format('the name "%s" is not one Excel takes: %s', [aName, Result]);
+end;
+
 // the table's name: aWanted by Excel's rules for names, '' - the lowest TableN free in the workbook. Why, or ''
 function PickName(aRun: TXlsxRun; const aWanted: string; out aName: string): string;
 begin
@@ -317,11 +331,7 @@ begin
     until not IsTaken(taken, aName);
     Exit;
   end;
-  Result := NameError(aName);
-  if (Result = '') and IsTaken(taken, aName) then
-    Result := 'a table or a defined name of the workbook has it';
-  if Result <> '' then
-    Result := Format('the name "%s" is not one Excel takes: %s', [aName, Result]);
+  Result := NameRefusal(aName, taken);
 end;
 
 // the header cells as the columns' names: Excel writes them as texts
@@ -414,6 +424,23 @@ begin
     Exit;
   store.RemoveTable(found);
   ClearCells(store, found.Area);
+end;
+
+class function TXlsxTables.Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string;
+begin
+  Result := '';
+  var table: TXlsxTable;
+  if not aSheet.Store.FindTable(aId, False, table) then
+    Exit(cGone);
+  if (aName = table.Name) and (aName = DecodeText(string(table.Table.Name))) then
+    Exit;
+  Result := NameRefusal(aName, TakenNames(aRun, table.Table));
+  if Result = '' then
+    Result := aRun.RenameTable(aSheet, table.Name, aName);
+  if (Result <> '') or not aSheet.Store.FindTable(aId, True, table) then
+    Exit;
+  table.Table.Name := EncodeText(aName);
+  table.Table.DisplayName := EncodeText(aName);
 end;
 
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing

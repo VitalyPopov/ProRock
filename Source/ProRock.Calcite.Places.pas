@@ -135,7 +135,7 @@ type
     fNamesCell: boolean;
     fLost: string; // a table's own delete takes it, a reference not the table's
     fBookNames: TArray<string>;
-    // its text through aMap; False with aWhy: it does not read and may name the changed sheet
+    // its text through aMap; False with aWhy: it does not read and may name the changed sheet or the renamed table
     function Move(const aMap: TFormulaMap; out aWhy: string): boolean; virtual;
   public
     // the feature's own object and number for it
@@ -267,7 +267,7 @@ type
     fFormulaMap: TFormulaMap;
     fFeatures: TList<TFeature>;
     fGoneNames: TArray<string>;
-    // rows or columns move, or something is gone: the formulas are asked
+    // rows or columns move, or something is gone or renamed: the formulas are asked
     function Asks: boolean;
     procedure Enlist(aPlaces: TPlaces; const aSheet: string; aNames: boolean = False);
     // a table loses all its rows: its first stays, the change one row shorter; refused when another table's header stands in that row
@@ -277,8 +277,8 @@ type
   public
     // aSheet: the changed sheet's name, as formulas write it
     constructor Create(const aChange: TSheetChange; const aSheet: string);
-    // nothing moves, a sheet or tables are gone: the formulas alone are told
-    constructor CreateGone(const aMap: TFormulaMap);
+    // nothing moves, a sheet or tables are gone or renamed: the formulas alone are told
+    constructor CreateUnmoved(const aMap: TFormulaMap);
     destructor Destroy; override;
     // a feature of the changed sheet; aPlaces is the run's from here on
     procedure Add(aPlaces: TPlaces);
@@ -853,6 +853,8 @@ begin
   Result := ShiftFormula(fWas, aMap, shifted);
   fNamesCell := shifted.NamesCell;
   aWhy := shifted.Why;
+  if not Result and (aMap.Names <> nil) then
+    Exit(not aMap.Names.MayBeIn(fWas));
   if not Result then
     Exit(not aMap.OnSheet and not TUtility.MayNameSheet(fWas, aMap.Sheet));
   fNow := shifted.Text;
@@ -915,7 +917,7 @@ begin
   fFormulaMap.Sheet := aSheet;
 end;
 
-constructor TPlacesRun.CreateGone(const aMap: TFormulaMap);
+constructor TPlacesRun.CreateUnmoved(const aMap: TFormulaMap);
 begin
   Create(Default(TSheetChange), aMap.Sheet);
   fFormulaMap := aMap;
@@ -932,7 +934,7 @@ end;
 
 function TPlacesRun.Asks: boolean;
 begin
-  Result := (fChange.Count <> 0) or fFormulaMap.SheetGone or (fFormulaMap.GoneTables <> nil);
+  Result := (fChange.Count <> 0) or fFormulaMap.ChangesNames;
 end;
 
 procedure TPlacesRun.Enlist(aPlaces: TPlaces; const aSheet: string; aNames: boolean);
@@ -1016,7 +1018,7 @@ end;
 
 function TPlacesRun.Start: TSheetChange;
 begin
-  if not fFormulaMap.SheetGone and (fFormulaMap.GoneTables = nil) then
+  if not fFormulaMap.ChangesNames then
   begin
     StartPlaces;
     fFormulaMap := TFormulaMap.Moved(fFormulaMap.Sheet, fMap, fGoneNames);
@@ -1027,7 +1029,7 @@ begin
     begin
       map.OnSheet := feature.Sheet = map.Sheet; // the walk's own names, spelled the same
       map.InName := feature.Names;
-      feature.Places.fTablesStay := not map.SheetGone and (map.GoneTables = nil);
+      feature.Places.fTablesStay := not map.ChangesNames;
       feature.Places.fMap := map;
       feature.Places.ListFormulas;
       feature.Places.Shift(map);

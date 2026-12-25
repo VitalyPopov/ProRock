@@ -69,6 +69,8 @@ type
     class function Places: TArray<TXlsxPlacesClass>; static;
     // the defined names', in neither list
     class function Names: TXlsxPlacesClass; static;
+    // the pivot caches', whose sources are formulas for a table renamed
+    class function PivotSources: TXlsxPlacesClass; static;
     // an element of the sheet's has addresses or formulas of aKind
     class function OnSheet(aStore: TXlsxSheet; aKind: TXlsxPlacesClass): boolean; static;
     // or a part of the sheet's or the workbook's: slower
@@ -130,6 +132,7 @@ type
     procedure WriteOne(aFormula: TCellFormulaPlace);
     procedure WriteShared(aMembers: TList<TCellFormulaPlace>);
     procedure FoldSpill(aFormula: TCellFormulaPlace);
+    function WaitingGone(const aText: string): boolean;
   protected
     procedure ListFormulas; override;
     procedure Looked; override;
@@ -319,12 +322,14 @@ type
     destructor Destroy; override;
   end;
 
-  // the pivot caches' sources on the sheet; one deleted whole keeps its address, as in Excel
+  // the pivot caches' sources on the sheet; one deleted whole keeps its address, as in Excel; as formulas: a renamed table's
   TPivotSourcePlaces = class(TXlsxPlaces)
   private
     fCaches: TList<string>; // their parts
   protected
     procedure List; override;
+    procedure ListFormulas; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
@@ -911,12 +916,18 @@ begin
   Result := TFormulaReach.frSheets;
 end;
 
+// a formula of the file names what is gone, by the tables' names now
+function TCellFormulaPlaces.WaitingGone(const aText: string): boolean;
+begin
+  Result := NamesGone(fBook.Formulas.Named(aText));
+end;
+
 procedure TCellFormulaPlaces.ListFormulas;
 begin
   var rows: TXlsxRows := fStore.RowList(False);
   rows.LookAtFormulas;
-  if not TablesStay then
-    fStore.ReadFormulas(NamesGone);
+  if not TablesStay and (Change.Names = nil) then // a renamed table's wait on: TWaitingFormulas knows the names
+    fStore.ReadFormulas(WaitingGone);
   if (Change.Lines <> nil) and Change.Lines.Change.Guards then
     fStore.ReadLosing(Change);
   for var row: TGridRow in rows.FormulaRows(TablesStay) do
@@ -2009,6 +2020,37 @@ procedure TPivotSourcePlaces.Gone(aPlace: TPlace);
 begin
 end;
 
+const
+  cWholeTable = '[]'; // Sales is Sales[] in a formula of a file, Sales alone as a pivot's source
+
+// a source by a name: a table's or a defined one
+procedure TPivotSourcePlaces.ListFormulas;
+begin
+  if Change.Names = nil then
+    Exit;
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
+  begin
+    var cache: TPivotCacheDefinitionE := fBook.Package.Part<TPivotCacheDefinitionE>(relationship.Part);
+    if cache = nil then
+      Refuse(Format('a pivot cache that does not read (%s)', [relationship.Part]))
+    else if cache.CacheSource.IsPresent('WorksheetSource') then
+    begin
+      var source: TWorksheetSourceCT := cache.CacheSource.WorksheetSource;
+      var name: string := DecodeText(string(source.Name));
+      if (name <> '') and not source.Present[@source.Id] then
+        AddFormula(nil, fCaches.Add(relationship.Part), name + IfThen(name.Contains('['), '', cWholeTable));
+    end;
+  end;
+end;
+
+procedure TPivotSourcePlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  var name: string := aFormula.Now;
+  if name.EndsWith(cWholeTable) then
+    name := name.Substring(0, name.Length - Length(cWholeTable));
+  fBook.Package.EditPart<TPivotCacheDefinitionE>(fCaches[aFormula.Item]).CacheSource.WorksheetSource.Name := EncodeText(name);
+end;
+
 constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
@@ -2726,6 +2768,11 @@ end;
 class function TXlsxKinds.Names: TXlsxPlacesClass;
 begin
   Result := TNamePlaces;
+end;
+
+class function TXlsxKinds.PivotSources: TXlsxPlacesClass;
+begin
+  Result := TPivotSourcePlaces;
 end;
 
 end.

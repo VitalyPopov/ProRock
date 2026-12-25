@@ -27,14 +27,15 @@ type
     procedure Close;
     // lists them, before anything is asked; the change as it will be made (a table keeps a row)
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
-    // the same for the sheet or its tables gone: the formulas alone
-    procedure StartGone(const aMap: TFormulaMap);
+    // the same for the sheet or its tables gone, or a table renamed: the formulas alone
+    procedure StartUnmoved(const aMap: TFormulaMap);
     function Shift(const aChange: TSheetChange; const aInput: TTableInput): string;
     function SheetGone(const aMap: TFormulaMap): string;
     // the sheet's extensions the run does not know (by index) kept or dropped, Notes telling which
     procedure SettleExtensions(const aUnknown: TArray<integer>);
     // a run's end: every sheet but aGone finds its things anew, the workbook is told
     procedure Changed(aGone: TXlsxNamedSheet = nil);
+    procedure ForgetFound(aGone: TXlsxNamedSheet = nil);
     // of the features of aKind on aSheet: the topmost area over aArea, Top 0: none
     function Topmost(aSheet: TXlsxNamedSheet; aKind: TXlsxPlacesClass; const aArea: TArea): TArea;
   public
@@ -58,6 +59,8 @@ type
     function DeleteSheet(aSheet: TXlsxNamedSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
     function DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<string>): string;
+    // the table aWas of aSheet is aNow in every formula, name and pivot source; its own part is the caller's. Why when refused
+    function RenameTable(aSheet: TXlsxNamedSheet; const aWas, aNow: string): string;
   end;
 
 implementation
@@ -385,10 +388,10 @@ begin
   Result := fPlaces.Start;
 end;
 
-// tables gone: of what lists its formulas on every sheet, the changed one too; charts and extensions name cells, no table
-procedure TXlsxRun.StartGone(const aMap: TFormulaMap);
+// tables gone or renamed: of what lists its formulas on every sheet, the changed one too; charts and extensions name cells, no table
+procedure TXlsxRun.StartUnmoved(const aMap: TFormulaMap);
 begin
-  fPlaces := TPlacesRun.CreateGone(aMap);
+  fPlaces := TPlacesRun.CreateUnmoved(aMap);
   for var kind: TXlsxPlacesClass in TXlsxKinds.Places do
     if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and aMap.SheetGone then
       for var sheet: TXlsxNamedSheet in Sheets do
@@ -397,6 +400,8 @@ begin
   if aMap.SheetGone then
     AddBooks(True);
   AddNames(aMap.SheetGone);
+  if aMap.Names <> nil then
+    fPlaces.AddFormulas(TXlsxKinds.PivotSources.Create(fBook, fSheet), '');
   fPlaces.Start;
 end;
 
@@ -563,7 +568,7 @@ function TXlsxRun.DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<stri
 begin
   fSheet := aSheet;
   try
-    StartGone(TFormulaMap.TablesDeleted(aSheet.Name, aTables));
+    StartUnmoved(TFormulaMap.TablesDeleted(aSheet.Name, aTables));
     Result := fPlaces.Refusal;
     if Result <> '' then
       Exit;
@@ -574,12 +579,37 @@ begin
   end;
 end;
 
+// no value and no formula's cell changes: nothing is calculated anew, the calculation chain stays
+function TXlsxRun.RenameTable(aSheet: TXlsxNamedSheet; const aWas, aNow: string): string;
+begin
+  fSheet := aSheet;
+  var names: TTableNames := TTableNames.Create;
+  try
+    names.Rename(aWas, aNow);
+    StartUnmoved(TFormulaMap.TablesRenamed(aSheet.Name, names));
+    Result := fPlaces.Refusal;
+    if Result <> '' then
+      Exit;
+    fBook.Formulas.TableRenamed(aWas, aNow); // before Apply, as lines move: a row read from here on has the new name
+    fPlaces.Apply;
+    ForgetFound;
+  finally
+    Close;
+    names.Free;
+  end;
+end;
+
 // edited as objects; other sheets' shared formulas may be plain now
-procedure TXlsxRun.Changed(aGone: TXlsxNamedSheet);
+procedure TXlsxRun.ForgetFound(aGone: TXlsxNamedSheet);
 begin
   for var sheet: TXlsxNamedSheet in fSheets do
     if sheet <> aGone then
       sheet.Store.Forget;
+end;
+
+procedure TXlsxRun.Changed(aGone: TXlsxNamedSheet);
+begin
+  ForgetFound(aGone);
   fBook.ValueChanged;
   fBook.FormulaChanged;
 end;
@@ -611,7 +641,7 @@ end;
 // the same for a sheet deleted; its parts go last, what the places write is still reached through them
 function TXlsxRun.SheetGone(const aMap: TFormulaMap): string;
 begin
-  StartGone(aMap);
+  StartUnmoved(aMap);
   var removal: TSheetRemoval := TSheetRemoval.Create(Self, fSheet);
   try
     Result := removal.Refusal;

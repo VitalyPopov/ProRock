@@ -533,6 +533,7 @@ type
     fId: integer;
 
     function GetName: string;
+    procedure SetName(const aValue: string);
     function GetStyle: string;
     procedure SetStyle(const aValue: string);
     function GetRange: TRange;
@@ -559,7 +560,9 @@ type
     procedure Sort(const aColumns: array of integer; const aOrders: array of TSortOrder); overload;
 
     property Sheet: TWorksheet read fSheet;
-    property Name: string read GetName;
+    // the formulas, defined names and pivot tables that name the table follow, a text ("Sales[Qty]" in INDIRECT) does not.
+    // One Excel would not take (another table's, a space in it, 'A1') is an Error in Issues, the table keeps its name
+    property Name: string read GetName write SetName;
     // Excel's names: 'TableStyleLight1'..21, 'TableStyleMedium1'..28, 'TableStyleDark1'..11, or a style of the workbook's own;
     // '' - none. An unknown one is a warning, the table keeps the style it has
     property Style: string read GetStyle write SetStyle;
@@ -3264,6 +3267,23 @@ end;
 function TTable.GetName: string;
 begin
   Result := fSheet.TableOf(fId).Name;
+end;
+
+procedure TTable.SetName(const aValue: string);
+begin
+  var table: TXlsxTable := fSheet.TableOf(fId);
+  var shown: string := table.Name;
+  var why: string;
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
+  try
+    why := TXlsxTables.Rename(run, mine, fId, aValue);
+  finally
+    run.Free;
+  end;
+  if why <> '' then
+    fSheet.fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fSheet.fName + '!' + table.Area.CellsAddress,
+      Format('table %s not renamed: %s', [shown, why]));
 end;
 
 function TTable.GetStyle: string;
