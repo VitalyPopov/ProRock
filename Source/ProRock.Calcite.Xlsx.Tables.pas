@@ -23,6 +23,8 @@ type
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
     // named aName in its part and in all that names it. Why when refused, nothing changed then
     class function Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string; static;
+    // the same for the column with id aColumn, its header cell too
+    class function RenameColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aColumn: integer; const aName: string): string; static;
     // the totals row shown or hidden; aBeside the first thing beside the table moved too ('' none). Why when refused, nothing changed then
     class function ShowTotals(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; aShow: boolean;
       out aBeside: string): string; static;
@@ -62,6 +64,7 @@ uses System.SysUtils, System.Character, System.Math, System.Generics.Collections
 
 const
   cGone = 'the table is no longer on the sheet';
+  cColumnGone = 'the column is no longer in the table';
   cTotalKinds: array[TTableTotal] of TTotalsRowFunctionST = (sttrfNone, sttrfSum, sttrfAverage, sttrfCount, sttrfCountNums,
     sttrfMax, sttrfMin, sttrfStdDev, sttrfVar, sttrfCustom);
   // SUBTOTAL's function for each: the ones that skip hidden rows
@@ -436,11 +439,51 @@ begin
     Exit;
   Result := NameRefusal(aName, TakenNames(aRun, table.Table));
   if Result = '' then
-    Result := aRun.RenameTable(aSheet, table.Name, aName);
+    Result := aRun.RenameTable(aSheet, table.Name, '', aName);
   if (Result <> '') or not aSheet.Store.FindTable(aId, True, table) then
     Exit;
   table.Table.Name := EncodeText(aName);
   table.Table.DisplayName := EncodeText(aName);
+end;
+
+// why Excel would not take aName for column aIndex (from 0), '' when it would
+function ColumnNameRefusal(const aTable: TXlsxTable; aIndex: integer; const aName: string): string;
+begin
+  Result := '';
+  if aName = '' then
+    Result := 'it is empty'
+  else if aName.Length > 255 then
+    Result := 'it is longer than 255 characters'
+  else
+    for var index := 0 to aTable.ColumnCount - 1 do
+      if (index <> aIndex) and AnsiSameText(aTable.ColumnName(index), aName) then
+        Result := 'another column of the table has it';
+  if Result <> '' then
+    Result := Format('the name "%s" is not one Excel takes: %s', [aName, Result]);
+end;
+
+class function TXlsxTables.RenameColumn(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId, aColumn: integer; const aName: string): string;
+begin
+  var store: TXlsxSheet := aSheet.Store;
+  var table: TXlsxTable;
+  if not store.FindTable(aId, False, table) then
+    Exit(cGone);
+  Result := cColumnGone;
+  for var index := 0 to table.ColumnCount - 1 do
+    if table.ColumnId(index) = aColumn then
+    begin
+      if aName = table.ColumnName(index) then
+        Exit('');
+      Result := ColumnNameRefusal(table, index, aName);
+      if Result = '' then
+        Result := aRun.RenameTable(aSheet, table.Name, table.ColumnName(index), aName);
+      if (Result <> '') or not store.FindTable(aId, True, table) then
+        Exit;
+      table.Table.TableColumns.TableColumn[index].Name := EncodeText(aName);
+      if table.DataTop > table.Area.Top then
+        store.PutText(table.Area.Top, table.Area.Left + index, aName, True);
+      Exit;
+    end;
 end;
 
 // the first thing left or right of the table from aRow down, as 'a cell (E17)'; '' when nothing
@@ -463,17 +506,6 @@ begin
     Result := aRun.Standing(aSheet, TArea.Make(1, aColumn, aTable.Area.Top - 1, aRight), TCellsAct.caMove);
   if (Result = '') and (aTable.Area.Bottom < TUtility.cMaxRow) then
     Result := aRun.Standing(aSheet, TArea.Make(aTable.Area.Bottom + 1, aColumn, TUtility.cMaxRow, aRight), TCellsAct.caMove);
-end;
-
-// a column's name inside a structured reference's brackets, as the file holds it
-function Bracketed(const aName: string): string;
-begin
-  Result := '';
-  for var c: char in aName do
-    if CharInSet(c, ['[', ']', '#', '''']) then
-      Result := Result + '''' + c
-    else
-      Result := Result + c;
 end;
 
 // column aIndex's total cell: its label, or its function's formula in the body's number format (a count: General)
@@ -500,7 +532,7 @@ begin
       aStore.PutFormula(row, at, DecodeText(column.TotalsRowFormula.XmlValue));
     Exit;
   end;
-  aStore.PutFormula(row, at, Format('SUBTOTAL(%d,%s[%s])', [cSubtotals[kind], aTable.Name, Bracketed(aTable.ColumnName(aIndex))]));
+  aStore.PutFormula(row, at, Format('SUBTOTAL(%d,%s%s)', [cSubtotals[kind], aTable.Name, ColumnBrackets(aTable.ColumnName(aIndex))]));
   var code: string := 'General';
   if not (kind in [sttrfCount, sttrfCountNums]) and (aTable.DataBottom >= aTable.DataTop) then
     code := aBook.FormatOf(aStore.EffectiveStyle(aTable.DataTop, at)).NumberFormat;
@@ -768,7 +800,7 @@ begin
   var found: TXlsxTable;
   if not aStore.FindTable(aId, True, found) then
     Exit(cGone);
-  Result := 'the column is no longer in the table';
+  Result := cColumnGone;
   for var index := 0 to found.ColumnCount - 1 do
     if found.ColumnId(index) = aColumn then
     begin
@@ -827,7 +859,7 @@ begin
         column.CalculatedColumnFormula.XmlValue := EncodeText(aText);
       Exit('');
     end;
-  Result := 'the column is no longer in the table';
+  Result := cColumnGone;
 end;
 
 {$REGION 'the sort'}

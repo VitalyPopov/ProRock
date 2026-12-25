@@ -422,6 +422,7 @@ type
 
       function Area(aBody: boolean): TRange;
       function GetName: string;
+      procedure SetName(const aValue: string);
       function GetRange: TRange;
       function GetBody: TRange;
       function GetTotal: TTableTotal;
@@ -436,8 +437,9 @@ type
       // (a warning tells it); refused when something stands above or under the column itself. The only column: delete the table
       procedure Delete;
 
-      // the header's text
-      property Name: string read GetName;
+      // the header's text; written, the header cell and every formula that names the column follow. A name Excel would not take
+      // (an empty one, another column's) is an Error in Issues, the column keeps its own
+      property Name: string read GetName write SetName;
       // the column's cells in the table, its header and total with them; Body: the rows between
       property Range: TRange read GetRange;
       property Body: TRange read GetBody;
@@ -659,6 +661,7 @@ type
     function GetTables: TTables;
     function ReadTables: TArray<TXlsxTable>;
     function TableOf(aId: integer): TXlsxTable;
+    procedure RenameTable(aId, aColumn: integer; const aName: string; const aRange: TRange; const aWhat: string);
     procedure SetName(const aValue: string);
     procedure ApplyStyle(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean = False);
     function Styled(const aRange: TRange; const aChange: TFormatChange; aExisting: boolean): boolean;
@@ -1460,6 +1463,7 @@ end;
 
 const
   cNoStyles = 'the workbook has no styles to change';
+  cTableRow = 'a table''s header or totals row: Name and Total (TotalText) of its column change them';
   cHiddenWhole = 'Hidden is for whole rows or columns (EntireRow.Hidden)';
 
 // what Hidden reads and writes: the range's rows when it spans whole rows, else its whole columns; False: neither
@@ -2033,7 +2037,7 @@ begin
   else if fStore.AreaAt(akTableRow, aRow, aColumn, area) then
   begin
     aCode := 'TableRow';
-    aWhy := 'a table''s header or totals row (part of the table''s definition, which Calcite does not change yet)';
+    aWhy := cTableRow;
   end
   else if fStore.AreaAt(akPivot, aRow, aColumn, area) then
   begin
@@ -2490,6 +2494,28 @@ begin
       Result.Add(sheet.fName, sheet.fStore);
 end;
 
+const
+  cWholeTable = -1;
+
+// the table or its column with id aColumn; aWhat and aRange: how a refusal tells it
+procedure TWorksheet.RenameTable(aId, aColumn: integer; const aName: string; const aRange: TRange; const aWhat: string);
+begin
+  var why: string;
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(Self, mine);
+  try
+    if aColumn = cWholeTable then
+      why := TXlsxTables.Rename(run, mine, aId, aName)
+    else
+      why := TXlsxTables.RenameColumn(run, mine, aId, aColumn, aName);
+  finally
+    run.Free;
+  end;
+  if why <> '' then
+    fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fName + '!' + aRange.Area.CellsAddress,
+      Format('%s not renamed: %s', [aWhat, why]));
+end;
+
 // a refused change of the sheet's structure: an Error issue, then raised - the caller's next addresses would be wrong
 procedure TWorksheet.RefuseChange(const aCode, aMessage: string);
 begin
@@ -2691,7 +2717,7 @@ begin
   if fStore.AreasOver(akDataTable, aRange.Area) <> nil then
     why := 'a data table, which Excel''s what-if analysis fills';
   if fStore.AreasOver(akTableRow, aRange.Area) <> nil then
-    why := 'a table''s header or totals row (part of the table''s definition, which Calcite does not change yet)';
+    why := cTableRow;
   if (aRange.RowCount > 1) or (aRange.ColumnCount > 1) then
     if fStore.AreasOver(akTable, aRange.Area) <> nil then
       why := 'a table, where Excel allows no array formula of several cells';
@@ -2872,6 +2898,11 @@ function TTable.TColumn.GetName: string;
 begin
   var table: TXlsxTable := fSheet.TableOf(fTable);
   Result := table.ColumnName(Area(False).Column - table.Area.Left);
+end;
+
+procedure TTable.TColumn.SetName(const aValue: string);
+begin
+  fSheet.RenameTable(fTable, fId, aValue, Area(False), Format('column %s of table %s', [GetName, fSheet.TableOf(fTable).Name]));
 end;
 
 function TTable.TColumn.GetRange: TRange;
@@ -3271,19 +3302,7 @@ end;
 
 procedure TTable.SetName(const aValue: string);
 begin
-  var table: TXlsxTable := fSheet.TableOf(fId);
-  var shown: string := table.Name;
-  var why: string;
-  var mine: TXlsxNamedSheet;
-  var run: TXlsxRun := RunOf(fSheet, mine);
-  try
-    why := TXlsxTables.Rename(run, mine, fId, aValue);
-  finally
-    run.Free;
-  end;
-  if why <> '' then
-    fSheet.fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fSheet.fName + '!' + table.Area.CellsAddress,
-      Format('table %s not renamed: %s', [shown, why]));
+  fSheet.RenameTable(fId, cWholeTable, aValue, GetRange, 'table ' + GetName);
 end;
 
 function TTable.GetStyle: string;

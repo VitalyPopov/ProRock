@@ -59,8 +59,8 @@ type
     function DeleteSheet(aSheet: TXlsxNamedSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
     function DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<string>): string;
-    // the table aWas of aSheet is aNow in every formula, name and pivot source; its own part is the caller's. Why when refused
-    function RenameTable(aSheet: TXlsxNamedSheet; const aWas, aNow: string): string;
+    // the table aTable of aSheet, or its column aColumn, is aNow in all that names it; its part is the caller's. Why when refused
+    function RenameTable(aSheet: TXlsxNamedSheet; const aTable, aColumn, aNow: string): string;
   end;
 
 implementation
@@ -580,17 +580,17 @@ begin
 end;
 
 // no value and no formula's cell changes: nothing is calculated anew, the calculation chain stays
-function TXlsxRun.RenameTable(aSheet: TXlsxNamedSheet; const aWas, aNow: string): string;
+function TXlsxRun.RenameTable(aSheet: TXlsxNamedSheet; const aTable, aColumn, aNow: string): string;
 begin
   fSheet := aSheet;
   var names: TTableNames := TTableNames.Create;
   try
-    names.Rename(aWas, aNow);
+    names.Rename(aTable, aColumn, aNow);
     StartUnmoved(TFormulaMap.TablesRenamed(aSheet.Name, names));
     Result := fPlaces.Refusal;
     if Result <> '' then
       Exit;
-    fBook.Formulas.TableRenamed(aWas, aNow); // before Apply, as lines move: a row read from here on has the new name
+    fBook.Formulas.TableRenamed(aTable, aColumn, aNow); // before Apply, as lines move: a row read from here on has the new name
     fPlaces.Apply;
     ForgetFound;
   finally

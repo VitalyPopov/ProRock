@@ -16,18 +16,28 @@ type
   // a sheet by its name as a formula writes it, unquoted, in any case, '': the formula's own; nil: none of its lines moved
   TLinesOfSheet = function(const aSheet: string): TSheetMap of object;
 
-  // tables renamed: each one's name in the formulas asked, its name now
+  // tables and columns of tables renamed: each one's name in the formulas asked, its name now
   TTableNames = class
+  private type
+    TRenamed = class
+      Was, Now: string; // the same: only columns of the table were renamed
+      Columns: TTableNames; // nil: none
+      destructor Destroy; override;
+    end;
   private
-    fNames: TDictionary<string, string>;
+    fNames: TObjectDictionary<string, TRenamed>;
+    function Add(const aWas, aNow: string): TRenamed;
+    procedure Take(const aWas, aNow: string);
   public
     constructor Create;
     destructor Destroy; override;
-    // the table aWas so far; two renames in a row are one, from the first name to the last
-    procedure Rename(const aWas, aNow: string);
-    // False: not renamed
+    // the table aTable, or its column aColumn, by the names so far; two renames in a row are one, from the first name to the last
+    procedure Rename(const aTable, aColumn, aNow: string);
+    // False: it has the name it had
     function Find(const aTable: string; out aNow: string): boolean;
-    // False: aText, which does not read, names none of them for sure
+    // Table[...] with the names now, False: the same
+    function Change(const aTable, aBrackets: string; out aText: string): boolean;
+    // False: aText, which does not read, names none of the tables for sure
     function MayBeIn(const aText: string): boolean;
   end;
 
@@ -39,7 +49,7 @@ type
     Sheets: TArray<string>; // a sheet deleted: the worksheets in order, it among them (chart sheets end no 3-D range)
     // tables (Sales) and table columns (Sales[Q1]) gone: Excel writes #REF! for what names them
     GoneTables: TArray<string>;
-    Names: TTableNames; // tables renamed, borrowed; nil: none
+    Names: TTableNames; // tables and columns renamed, borrowed; nil: none
     OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
     InName: boolean; // the formula is a defined name's
     LinesOf: TLinesOfSheet; // every sheet's moves since the file; Sheet and Lines tell nothing then
@@ -105,7 +115,7 @@ type
   private
     fLinesOf: TLinesOfSheet;
     fOwn: TSheetMap;
-    fNames: TTableNames; // nil: no table was renamed
+    fNames: TTableNames; // nil: no table, no column was renamed
     fMoved: boolean;
     fChange: integer;
   public
@@ -118,12 +128,13 @@ type
     function Named(const aText: string): string;
     // a sheet's lines moved
     procedure Taken;
-    procedure TableRenamed(const aWas, aNow: string);
+    // a table, or its column aColumn
+    procedure TableRenamed(const aTable, aColumn, aNow: string);
     // a change is over, whether its lines moved or not
     procedure Close;
     // the worksheet's lines by its name
     property LinesOf: TLinesOfSheet write fLinesOf;
-    // lines moved or a table was renamed since the file
+    // lines moved or a table or a column was renamed since the file
     property Moved: boolean read fMoved;
     // what a sheet listed its formulas for: another number once lines moved or the change is over
     property Change: integer read fChange;
@@ -147,6 +158,9 @@ function MayWait(const aFormula: string; var aLastRow, aLastColumn: integer): bo
 
 // a reference to single rows or columns, aWas moved to aNow: each cell's index in the new one (-1: gone), its count; else False
 function MovedCells(const aWas, aNow: string; const aMap: TFormulaMap; out aIndexes: TArray<integer>; out aCount: integer): boolean;
+
+// a column's name with the brackets of a reference to it alone, as a file holds them: [Qty], [a'#b], [[ lead]]
+function ColumnBrackets(const aName: string): string;
 
 // a stored formula as Excel's Formula shows it (prefixes dropped); as it is when it does not read
 function ShownFormula(const aStored: string): string;
@@ -1588,12 +1602,36 @@ begin
   end;
 end;
 
+// a column's name between a structured reference's brackets
+function EscapedColumn(const aName: string): string;
+begin
+  Result := '';
+  for var c: char in aName do
+    if CharInSet(c, ['[', ']', '#', '''']) then
+      Result := Result + '''' + c
+    else
+      Result := Result + c;
+end;
+
+function ColumnBrackets(const aName: string): string;
+begin
+  Result := '[' + EscapedColumn(aName) + ']';
+  if aName.StartsWith(' ') or aName.EndsWith(' ') then
+    Result := '[' + Result + ']';
+end;
+
 { TTableNames }
+
+destructor TTableNames.TRenamed.Destroy;
+begin
+  Columns.Free;
+  inherited;
+end;
 
 constructor TTableNames.Create;
 begin
   inherited;
-  fNames := TDictionary<string, string>.Create(TIStringComparer.Ordinal);
+  fNames := TObjectDictionary<string, TRenamed>.Create([doOwnsValues], TIStringComparer.Ordinal);
 end;
 
 destructor TTableNames.Destroy;
@@ -1602,22 +1640,87 @@ begin
   inherited;
 end;
 
-procedure TTableNames.Rename(const aWas, aNow: string);
+function TTableNames.Add(const aWas, aNow: string): TRenamed;
+begin
+  Result := TRenamed.Create;
+  Result.Was := aWas;
+  Result.Now := aNow;
+  fNames.Add(aWas, Result);
+end;
+
+procedure TTableNames.Take(const aWas, aNow: string);
 begin
   var known: boolean := False;
-  for var name: string in fNames.Keys.ToArray do
-    if AnsiSameText(fNames[name], aWas) then // TRAP: all of them, one deleted since may have had the name too
+  for var item: TRenamed in fNames.Values do
+    if AnsiSameText(item.Now, aWas) then // TRAP: all of them, one deleted since may have had the name too
     begin
-      fNames[name] := aNow;
+      item.Now := aNow;
       known := True;
     end;
-  if not known and not fNames.ContainsKey(aWas) then // there already: that was another table, this one was made since
-    fNames.Add(aWas, aNow);
+  if not known and not fNames.ContainsKey(aWas) then // there already: that was another one, this one was made since
+    Add(aWas, aNow);
+end;
+
+procedure TTableNames.Rename(const aTable, aColumn, aNow: string);
+begin
+  if aColumn = '' then
+  begin
+    Take(aTable, aNow);
+    Exit;
+  end;
+  if not fNames.ContainsKey(aTable) then // for one renamed before too: nothing that waits names it so
+    Add(aTable, aTable);
+  for var item: TRenamed in fNames.Values do
+    if AnsiSameText(item.Now, aTable) then
+    begin
+      if item.Columns = nil then
+        item.Columns := TTableNames.Create;
+      item.Columns.Take(aColumn, aNow);
+    end;
 end;
 
 function TTableNames.Find(const aTable: string; out aNow: string): boolean;
 begin
-  Result := fNames.TryGetValue(aTable, aNow);
+  var item: TRenamed;
+  Result := fNames.TryGetValue(aTable, item) and (item.Now <> item.Was);
+  if Result then
+    aNow := item.Now;
+end;
+
+// aBrackets with its columns' names now
+function RenamedBrackets(const aBrackets: string; aColumns: TTableNames): string;
+begin
+  Result := aBrackets;
+  var columns: TArray<TNamedColumn> := TUtility.TableColumns(aBrackets);
+  for var index: integer := High(columns) downto 0 do
+  begin
+    var now: string;
+    if not aColumns.Find(columns[index].Name, now) then
+      Continue;
+    var before: string := Copy(Result, 1, columns[index].Start - 1);
+    var after: string := Copy(Result, columns[index].Finish);
+    if (before = '[') or (before = '[[') and (after = ']]') then
+      Result := ColumnBrackets(now)
+    else if before = '[@' then
+      Result := '[@[' + EscapedColumn(now) + ']]'
+    else
+      Result := before + EscapedColumn(now) + after;
+  end;
+end;
+
+function TTableNames.Change(const aTable, aBrackets: string; out aText: string): boolean;
+begin
+  var item: TRenamed;
+  if not fNames.TryGetValue(aTable, item) then
+    Exit(False);
+  aText := aTable;
+  if item.Now <> item.Was then
+    aText := item.Now;
+  if item.Columns = nil then
+    aText := aText + aBrackets
+  else
+    aText := aText + RenamedBrackets(aBrackets, item.Columns);
+  Result := aText <> aTable + aBrackets;
 end;
 
 function TTableNames.MayBeIn(const aText: string): boolean;
@@ -1743,7 +1846,7 @@ end;
 
 function TFormulaMap.TableGone(const aTable, aBrackets: string): boolean;
 begin
-  var columns: TArray<string> := nil;
+  var columns: TArray<TNamedColumn> := nil;
   for var gone: string in GoneTables do
   begin
     var bracket: integer := gone.IndexOf('[');
@@ -1756,8 +1859,8 @@ begin
     begin
       if columns = nil then
         columns := TUtility.TableColumns(aBrackets);
-      for var column: string in columns do
-        if AnsiSameText(column, gone.Substring(bracket + 1, gone.Length - bracket - 2)) then
+      for var column: TNamedColumn in columns do
+        if AnsiSameText(column.Name, gone.Substring(bracket + 1, gone.Length - bracket - 2)) then
           Exit(True);
     end;
   end;
@@ -1768,14 +1871,10 @@ function TFormulaMap.TableChange(const aTable, aBrackets: string; out aText: str
 begin
   Result := TPrefixChange.pcSame;
   aText := '';
-  var name: string;
   if TableGone(aTable, aBrackets) then
     Result := TPrefixChange.pcGone
-  else if (Names <> nil) and Names.Find(aTable, name) then
-  begin
+  else if (Names <> nil) and Names.Change(aTable, aBrackets, aText) then
     Result := TPrefixChange.pcMoved;
-    aText := name + aBrackets;
-  end;
 end;
 
 // one end of a reference as written, with its kind's parts
@@ -2182,11 +2281,11 @@ begin
   Result := shifted.Text;
 end;
 
-procedure TWaitingFormulas.TableRenamed(const aWas, aNow: string);
+procedure TWaitingFormulas.TableRenamed(const aTable, aColumn, aNow: string);
 begin
   if fNames = nil then
     fNames := TTableNames.Create;
-  fNames.Rename(aWas, aNow);
+  fNames.Rename(aTable, aColumn, aNow);
   Taken;
 end;
 

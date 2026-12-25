@@ -39,6 +39,12 @@ type
 
   TReferenceKind = (rkNone, rkCell, rkColumn, rkRow);
 
+  // a column a structured reference's brackets name, its ' escapes undone; written at Start .. Finish - 1 of them
+  TNamedColumn = record
+    Name: string;
+    Start, Finish: integer;
+  end;
+
   // a reference as a formula writes it (TUtility.ReadReference): a cell, a column or a row, alone or a range's two ends
   TReference = record
     Kind: TReferenceKind;
@@ -128,8 +134,8 @@ type
     class function QuotedSheet(const aName: string): string; static;
     // whether a formula's text may name the sheet: its name as a prefix, plain or quoted, in any case
     class function MayNameSheet(const aText, aSheet: string): boolean; static;
-    // the columns a structured reference's brackets name, their ' escapes undone; # specifiers left out
-    class function TableColumns(const aBrackets: string): TArray<string>; static;
+    // the columns a structured reference's brackets name, # specifiers left out
+    class function TableColumns(const aBrackets: string): TArray<TNamedColumn>; static;
 
     // in the 1900 system the serials before 1900-03-01 count a 1900-02-29 that never was; a serial below 1 is a time of day
     class function SerialToDate(aSerial: Double; a1904: boolean): TDateTime; static;
@@ -278,7 +284,7 @@ begin
   end;
 end;
 
-class function TUtility.TableColumns(const aBrackets: string): TArray<string>;
+class function TUtility.TableColumns(const aBrackets: string): TArray<TNamedColumn>;
 var
   inner: string;
   i: integer;
@@ -300,8 +306,11 @@ var
   procedure AddName;
   begin
     var keyword: boolean := (i <= inner.Length) and (inner[i] = '#');
-    var column: string := Name;
-    if (column <> '') and not keyword then
+    var column: TNamedColumn;
+    column.Start := i + 1; // inner starts after the bracket
+    column.Name := Name;
+    column.Finish := i + 1;
+    if (column.Name <> '') and not keyword then
       Result := Result + [column];
   end;
 
