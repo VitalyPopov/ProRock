@@ -356,6 +356,18 @@ begin
     TRegEx.IsMatch(aText, '(?<![\w.])' + TRegEx.Escape(aSheet.Replace('''', '''''')) + '(?=[!:''])', [roIgnoreCase]));
 end;
 
+// R, C2, RC, R2D2: as a reference of the R1C1 notation starts
+function StartsAsR1C1(const aName: string): boolean;
+begin
+  var next: integer := 1;
+  if CharInSet(aName[1], ['R', 'r']) then
+    Inc(next);
+  if (next <= aName.Length) and CharInSet(aName[next], ['C', 'c']) then
+    Inc(next);
+  Result := (next > 1) and ((next > aName.Length) or CharInSet(aName[next], ['0' .. '9']));
+end;
+
+// asked for every reference to a renamed sheet
 class function TUtility.QuotedSheet(const aName: string): string;
 begin
   var plain: boolean := (aName <> '') and (aName[1].IsLetter or (aName[1] = '_'));
@@ -363,9 +375,9 @@ begin
     plain := plain and (letter.IsLetter or CharInSet(letter, ['0' .. '9', '_', '.']));
   var row, column: integer;
   var rowFixed, columnFixed: boolean;
-  // like a cell (A1, XFD5), starting as R1C1's do (R, C2, R2D2), a logical value; a function's name is plain
+  // like a cell (A1, XFD5), as R1C1's, a logical value; a function's name is plain
   if plain and ((ReadReference(aName, row, column, rowFixed, columnFixed) = TReferenceKind.rkCell) or
-    TRegEx.IsMatch(aName, '^(R|C|RC|TRUE|FALSE)$|^(RC?|C)\d', [roIgnoreCase])) then
+    StartsAsR1C1(aName) or SameText(aName, 'TRUE') or SameText(aName, 'FALSE')) then
     plain := False;
   if plain then
     Result := aName

@@ -124,6 +124,7 @@ type
     // in the workbook's order, chart sheets too
     function SheetStates: TArray<TSheetVisibility>;
     procedure SetSheetState(const aName: string; aValue: TSheetVisibility);
+    // in the workbook's list alone: TXlsxRun.RenameSheet
     procedure RenameSheet(const aName, aNewName: string);
     // the views showing sheet aFrom (none: one added) show aTo, their first tab not after it; False when none showed aFrom
     function MoveActiveSheet(aFrom, aTo: integer): boolean;
@@ -167,7 +168,7 @@ type
     // those of rows without objects yet
     property Formulas: TWaitingFormulas read fFormulas;
     property WorkbookPart: string read fWorkbookPart;
-    // a formula was written since Open or New (a sheet's rename is refused then: a formula may name it)
+    // a formula was written since Open or New
     property FormulasWritten: boolean read fFormulasWritten;
     // a value was written: formulas' results in the file may be stale
     property ValuesChanged: boolean read fValuesChanged;

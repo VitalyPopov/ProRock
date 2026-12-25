@@ -133,6 +133,7 @@ type
     procedure WriteShared(aMembers: TList<TCellFormulaPlace>);
     procedure FoldSpill(aFormula: TCellFormulaPlace);
     function WaitingGone(const aText: string): boolean;
+    function WaitingNowhere(const aText: string): boolean;
   protected
     procedure ListFormulas; override;
     procedure Looked; override;
@@ -322,10 +323,20 @@ type
     destructor Destroy; override;
   end;
 
-  // the pivot caches' sources on the sheet; one deleted whole keeps its address, as in Excel; as formulas: a renamed table's
+  // the sheets' names in a data consolidation's sources; its element refuses rows and columns moved
+  TConsolidationPlaces = class(TXlsxPlaces)
+  protected
+    procedure ListFormulas; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
+  public
+    class function Reach: TFormulaReach; override;
+  end;
+
+  // the pivot caches' sources on the sheet; one deleted whole keeps its address, as in Excel; as formulas: what is renamed
   TPivotSourcePlaces = class(TXlsxPlaces)
   private
     fCaches: TList<string>; // their parts
+    procedure ListSheets(const aPart: string; aSource: TCacheSourceCT);
   protected
     procedure List; override;
     procedure ListFormulas; override;
@@ -400,7 +411,7 @@ type
   // what holds formulas in elements kept as read (XmlUnknown), each by where it stands in the element's text; no addresses of its own
   TKeptPlaces = class(TXlsxPlaces)
   private type
-    // where a formula is: in Owner's own property (Index -1) or in its XmlUnknown[Index]
+    // where a formula is: in Owner's own property (Index -1), in its XmlUnknown[Index], or a pivot chart's sheet (cPivotSheet)
     TSite = record
       Part: string;
       Owner: TXmlite;
@@ -416,7 +427,7 @@ type
     destructor Destroy; override;
   end;
 
-  // the other sheets' extensions (extLst); the changed sheet's are refused or kept as they are: ElementsRefusal
+  // the other sheets' extensions (extLst), a renamed sheet's own too; a changed one's are refused or kept: ElementsRefusal
   TExtensionPlaces = class(TKeptPlaces)
   protected
     procedure ListFormulas; override;
@@ -430,6 +441,7 @@ type
   TChartPlaces = class(TKeptPlaces)
   private
     function ChartParts(aCharts: TList<string>): string;
+    procedure ListPivot(const aPart: string; aSource: TPivotSourceCT);
     procedure ListChart(const aPart: string);
   protected
     procedure ListFormulas; override;
@@ -475,7 +487,7 @@ const
     (Name: 'Scenarios'; Why: 'scenarios'),
     (Name: 'AutoFilter'; Why: ''; Places: TFilterPlaces),
     (Name: 'SortState'; Why: ''; Places: TSortPlaces),
-    (Name: 'DataConsolidate'; Why: 'a data consolidation'),
+    (Name: 'DataConsolidate'; Why: 'a data consolidation'; Places: TConsolidationPlaces), // a sheet's rename alone
     (Name: 'CustomSheetViews'; Why: 'custom views'),
     (Name: 'MergeCells'; Why: ''; Places: TMergePlaces),
     (Name: 'PhoneticPr'; Why: ''),
@@ -922,11 +934,21 @@ begin
   Result := NamesGone(fBook.Formulas.Named(aText));
 end;
 
+// a formula of the file names the sheet's new name, which none had: its moves so far are not that formula's
+function TCellFormulaPlaces.WaitingNowhere(const aText: string): boolean;
+begin
+  var now: string;
+  Result := aText.Contains('!') and Change.SheetNames.Find(Change.Sheet, now) and not AnsiSameText(now, Change.Sheet) and
+    AnsiContainsText(aText, now.Replace('''', '''''')) and TUtility.MayNameSheet(fBook.Formulas.Named(aText), now);
+end;
+
 procedure TCellFormulaPlaces.ListFormulas;
 begin
   var rows: TXlsxRows := fStore.RowList(False);
   rows.LookAtFormulas;
-  if not TablesStay and (Change.Names = nil) then // a renamed table's wait on: TWaitingFormulas knows the names
+  if Change.SheetNames <> nil then
+    fStore.ReadFormulas(WaitingNowhere)
+  else if not TablesStay and (Change.Names = nil) then // what names a renamed one waits on: TWaitingFormulas knows the names
     fStore.ReadFormulas(WaitingGone);
   if (Change.Lines <> nil) and Change.Lines.Change.Guards then
     fStore.ReadLosing(Change);
@@ -1985,6 +2007,24 @@ begin
   fBook.Package.RemovePart(fStore.Part, part);
 end;
 
+class function TConsolidationPlaces.Reach: TFormulaReach;
+begin
+  Result := TFormulaReach.frSheets;
+end;
+
+procedure TConsolidationPlaces.ListFormulas;
+begin
+  for var source: TDataRefCT in fStore.Objects(False).DataConsolidate.DataRefs.DataRef do
+    if not source.Present[@source.Id] then // another workbook's
+      AddSheetName(source, 0, source.Sheet);
+end;
+
+procedure TConsolidationPlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  fStore.Objects(True);
+  TDataRefCT(aFormula.Owner).Sheet := aFormula.Now;
+end;
+
 constructor TPivotSourcePlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
@@ -2028,16 +2068,29 @@ const
   cWholeTable = '[]'; // Sales is Sales[] in a formula of a file, Sales alone as a pivot's source
   cPivotRows = '[[#Headers],[#Data]]'; // what a pivot reads of it
 
+// the sheets a cache's source names, beside a name too
+procedure TPivotSourcePlaces.ListSheets(const aPart: string; aSource: TCacheSourceCT);
+begin
+  if aSource.IsPresent('WorksheetSource') and not aSource.WorksheetSource.Present[@aSource.WorksheetSource.Id] then
+    AddSheetName(aSource.WorksheetSource, fCaches.Add(aPart), aSource.WorksheetSource.Sheet);
+  if aSource.IsPresent('Consolidation') then
+    for var source: TRangeSetCT in aSource.Consolidation.RangeSets.RangeSet do
+      if not source.Present[@source.Id] then
+        AddSheetName(source, fCaches.Add(aPart), source.Sheet);
+end;
+
 // a source by a name: a table's or a defined one
 procedure TPivotSourcePlaces.ListFormulas;
 begin
-  if (Change.Names = nil) and (Change.Cells = nil) then
+  if (Change.Names = nil) and (Change.Cells = nil) and (Change.SheetNames = nil) then
     Exit;
   for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
   begin
     var cache: TPivotCacheDefinitionE := fBook.Package.Part<TPivotCacheDefinitionE>(relationship.Part);
     if cache = nil then
       Refuse(Format('a pivot cache that does not read (%s)', [relationship.Part]))
+    else if Change.SheetNames <> nil then
+      ListSheets(relationship.Part, cache.CacheSource)
     else if cache.CacheSource.IsPresent('WorksheetSource') then
     begin
       var source: TWorksheetSourceCT := cache.CacheSource.WorksheetSource;
@@ -2052,6 +2105,15 @@ end;
 procedure TPivotSourcePlaces.FormulaMoved(aFormula: TFormulaPlace);
 begin
   var name: string := aFormula.Now;
+  if Change.SheetNames <> nil then
+  begin
+    fBook.Package.EditPart<TPivotCacheDefinitionE>(fCaches[aFormula.Item]);
+    if aFormula.Owner is TRangeSetCT then
+      TRangeSetCT(aFormula.Owner).Sheet := name
+    else
+      TWorksheetSourceCT(aFormula.Owner).Sheet := name;
+    Exit;
+  end;
   if Change.Cells <> nil then
   begin
     var area: TArea;
@@ -2525,12 +2587,31 @@ begin
     for var drawing: string in drawings do
       for var relationship: TRelationshipOoxml in package.Relationships(drawing) do
         if relationship.&Type.EndsWith(cChartEx) then
-          Exit('charts of Excel 2016''s kinds (chartEx), which Calcite does not move yet')
+        begin
+          if Change.SheetNames = nil then // it goes through defined names, which follow
+            Exit('charts of Excel 2016''s kinds (chartEx), which Calcite does not move yet');
+        end
         else if relationship.&Type.EndsWith(cChart) and (relationship.Part <> '') and not aCharts.Contains(relationship.Part) then
           aCharts.Add(relationship.Part);
   finally
     drawings.Free;
   end;
+end;
+
+const
+  cPivotSheet = -2;
+
+// a pivot chart's table, [Book.xlsx]Sheet!PivotTable1, never in quotes: with another sheet's name Excel loses the table
+procedure TChartPlaces.ListPivot(const aPart: string; aSource: TPivotSourceCT);
+begin
+  var name: string := aSource.Name;
+  var site: TSite := Default(TSite);
+  site.Part := aPart;
+  site.Owner := aSource;
+  site.Index := cPivotSheet;
+  site.Kept.Start := name.IndexOf(']') + 1;
+  site.Kept.Count := name.LastIndexOf('!') - site.Kept.Start;
+  AddSheetName(aSource, fSites.Add(site), name.Substring(site.Kept.Start, site.Kept.Count)); // '' without a !
 end;
 
 procedure TChartPlaces.ListChart(const aPart: string);
@@ -2541,6 +2622,8 @@ begin
     Refuse(Format('a chart that does not read (%s)', [aPart]));
     Exit;
   end;
+  if chart.IsPresent('PivotSource') then
+    ListPivot(aPart, chart.PivotSource);
   var found: TList<TXmlite> := TList<TXmlite>.Create;
   var seen: TDictionary<TBasite, boolean> := TDictionary<TBasite, boolean>.Create;
   try
@@ -2585,6 +2668,13 @@ begin
   if site.Index >= 0 then
   begin
     WriteKept(site, aFormula.Now);
+    Exit;
+  end;
+  if site.Index = cPivotSheet then
+  begin
+    var source: TPivotSourceCT := TPivotSourceCT(site.Owner);
+    var name: string := source.Name;
+    source.Name := name.Substring(0, site.Kept.Start) + aFormula.Now + name.Substring(site.Kept.Start + site.Kept.Count);
     Exit;
   end;
   var indexes: TArray<integer>;

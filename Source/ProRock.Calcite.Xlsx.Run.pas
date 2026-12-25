@@ -27,7 +27,7 @@ type
     procedure Close;
     // lists them, before anything is asked; the change as it will be made (a table keeps a row)
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
-    // the same for the sheet or its tables gone, or a table renamed: the formulas alone
+    // the same for the sheet or its tables gone or renamed: the formulas alone
     procedure StartUnmoved(const aMap: TFormulaMap);
     function Shift(const aChange: TSheetChange; const aInput: TTableInput): string;
     function SheetGone(const aMap: TFormulaMap): string;
@@ -63,6 +63,8 @@ type
     function TableToCells(aSheet: TXlsxNamedSheet; aCells: TTableCells): string;
     // the table aTable of aSheet, or its column aColumn, is aNow in all that names it; its part is the caller's. Why when refused
     function RenameTable(aSheet: TXlsxNamedSheet; const aTable, aColumn, aNow: string): string;
+    // aSheet is aNow in the workbook's list and all that names it, aName: its worksheet's own name. Why when refused
+    function RenameSheet(aSheet: TXlsxNamedSheet; var aName: string; const aNow: string): string;
   end;
 
 implementation
@@ -390,19 +392,20 @@ begin
   Result := fPlaces.Start;
 end;
 
-// tables gone, renamed or cells now: of what lists its formulas on every sheet; charts and extensions name cells, no table
+// tables gone, renamed or cells now: of what lists its formulas on every sheet; charts and extensions: a sheet alone
 procedure TXlsxRun.StartUnmoved(const aMap: TFormulaMap);
 begin
+  var ofSheet: boolean := aMap.SheetGone or (aMap.SheetNames <> nil);
   fPlaces := TPlacesRun.CreateUnmoved(aMap);
   for var kind: TXlsxPlacesClass in TXlsxKinds.Places do
-    if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and aMap.SheetGone then
+    if (kind.Reach = TFormulaReach.frSheets) or (kind.Reach = TFormulaReach.frOthers) and ofSheet then
       for var sheet: TXlsxNamedSheet in Sheets do
         if (sheet <> fSheet) or not aMap.SheetGone then
           AddFormulas(kind, sheet);
-  if aMap.SheetGone then
-    AddBooks(True);
+  if ofSheet then
+    AddBooks(aMap.SheetGone);
   AddNames(aMap.SheetGone);
-  if (aMap.Names <> nil) or (aMap.Cells <> nil) then
+  if (aMap.Names <> nil) or (aMap.Cells <> nil) or (aMap.SheetNames <> nil) then
     fPlaces.AddFormulas(TXlsxKinds.PivotSources.Create(fBook, fSheet), '');
   fPlaces.Start;
 end;
@@ -581,7 +584,7 @@ begin
   end;
 end;
 
-// no value changes: nothing is calculated anew; the formulas name the sheet now, so it keeps its name
+// no value changes: nothing is calculated anew
 function TXlsxRun.TableToCells(aSheet: TXlsxNamedSheet; aCells: TTableCells): string;
 begin
   fSheet := aSheet;
@@ -610,6 +613,28 @@ begin
     if Result <> '' then
       Exit;
     fBook.Formulas.TableRenamed(aTable, aColumn, aNow); // before Apply, as lines move: a row read from here on has the new name
+    fPlaces.Apply;
+    ForgetFound;
+  finally
+    Close;
+    names.Free;
+  end;
+end;
+
+function TXlsxRun.RenameSheet(aSheet: TXlsxNamedSheet; var aName: string; const aNow: string): string;
+begin
+  fSheet := aSheet;
+  var names: TRenames := TRenames.Create;
+  try
+    names.Rename(aSheet.Name, '', aNow);
+    StartUnmoved(TFormulaMap.SheetRenamed(aSheet.Name, names));
+    Result := fPlaces.Refusal;
+    if Result <> '' then
+      Exit;
+    // TRAP: all three at once, before Apply: a waiting row read from here on finds its sheets' lines by the names now
+    fBook.RenameSheet(aSheet.Name, aNow);
+    fBook.Formulas.SheetRenamed(aSheet.Name, aNow);
+    aName := aNow;
     fPlaces.Apply;
     ForgetFound;
   finally

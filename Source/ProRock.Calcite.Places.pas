@@ -136,7 +136,7 @@ type
     fNamesCell: boolean;
     fLost: string; // a table's own delete takes it, a reference not the table's
     fBookNames: TArray<string>;
-    // its text through aMap; False with aWhy: it does not read and may name the changed sheet or the renamed table
+    // its text through aMap; False with aWhy: it does not read and may name the changed sheet or what is renamed
     function Move(const aMap: TFormulaMap; out aWhy: string): boolean; virtual;
   public
     // the feature's own object and number for it
@@ -150,6 +150,12 @@ type
     property NamesCell: boolean read fNamesCell;
     // a sheet deleted: the names it went through that sheet for, the workbook's now
     property BookNames: TArray<string> read fBookNames;
+  end;
+
+  // a sheet's bare name, no formula: only the sheet's rename changes it
+  TSheetNamePlace = class(TFormulaPlace)
+  private
+    function Move(const aMap: TFormulaMap; out aWhy: string): boolean; override;
   end;
 
   // a formula in a cell, which goes with it, and the area it fills when it is an array's or a shared one's
@@ -201,6 +207,8 @@ type
     procedure AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
     // a formula without its =, as Excel reads it; '' is none; aRow: the row its relative references count from
     procedure AddFormula(aOwner: TObject; aItem: integer; const aText: string; aRow: integer = 1);
+    // a sheet's name that stands alone, unquoted, told as a formula: FormulaMoved
+    procedure AddSheetName(aOwner: TObject; aItem: integer; const aSheet: string);
     // the same for one that goes with its cell; aRef: the area it fills, '' none
     procedure AddCellFormula(aOwner: TObject; aItem: integer; const aText: string; aRow, aColumn: integer; const aRef: string);
     // the listed ones in their order
@@ -688,6 +696,13 @@ begin
   fFormulas.Add(place);
 end;
 
+procedure TPlaces.AddSheetName(aOwner: TObject; aItem: integer; const aSheet: string);
+begin
+  var place: TSheetNamePlace := TSheetNamePlace.Create;
+  PutFormula(place, aOwner, aItem, aSheet);
+  fFormulas.Add(place);
+end;
+
 procedure TPlaces.AddCellFormula(aOwner: TObject; aItem: integer; const aText: string; aRow, aColumn: integer; const aRef: string);
 begin
   if aText = '' then
@@ -868,6 +883,8 @@ begin
     Exit(not AnsiContainsText(fWas, aMap.Cells.Name));
   if not Result and (aMap.Names <> nil) then
     Exit(not aMap.Names.MayBeIn(fWas));
+  if not Result and (aMap.SheetNames <> nil) then
+    Exit(not TUtility.MayNameSheet(fWas, aMap.Sheet));
   if not Result then
     Exit(not aMap.OnSheet and not TUtility.MayNameSheet(fWas, aMap.Sheet));
   fNow := shifted.Text;
@@ -879,7 +896,17 @@ end;
 
 function TFormulaPlace.CellsNow(out aIndexes: TArray<integer>; out aCount: integer): boolean;
 begin
-  Result := MovedCells(fWas, fNow, fMap, aIndexes, aCount);
+  Result := (fMap.SheetNames = nil) and MovedCells(fWas, fNow, fMap, aIndexes, aCount); // a sheet renamed: each where it was
+end;
+
+{ TSheetNamePlace }
+
+function TSheetNamePlace.Move(const aMap: TFormulaMap; out aWhy: string): boolean;
+begin
+  var now: string;
+  if (aMap.SheetNames <> nil) and aMap.SheetNames.Find(fWas, now) then
+    fNow := now;
+  Result := True;
 end;
 
 { TCellFormulaPlace }

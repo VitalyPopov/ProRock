@@ -631,7 +631,7 @@ type
     fName: string;
     fLockedWritten: boolean; // reported once a sheet
     fToldOnce: TDictionary<string, integer>; // TellOnce's: the issue's number since Clear; nil until the first
-    fFresh: boolean; // made here, a new workbook's or added: nothing outside Calcite can name it yet
+    fFresh: boolean; // made here, a new workbook's or added: its panes are Calcite's own, FreezePanes changes them
 
     function GetXlsx: TWorksheetXlsx;
     function FormatAt(aRow, aColumn: integer): TCellFormat;
@@ -693,7 +693,7 @@ type
     property Xlsx: TWorksheetXlsx read GetXlsx;
 
     property Workbook: TWorkbook read fWorkbook;
-    // renamed only while nothing can name it: a sheet made here (a new workbook's or added), before formulas are written
+    // renamed as in Excel, with all that names it; a name Excel does not take: an Error issue, the sheet keeps its own
     property Name: string read fName write SetName;
     // 'B5', 'A1:C10', '5:5', 'B:D' ($ allowed); EArgumentException for anything else
     property Range[const aAddress: string]: TRange read GetRange;
@@ -2799,20 +2799,19 @@ procedure TWorksheet.SetName(const aValue: string);
 begin
   if aValue = fName then
     Exit;
-  var why: string;
-  if not fFresh then
-    why := 'only a sheet made here is renamed: in a workbook opened, formulas and other parts may name it'
-  else if fWorkbook.fBook.FormulasWritten then
-    why := 'sheets are renamed before formulas are written: a formula may name the sheet'
-  else
-    why := fWorkbook.SheetNameError(aValue, Self);
-  if not why.IsEmpty then
+  var why: string := fWorkbook.SheetNameError(aValue, Self);
+  if why.IsEmpty then
   begin
-    fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fName, why + ' - not renamed');
-    Exit;
+    var mine: TXlsxNamedSheet;
+    var run: TXlsxRun := RunOf(Self, mine);
+    try
+      why := run.RenameSheet(mine, fName, aValue);
+    finally
+      run.Free;
+    end;
   end;
-  fWorkbook.fBook.RenameSheet(fName, aValue);
-  fName := aValue;
+  if not why.IsEmpty then
+    fWorkbook.Tell(TIssueSeverity.isError, 'Rename', fName, why + ' - not renamed');
 end;
 
 { TWorksheets }
