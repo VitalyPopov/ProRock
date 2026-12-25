@@ -10,7 +10,7 @@ document properties, the client certificate and the hand-written classes need no
 
 | Sample | What it shows |
 |---|---|
-| [ProRock.Calcite.Basics](#excel-workbook) | Excel workbooks with Calcite, no generator and no Excel: values, formulas, formats, rows and columns, sheets, a DataSet export, open-edit-save - a button for each, its handler the code to copy |
+| [ProRock.Calcite.Basics](#excel-workbook) | Excel workbooks with Calcite, no generator and no Excel: values, formulas, formats, rows and columns, tables, sheets, a DataSet export, open-edit-save - a button for each, its handler the code to copy |
 | [ProRock.Xmlite.EInvoice](#electronic-invoices) | an electronic invoice under EN 16931 from the official schemas (about 51,000 generated lines): the same window for CII (ZUGFeRD, Factur-X, XRechnung) and UBL (Peppol, XRechnung), written back as it was read |
 | [ProRock.Xmlite.Fhir](#fhir-resources) | HL7® FHIR® R4 resources from the official schemas (about 49,000 generated lines): a Bundle listed with each Observation's value, the narrative as text, written back as it was; a Bundle of 1,000 resources timed |
 | [ProRock.Xmlite.DocumentProperties](#office-document-properties) | the properties of any Office document: open, edit, save; the sheet or slide titles |
@@ -28,7 +28,7 @@ document properties, the client certificate and the hand-written classes need no
 ## Excel workbook
 
 [ProRock.Calcite.Basics](https://github.com/VitalyPopov/ProRock/tree/main/Samples/ProRock.Calcite.Basics) shows
-[Calcite](calcite.md), the Excel library, with a tab for each feature: files, values, formulas, formats, rows and columns,
+[Calcite](calcite.md), the Excel library, with a tab for each feature: files, values, formulas, formats, rows and columns, tables,
 sheets, a DataSet, open and edit, issues, the workbook's own objects.
 
 - Each **button** writes its sheet of one workbook.
@@ -53,7 +53,7 @@ sheet['B1'].Formula := '=A1*2';
 sheet['C1'].Formula := '=IF(A4>50,"big","small")';
 ```
 
-The sample writes `Calcite sample.xlsx` and `Prices.xlsx` next to the program.
+The sample writes `Calcite sample.xlsx`, `Prices.xlsx`, `Invoice template.xlsx` and `Invoice.xlsx` next to the program.
 
 ## Electronic invoices
 

@@ -313,8 +313,8 @@ output (a memo, `Writeln`) and `fFolder` the sample's folder.
 ## Rows and columns
 
 `Insert` and `Delete` work on whole rows and columns, as Excel's: cells, formulas on every sheet, merged areas,
-conditional formats, validation, tables, charts and notes move as Excel moves them (checked against Excel's own results). What Excel refuses raises
-`EInvalidOpException` with nothing changed (see [Errors and issues](#errors-and-issues)).
+conditional formats, validation, tables, charts, pictures, notes and form controls move as Excel moves them (checked against Excel's own
+results). What Excel refuses raises `EInvalidOpException` with nothing changed (see [Errors and issues](#errors-and-issues)).
 
 ??? example "Insert rows"
     ```pascal
@@ -370,16 +370,207 @@ conditional formats, validation, tables, charts and notes move as Excel moves th
     Log('Frozen above and left of ' + sheet.FreezePanes);
     ```
 
+## Tables
+
+Excel's tables (Insert > Table): a header, rows that format themselves, a filter, totals, formulas by name. `sheet.Tables['Sales']`
+is a `TTable`, with its `Columns` and `Rows`; there is nothing to free.
+
+Three ways to use one:
+
+- **Over data you have**: write the cells, then `Tables.Add('A1:C4', 'Sales')`.
+- **Empty, then filled**: `Tables.Add` over the header alone, then `Rows.Add`.
+- **From a template**: a designer makes the workbook in Excel, your program opens it and adds the rows.
+
+??? example "Make a table"
+    The first row gives the columns their names. Without a name the table is `Table1`, `Table2`... `Style` takes Excel's names:
+    `TableStyleLight1` to `21`, `TableStyleMedium1` to `28`, `TableStyleDark1` to `11`; `''` is none.
+
+    ```pascal
+    sheet['A1:C1'].Value := VarArrayOf(['Item', 'Qty', 'Price']);
+    sheet['A2:C2'].Value := VarArrayOf(['Tea', 10, 1.8]);
+    sheet['A3:C3'].Value := VarArrayOf(['Coffee', 4, 2.5]);
+    sheet['A4:C4'].Value := VarArrayOf(['Sugar', 7, 0.9]);
+    // the first row is the header
+    var table := sheet.Tables.Add('A1:C4', 'Sales');
+    table.Style := 'TableStyleMedium9';
+    Log(table.Name + ' in ' + table.Range.Address + ', rows: ' +
+      IntToStr(table.Rows.Count));
+    ```
+
+??? example "A formula for the column, a total"
+    `[@Qty]` is the row's own `Qty`, as in Excel. `Total` takes Excel's list: `ttSum`, `ttAverage`, `ttCount`, `ttMax` and the others; the
+    total gets the number format its column has at that moment, so set the format first.
+
+    ```pascal
+    var table := sheet.Tables['Sales'];
+    var amount: TTableColumn;
+    if not table.Columns.Find('Amount', amount) then
+      amount := table.Columns.Add('Amount');
+    // the whole column; rows added later get it too
+    amount.Formula := '=[@Qty]*[@Price]';
+    // the totals row is shown with the first total
+    amount.Total := ttSum;
+    table.Columns[1].TotalText := 'Total';
+    Log('The totals row: ' + table.Totals.Address);
+    ```
+
+??? example "Add rows"
+    A new row has the format and the formulas of the one above. `Rows.Insert(2)` puts one in the middle, `Rows.Delete(2)` takes one out.
+
+    Many rows: `Rows.Add(1000)` at once is much faster than one by one; then write to `Rows[i]`, or a whole block to `table.Body`.
+
+    ```pascal
+    var table := sheet.Tables['Sales'];
+    // under the last row, above the totals
+    var row := table.Rows.Add;
+    row[1].Value := 'Milk'; // a cell by the column's number
+    row['Qty'].Value := 12; // or by its name
+    row['Price'].Value := 1.2;
+    Log('Row ' + IntToStr(row.Number) + ' is ' + row.Range.Address);
+    ```
+
+??? example "Read the rows"
+    `table.Body` is the range of the rows, `table.Header` and `table.Totals` the other two, `table.Range` all of it.
+
+    ```pascal
+    var table := sheet.Tables['Sales'];
+    // the rows between the header and the totals
+    for var row in table.Rows do
+      Log(row[1].AsString + ': ' + row['Qty'].AsString);
+    Log('The first price: ' + table[1, 'Price'].AsString);
+    ```
+
+??? example "Sort"
+    In Excel's order: numbers, texts, `FALSE`, `TRUE`, errors, empty cells last. Formulas are sorted by the results Excel last saved.
+
+    ```pascal
+    var table := sheet.Tables['Sales'];
+    // Sort(['Price', 'Qty']) for two columns, the first one first
+    table.Sort(['Qty'], [soDescending]);
+    Log('The most: ' + table[1, 1].AsString);
+    ```
+
+??? example "Add a column"
+    ```pascal
+    var table := sheet.Tables['Sales'];
+    var paid: TTableColumn;
+    if not table.Columns.Find('Paid', paid) then
+      paid := table.Columns.Add('Paid'); // Insert(2, 'Paid') puts it second
+    paid.Body.Value := False; // every row
+    Log('Paid is in ' + paid.Body.Address);
+    ```
+
+??? example "Rename a column, or the table"
+    `table.Name := 'Orders'` works the same way. A name inside a text, as in `INDIRECT("Sales[Qty]")`, stays, as in Excel.
+
+    ```pascal
+    var column := sheet.Tables['Sales'].Columns[1];
+    sheet['H1'].Formula := '=COUNTA(Sales[' + column.Name + '])';
+    column.Name := 'Product';
+    // the header and every formula that names the column follow
+    Log('H1: ' + sheet['H1'].Formula);
+    ```
+
+??? example "Convert to range"
+    Excel's Convert to Range: `Sales[Amount]` in a formula becomes `Data!$D$2:$D$9`. `table.Delete` clears the cells too.
+
+    ```pascal
+    // the cells stay and look the same, the table is gone
+    sheet.Tables['Sales'].ConvertToRange;
+    Log('Tables on the sheet: ' + IntToStr(sheet.Tables.Count));
+    ```
+
+??? example "Make a template"
+    Only so that the sample has one: yours is made in Excel, with your logo and layout.
+
+    ```pascal
+    var workbook := TWorkbook.Create;
+    try
+      var sheet := workbook.Worksheets[1];
+      sheet.Name := 'Invoice';
+      sheet['A1'].Value := 'Invoice';
+      sheet['A1'].Font.Bold := True;
+      sheet['A3:D3'].Value := VarArrayOf(['Item', 'Qty', 'Price', 'Amount']);
+      // the header alone: a table with no rows yet
+      var lines := sheet.Tables.Add('A3:D3', 'Lines');
+      lines.Columns['Price'].Body.NumberFormat := '#,##0.00';
+      // the format first: the total takes it from the column
+      lines.Columns['Amount'].Body.NumberFormat := '#,##0.00';
+      lines.Columns['Amount'].Formula := '=[@Qty]*[@Price]';
+      lines.Columns['Amount'].Total := ttSum;
+      lines.Columns['Item'].TotalText := 'Total';
+      if workbook.SaveAs(fFolder + 'Invoice template.xlsx') then
+        Log('Saved ' + workbook.FileName)
+      else
+        Log(workbook.Error);
+    finally
+      workbook.Free;
+    end;
+    ```
+
+??? example "Fill the template"
+    What stands under the table moves down with each row, and the totals row stays under the last one.
+
+    ```pascal
+    var workbook := TWorkbook.Create;
+    try
+      if not workbook.Open(fFolder + 'Invoice template.xlsx') then
+      begin
+        Log(workbook.Error); // the file is not there: Make a template first
+        Exit;
+      end;
+      var lines := workbook.Worksheets['Invoice'].Tables['Lines'];
+      for var i := 1 to 3 do
+      begin
+        var row := lines.Rows.Add; // formatted, its Amount calculated
+        row['Item'].Value := 'Service ' + IntToStr(i);
+        row['Qty'].Value := i;
+        row['Price'].Value := 99.5;
+      end;
+      if workbook.SaveAs(fFolder + 'Invoice.xlsx') then
+        Log('Saved ' + workbook.FileName)
+      else
+        Log(workbook.Error);
+    finally
+      workbook.Free;
+    end;
+    ```
+
+!!! note "Whole rows and columns of the sheet move"
+    Excel moves only the cells under a table (for a column: right of it); Calcite inserts and deletes whole rows and columns of the sheet.
+
+    - Something beside the table moves too: done, with a warning in `Issues` that names it.
+    - Something beside the table would be deleted, or a formula needs a cell there: refused, nothing changed.
+    - Pictures and charts beside the table stay where they are.
+
+    A table with nothing beside it is the easy case; put the next one on a sheet of its own.
+
 ## Sheets
 
 ??? example "Add a sheet"
     `Add('Report')` names it; a name Excel would not open (over 31 characters, `[ ] : * ? / \`, taken) gets the next
-    `SheetN` and an issue. A sheet added here can be renamed until formulas are written.
+    `SheetN` and an issue.
 
     ```pascal
     // Excel's next name: Sheet2, Sheet3...
     var sheet := fWorkbook.Worksheets.Add;
     sheet['A1'].Value := 'Added as ' + sheet.Name;
+    ```
+
+??? example "Rename a sheet"
+    Any sheet, at any time: formulas on every sheet, defined names, charts, pivot tables and controls follow, as in Excel. So do links
+    into the workbook, which Excel leaves broken.
+
+    A sheet's name inside a text stays: `INDIRECT("Data!A1")`, `HYPERLINK("#Data!A1")`. A name Excel would not take is an Error in
+    `Issues`, the sheet keeps its own.
+
+    ```pascal
+    var data := fWorkbook.Worksheets.Add;
+    data['A1'].Value := 42;
+    sheet['A1'].Formula := '=' + data.Name + '!A1';
+    // the formulas that name the sheet follow, as in Excel
+    data.Name := 'Data ' + IntToStr(fWorkbook.Worksheets.Count);
+    Log('A1: ' + sheet['A1'].Formula);
     ```
 
 ??? example "List the sheets"
@@ -448,7 +639,9 @@ How it reports:
   warning a cell: one "n/a" does not stop an import. A total is then too low by that cell, so look at `Issues` after
   reading; `Value` gives what the cell holds.
 - `Insert`, `Delete` and `Sheet.Delete` raise `EInvalidOpException` with nothing changed where Excel refuses (and list an
-  Error too): your next addresses would be wrong otherwise.
+  Error too): your next addresses would be wrong otherwise. The same for a table made, deleted or converted, and for its rows
+  and columns.
+- A table's style, sort or total that cannot be done is a warning, a name or a column's formula an Error: the table stays as it was.
 - `Workbook.Issues` keeps the newest 1000. `TWorkbook.MaxIssues` sets another number for every workbook (0: no limit),
   `Issues.Dropped` counts the older ones, and `OnIssue` gets every issue.
 - Asking for what is not there raises, as in a list: `Worksheets[9]` of three sheets, an address like `'B'`.
@@ -516,8 +709,13 @@ you miss, and a file that shows it if you can.
 - xlsx only (and .xlsm, .xltx, .xltm); no .xls, .ods or .csv
 - no calculation: Excel calculates formulas when it opens the file
 - inserting or deleting rows and columns on a sheet with Excel 2010's conditional formats, validation or sparklines,
-  threaded comments, embedded objects or controls, or a table from an XML map: Calcite cannot move those yet, so it
-  refuses the change and leaves the sheet as it was; the same for deleting a sheet with slicers or
-  timelines
+  threaded comments, scenarios, or a table from an XML map: Calcite cannot move those yet, so it refuses the change and leaves
+  the sheet as it was; the same for deleting a sheet with slicers or timelines
+- tables:
+    - one with a slicer is not deleted or converted; one from a query takes no new column and loses none
+    - none is made over the sheet's own filter, or over a merged area that crosses its edge
+    - no rows inserted or deleted inside a table whose filter hides rows
+    - rows with links, notes, pictures or merged cells are not sorted; no case-sensitive sort
+    - a table or column a formula names is not checked to exist
 - cells shifted within rows or columns, copy and paste, creating or editing defined names: later (existing names already move
   on insert and delete)

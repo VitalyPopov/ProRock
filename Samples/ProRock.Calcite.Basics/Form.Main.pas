@@ -50,11 +50,23 @@ type
     SizesButton: TButton;
     AutoFitButton: TButton;
     FreezeButton: TButton;
+    TablesTab: TTabSheet;
+    MakeTableButton: TButton;
+    TableFormulaButton: TButton;
+    AddTableRowButton: TButton;
+    ReadTableButton: TButton;
+    SortTableButton: TButton;
+    AddTableColumnButton: TButton;
+    RenameColumnButton: TButton;
+    ConvertTableButton: TButton;
+    MakeTemplateButton: TButton;
+    FillTemplateButton: TButton;
     SheetsTab: TTabSheet;
     AddSheetButton: TButton;
     ListSheetsButton: TButton;
     HideSheetButton: TButton;
     DeleteSheetButton: TButton;
+    RenameSheetButton: TButton;
     DataSetTab: TTabSheet;
     ExportDataSetButton: TButton;
     IssuesTab: TTabSheet;
@@ -106,10 +118,21 @@ type
     procedure SizesButtonClick(Sender: TObject);
     procedure AutoFitButtonClick(Sender: TObject);
     procedure FreezeButtonClick(Sender: TObject);
+    procedure MakeTableButtonClick(Sender: TObject);
+    procedure TableFormulaButtonClick(Sender: TObject);
+    procedure AddTableRowButtonClick(Sender: TObject);
+    procedure ReadTableButtonClick(Sender: TObject);
+    procedure SortTableButtonClick(Sender: TObject);
+    procedure AddTableColumnButtonClick(Sender: TObject);
+    procedure RenameColumnButtonClick(Sender: TObject);
+    procedure ConvertTableButtonClick(Sender: TObject);
+    procedure MakeTemplateButtonClick(Sender: TObject);
+    procedure FillTemplateButtonClick(Sender: TObject);
     procedure AddSheetButtonClick(Sender: TObject);
     procedure ListSheetsButtonClick(Sender: TObject);
     procedure HideSheetButtonClick(Sender: TObject);
     procedure DeleteSheetButtonClick(Sender: TObject);
+    procedure RenameSheetButtonClick(Sender: TObject);
     procedure ExportDataSetButtonClick(Sender: TObject);
     procedure RefusedWriteButtonClick(Sender: TObject);
     procedure IssuesAsTheyComeButtonClick(Sender: TObject);
@@ -124,6 +147,8 @@ type
 
     // the sample's own: the feature's sheet of the workbook, added when it has none; aEmpty: its rows deleted first
     function FeatureSheet(const aName: string; aEmpty: boolean = False): TWorksheet;
+    // the Tables tab's sheet with its table, made when it is not there
+    function TablesSheet: TWorksheet;
     procedure Preview(aSheet: TWorksheet);
     procedure ShowWorkbook;
     procedure Log(const aText: string);
@@ -168,6 +193,14 @@ begin
   end
   else if aEmpty and ((Result.UsedRange.Address <> 'A1') or (Result['A1'].ValueType <> cvEmpty)) then
     Result.UsedRange.EntireRow.Delete;
+end;
+
+function TMainForm.TablesSheet: TWorksheet;
+begin
+  Result := FeatureSheet('Tables');
+  var table: TTable;
+  if not Result.Tables.Find('Sales', table) then
+    MakeTableButton.Click;
 end;
 
 procedure TMainForm.Preview(aSheet: TWorksheet);
@@ -632,6 +665,158 @@ begin
   Preview(sheet);
 end;
 
+// Tables: this one starts anew, the next ones take its table
+procedure TMainForm.MakeTableButtonClick(Sender: TObject);
+begin
+  var sheet := FeatureSheet('Tables', True);
+  sheet['A1:C1'].Value := VarArrayOf(['Item', 'Qty', 'Price']);
+  sheet['A2:C2'].Value := VarArrayOf(['Tea', 10, 1.8]);
+  sheet['A3:C3'].Value := VarArrayOf(['Coffee', 4, 2.5]);
+  sheet['A4:C4'].Value := VarArrayOf(['Sugar', 7, 0.9]);
+  // the first row is the header
+  var table := sheet.Tables.Add('A1:C4', 'Sales');
+  table.Style := 'TableStyleMedium9';
+  Log(table.Name + ' in ' + table.Range.Address + ', rows: ' +
+    IntToStr(table.Rows.Count));
+  Preview(sheet);
+end;
+
+procedure TMainForm.TableFormulaButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var table := sheet.Tables['Sales'];
+  var amount: TTableColumn;
+  if not table.Columns.Find('Amount', amount) then
+    amount := table.Columns.Add('Amount');
+  // the whole column; rows added later get it too
+  amount.Formula := '=[@Qty]*[@Price]';
+  // the totals row is shown with the first total
+  amount.Total := ttSum;
+  table.Columns[1].TotalText := 'Total';
+  Log('The totals row: ' + table.Totals.Address);
+  Preview(sheet);
+end;
+
+procedure TMainForm.AddTableRowButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var table := sheet.Tables['Sales'];
+  // under the last row, above the totals
+  var row := table.Rows.Add;
+  row[1].Value := 'Milk'; // a cell by the column's number
+  row['Qty'].Value := 12; // or by its name
+  row['Price'].Value := 1.2;
+  Log('Row ' + IntToStr(row.Number) + ' is ' + row.Range.Address);
+  Preview(sheet);
+end;
+
+procedure TMainForm.ReadTableButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var table := sheet.Tables['Sales'];
+  // the rows between the header and the totals
+  for var row in table.Rows do
+    Log(row[1].AsString + ': ' + row['Qty'].AsString);
+  Log('The first price: ' + table[1, 'Price'].AsString);
+  Preview(sheet);
+end;
+
+procedure TMainForm.SortTableButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var table := sheet.Tables['Sales'];
+  // Sort(['Price', 'Qty']) for two columns, the first one first
+  table.Sort(['Qty'], [soDescending]);
+  Log('The most: ' + table[1, 1].AsString);
+  Preview(sheet);
+end;
+
+procedure TMainForm.AddTableColumnButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var table := sheet.Tables['Sales'];
+  var paid: TTableColumn;
+  if not table.Columns.Find('Paid', paid) then
+    paid := table.Columns.Add('Paid'); // Insert(2, 'Paid') puts it second
+  paid.Body.Value := False; // every row
+  Log('Paid is in ' + paid.Body.Address);
+  Preview(sheet);
+end;
+
+procedure TMainForm.RenameColumnButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  var column := sheet.Tables['Sales'].Columns[1];
+  sheet['H1'].Formula := '=COUNTA(Sales[' + column.Name + '])';
+  column.Name := 'Product';
+  // the header and every formula that names the column follow
+  Log('H1: ' + sheet['H1'].Formula);
+  Preview(sheet);
+end;
+
+procedure TMainForm.ConvertTableButtonClick(Sender: TObject);
+begin
+  var sheet := TablesSheet;
+  // the cells stay and look the same, the table is gone
+  sheet.Tables['Sales'].ConvertToRange;
+  Log('Tables on the sheet: ' + IntToStr(sheet.Tables.Count));
+  Preview(sheet);
+end;
+
+procedure TMainForm.MakeTemplateButtonClick(Sender: TObject);
+begin
+  var workbook := TWorkbook.Create;
+  try
+    var sheet := workbook.Worksheets[1];
+    sheet.Name := 'Invoice';
+    sheet['A1'].Value := 'Invoice';
+    sheet['A1'].Font.Bold := True;
+    sheet['A3:D3'].Value := VarArrayOf(['Item', 'Qty', 'Price', 'Amount']);
+    // the header alone: a table with no rows yet
+    var lines := sheet.Tables.Add('A3:D3', 'Lines');
+    lines.Columns['Price'].Body.NumberFormat := '#,##0.00';
+    // the format first: the total takes it from the column
+    lines.Columns['Amount'].Body.NumberFormat := '#,##0.00';
+    lines.Columns['Amount'].Formula := '=[@Qty]*[@Price]';
+    lines.Columns['Amount'].Total := ttSum;
+    lines.Columns['Item'].TotalText := 'Total';
+    if workbook.SaveAs(fFolder + 'Invoice template.xlsx') then
+      Log('Saved ' + workbook.FileName)
+    else
+      Log(workbook.Error);
+    Preview(sheet);
+  finally
+    workbook.Free;
+  end;
+end;
+
+procedure TMainForm.FillTemplateButtonClick(Sender: TObject);
+begin
+  var workbook := TWorkbook.Create;
+  try
+    if not workbook.Open(fFolder + 'Invoice template.xlsx') then
+    begin
+      Log(workbook.Error); // the file is not there: Make a template first
+      Exit;
+    end;
+    var lines := workbook.Worksheets['Invoice'].Tables['Lines'];
+    for var i := 1 to 3 do
+    begin
+      var row := lines.Rows.Add; // formatted, its Amount calculated
+      row['Item'].Value := 'Service ' + IntToStr(i);
+      row['Qty'].Value := i;
+      row['Price'].Value := 99.5;
+    end;
+    if workbook.SaveAs(fFolder + 'Invoice.xlsx') then
+      Log('Saved ' + workbook.FileName)
+    else
+      Log(workbook.Error);
+    Preview(lines.Sheet);
+  finally
+    workbook.Free;
+  end;
+end;
+
 // Sheets
 
 procedure TMainForm.AddSheetButtonClick(Sender: TObject);
@@ -673,6 +858,18 @@ begin
       Log(E.Message); // the last visible sheet stays, as in Excel
   end;
   Preview(fWorkbook.Worksheets[1]);
+end;
+
+procedure TMainForm.RenameSheetButtonClick(Sender: TObject);
+begin
+  var sheet := FeatureSheet('Sheets', True);
+  var data := fWorkbook.Worksheets.Add;
+  data['A1'].Value := 42;
+  sheet['A1'].Formula := '=' + data.Name + '!A1';
+  // the formulas that name the sheet follow, as in Excel
+  data.Name := 'Data ' + IntToStr(fWorkbook.Worksheets.Count);
+  Log('A1: ' + sheet['A1'].Formula);
+  Preview(sheet);
 end;
 
 // DataSet

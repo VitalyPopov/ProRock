@@ -342,6 +342,99 @@ object MainForm: TMainForm
         OnClick = FreezeButtonClick
       end
     end
+    object TablesTab: TTabSheet
+      Caption = 'Tables'
+      object MakeTableButton: TButton
+        Left = 6
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Make a table'
+        TabOrder = 0
+        OnClick = MakeTableButtonClick
+      end
+      object TableFormulaButton: TButton
+        Left = 182
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'A formula, a total'
+        TabOrder = 1
+        OnClick = TableFormulaButtonClick
+      end
+      object AddTableRowButton: TButton
+        Left = 358
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Add a row'
+        TabOrder = 2
+        OnClick = AddTableRowButtonClick
+      end
+      object ReadTableButton: TButton
+        Left = 534
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Read the rows'
+        TabOrder = 3
+        OnClick = ReadTableButtonClick
+      end
+      object SortTableButton: TButton
+        Left = 710
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Sort'
+        TabOrder = 4
+        OnClick = SortTableButtonClick
+      end
+      object AddTableColumnButton: TButton
+        Left = 886
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Add a column'
+        TabOrder = 5
+        OnClick = AddTableColumnButtonClick
+      end
+      object RenameColumnButton: TButton
+        Left = 6
+        Top = 40
+        Width = 170
+        Height = 28
+        Caption = 'Rename a column'
+        TabOrder = 6
+        OnClick = RenameColumnButtonClick
+      end
+      object ConvertTableButton: TButton
+        Left = 182
+        Top = 40
+        Width = 170
+        Height = 28
+        Caption = 'Convert to range'
+        TabOrder = 7
+        OnClick = ConvertTableButtonClick
+      end
+      object MakeTemplateButton: TButton
+        Left = 358
+        Top = 40
+        Width = 170
+        Height = 28
+        Caption = 'Make a template'
+        TabOrder = 8
+        OnClick = MakeTemplateButtonClick
+      end
+      object FillTemplateButton: TButton
+        Left = 534
+        Top = 40
+        Width = 170
+        Height = 28
+        Caption = 'Fill the template'
+        TabOrder = 9
+        OnClick = FillTemplateButtonClick
+      end
+    end
     object SheetsTab: TTabSheet
       Caption = 'Sheets'
       object AddSheetButton: TButton
@@ -379,6 +472,15 @@ object MainForm: TMainForm
         Caption = 'Delete the last sheet'
         TabOrder = 3
         OnClick = DeleteSheetButtonClick
+      end
+      object RenameSheetButton: TButton
+        Left = 710
+        Top = 6
+        Width = 170
+        Height = 28
+        Caption = 'Rename a sheet'
+        TabOrder = 4
+        OnClick = RenameSheetButtonClick
       end
     end
     object DataSetTab: TTabSheet

@@ -11,7 +11,7 @@ ProRock is tested against large real-world schemas - FHIR R4, Office Open XML, e
 
 - **Calcite after 1.8**: what you ask for decides the order. Possible next, no promises:
   - Excel's extensions: the newer conditional formats and data validation, sparklines
-  - tables, pivot tables and charts made and changed from code (a workbook with them already opens and saves as it was)
+  - pivot tables and charts made and changed from code (a workbook with them already opens and saves as it was)
   - ODS, the OpenDocument spreadsheet
 
   What do you need most? [Open an issue](https://github.com/VitalyPopov/ProRock/issues/new/choose), with a file that shows
