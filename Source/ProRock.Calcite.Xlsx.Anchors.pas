@@ -20,9 +20,16 @@ type
     procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
   end;
 
+  // a control or a camera picture in a group of the drawing
+  TGroupedShape = record
+    Shape: string; // its number
+    Starts, Ends: array[boolean] of Double; // by rows or not: its share of the group's place, from its start 0 to its end 1; NaN: not read
+  end;
+
   // an anchor of the drawing in an element kept as read (mc:AlternateContent): a control's, a camera picture's, an embedded object's
   TWrappedAnchor = record
-    Shape: string; // its shape's number in the VML drawing and the sheet's list
+    Shape: string; // its shape's number in the VML drawing and the sheet's list; '': a group
+    Group: TArray<TGroupedShape>;
     Anchor: TXmlite; // TTwoCellAnchorCT or TOneCellAnchorCT, its place alone; the caller's
   end;
 
@@ -33,6 +40,7 @@ type
     fStore: TXlsxSheet;
     fListed: TObjectDictionary<string, TTwoCellAnchorCT>; // in the sheet's list, as read
     fNow: TDictionary<string, TTwoCellAnchorCT>; // those that changed, borrowed; nil: gone
+    fGrouped: TObjectList<TTwoCellAnchorCT>; // fNow's of a group
     fGoneParts, fLeftParts: TList<string>; // relationships' ids of the sheet's
     procedure ReadKept(aOwner: TXmlite);
     procedure ReadList(aList: TBasiteList);
@@ -49,7 +57,8 @@ type
     procedure Read(const aShape: string; aAnchor: TTwoCellAnchorCT);
     // written by Write; aAnchor nil: it is gone
     procedure Changed(const aShape: string; aAnchor: TTwoCellAnchorCT);
-    // aAxis: the changed one after the change
+    // the same for one of a group that stands from aStart to aEnd now; aAxis: the changed one after the change
+    procedure ChangedInGroup(const aShape: TGroupedShape; aStart, aEnd: Int64; aAxis: TAxis; aByRows: boolean);
     procedure Write(aAxis: TAxis; aByRows: boolean);
   end;
 
@@ -66,8 +75,12 @@ procedure PlaceMarker(aMarker: TMarkerCT; aByRows: boolean; aIndex: integer; aOf
 
 // the anchors in the text of a drawing's kept element
 function WrappedAnchors(const aXml: string): TArray<TWrappedAnchor>;
+// the controls and camera pictures in an anchor read whole that holds a group
+function GroupedIn(aAnchor: TXmlite): TArray<TGroupedShape>;
 // aXml with its anchor aIndex where aAnchor is, nil: without it, '' when it was the last one
 function WithAnchor(const aXml: string; aIndex: integer; aAnchor: TXmlite): string;
+// the group in its anchor aIndex from aStart on, aSize high or wide, in its own a:xfrm
+function WithGroupPlace(const aXml: string; aIndex: integer; aByRows: boolean; aStart, aSize: Int64): string;
 
 // the sheet's VML drawing, '' when it has none
 function VmlPart(aBook: TXlsxBook; aStore: TXlsxSheet): string;
@@ -75,6 +88,8 @@ function VmlPart(aBook: TXlsxBook; aStore: TXlsxSheet): string;
 function ShapeNumber(aShape: TShapeE): string;
 // x:Anchor's numbers; False: there is none, or it does not read
 function BoxNumbers(aShape: TShapeE; out aNumbers: TArray<integer>): boolean;
+// a control's place and kind as its box has them, the caller's; nil: it does not read
+function BoxAnchor(aShape: TShapeE): TTwoCellAnchorCT;
 // the numbers, and the box's start and end on the changed axis into its style
 procedure PlaceBox(aShape: TShapeE; const aNumbers: TArray<integer>; aByRows: boolean; aStart, aEnd: Int64);
 // after shapes went: the others numbered, the part gone with the last one
@@ -83,7 +98,7 @@ procedure SettleVml(aBook: TXlsxBook; aStore: TXlsxSheet);
 implementation
 
 uses System.SysUtils, System.StrUtils, System.Math, System.TypInfo, System.Generics.Defaults, ProRock.Calcite.Utility, ProRock.Office.Ooxml,
-  ProRock.Calcite.Aspects;
+  ProRock.Calcite.Aspects, ProRock.Xmlite.Schema.Ooxml.SimpleTypes;
 
 // a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
 function CoordinateEmus(const aText: string; out aEmus: Int64): boolean;
@@ -284,10 +299,9 @@ begin
   end;
 end;
 
-// aName without a prefix; '' when it is not there
-function KeptAttribute(const aXml: string; const aTag: TKeptTag; const aName: string): string;
+// aName without a prefix, its value's characters from 0; False: it is not there
+function FindAttribute(const aXml: string; const aTag: TKeptTag; const aName: string; out aStart, aSize: integer): boolean;
 begin
-  Result := '';
   var cursor: PChar := PChar(aXml) + aTag.Start;
   while (cursor^ > ' ') and (cursor^ <> '/') and (cursor^ <> '>') do
     Inc(cursor);
@@ -295,9 +309,20 @@ begin
   while TReaderXmlite.NextAttribute(cursor, PChar(aXml) + aTag.Inner, attribute) do
     if LocalName(attribute.Name, attribute.NameSize) = aName then
     begin
-      SetString(Result, attribute.Value, attribute.ValueSize);
-      Exit;
+      aStart := attribute.Value - PChar(aXml);
+      aSize := attribute.ValueSize;
+      Exit(True);
     end;
+  Result := False;
+end;
+
+// '' when it is not there
+function KeptAttribute(const aXml: string; const aTag: TKeptTag; const aName: string): string;
+begin
+  Result := '';
+  var start, size: integer;
+  if FindAttribute(aXml, aTag, aName, start, size) then
+    Result := aXml.Substring(start, size);
 end;
 
 procedure AddEdit(aEdits: TList<TTextEdit>; aStart, aFinish: integer; const aText: string);
@@ -402,6 +427,105 @@ begin
   Result := MatchStr(aTag.Name, ['twoCellAnchor', 'oneCellAnchor']);
 end;
 
+// off, ext, chOff or chExt of a shape's or a group's a:xfrm, -1: not there
+function XfrmTag(const aTags: TArray<TKeptTag>; aShape: integer; const aElement: string): integer;
+begin
+  for var i := aShape + 1 to High(aTags) do
+    if aTags[i].Start >= aTags[aShape].Finish then
+      Break
+    else if (aTags[i].Name = aElement) and (aTags[aTags[i].Parent].Name = 'xfrm') and
+      (aTags[aTags[aTags[i].Parent].Parent].Parent = aShape) then
+      Exit(i);
+  Result := -1;
+end;
+
+// its number, NaN: not there
+function XfrmNumber(const aXml: string; const aTags: TArray<TKeptTag>; aShape: integer; const aElement, aName: string): Double;
+begin
+  Result := NaN;
+  var tag: integer := XfrmTag(aTags, aShape, aElement);
+  var number: Int64;
+  if (tag >= 0) and TryStrToInt64(KeptAttribute(aXml, aTags[tag], aName), number) then
+    Result := number;
+end;
+
+// those of the anchor aAnchor
+function GroupedShapes(const aXml: string; const aTags: TArray<TKeptTag>; aAnchor: integer): TArray<TGroupedShape>;
+
+  // the next element up of one of the names, -1: none in the anchor
+  function Up(aTag: integer; const aNames: array of string): integer;
+  begin
+    Result := aTags[aTag].Parent;
+    while (Result > aAnchor) and not MatchStr(aTags[Result].Name, aNames) do
+      Result := aTags[Result].Parent;
+    if Result <= aAnchor then
+      Result := -1;
+  end;
+
+  procedure Share(aShape: integer; aByRows: boolean; out aStart, aEnd: Double);
+  begin
+    var place: string := IfThen(aByRows, 'y', 'x');
+    var size: string := 'c' + place;
+    aStart := XfrmNumber(aXml, aTags, aShape, 'off', place);
+    aEnd := aStart + XfrmNumber(aXml, aTags, aShape, 'ext', size);
+    var group: integer := Up(aShape, ['grpSp']);
+    while group >= 0 do
+    begin
+      var from: Double := XfrmNumber(aXml, aTags, group, 'chOff', place);
+      var extent: Double := XfrmNumber(aXml, aTags, group, 'chExt', size);
+      if extent = 0 then // no share of nothing: refused
+        extent := NaN;
+      aStart := (aStart - from) / extent;
+      aEnd := (aEnd - from) / extent;
+      var outer: integer := Up(group, ['grpSp']);
+      if outer >= 0 then
+      begin
+        from := XfrmNumber(aXml, aTags, group, 'off', place);
+        extent := XfrmNumber(aXml, aTags, group, 'ext', size);
+        aStart := from + aStart * extent;
+        aEnd := from + aEnd * extent;
+      end;
+      group := outer;
+    end;
+  end;
+
+begin
+  Result := nil;
+  for var i := aAnchor + 1 to High(aTags) do
+    if aTags[i].Start >= aTags[aAnchor].Finish then
+      Break
+    else if MatchStr(aTags[i].Name, ['compatExt', 'cameraTool']) then
+    begin
+      var shape: integer := Up(i, ['sp', 'pic', 'graphicFrame']);
+      if (shape < 0) or (Up(shape, ['grpSp']) < 0) then
+        Continue;
+      var item: TGroupedShape;
+      item.Shape := KeptAttribute(aXml, aTags[i], 'spid').Replace(cShape, '');
+      for var byRows: boolean := False to True do
+        Share(shape, byRows, item.Starts[byRows], item.Ends[byRows]);
+      Result := Result + [item];
+    end;
+end;
+
+function GroupedIn(aAnchor: TXmlite): TArray<TGroupedShape>;
+begin
+  var xml: string := aAnchor.ToXml;
+  if not xml.Contains(' spid=') then
+    Exit(nil);
+  Result := GroupedShapes(xml, KeptTags(xml), 0);
+end;
+
+// the group an anchor holds, -1: none
+function GroupOf(const aTags: TArray<TKeptTag>; aAnchor: integer): integer;
+begin
+  for var i := aAnchor + 1 to High(aTags) do
+    if aTags[i].Start >= aTags[aAnchor].Finish then
+      Break
+    else if (aTags[i].Name = 'grpSp') and (aTags[i].Parent = aAnchor) then
+      Exit(i);
+  Result := -1;
+end;
+
 function WrappedAnchors(const aXml: string): TArray<TWrappedAnchor>;
 
   // the VML's number for a control (compatExt) or a camera picture (cameraTool), else the shape's own
@@ -425,7 +549,12 @@ begin
     begin
       var numbers: TArray<integer> := AnchorNumbers(tags, i);
       var item: TWrappedAnchor;
-      item.Shape := Shape(tags, i);
+      item.Shape := '';
+      item.Group := nil;
+      if GroupOf(tags, i) >= 0 then
+        item.Group := GroupedShapes(aXml, tags, i)
+      else
+        item.Shape := Shape(tags, i);
       if tags[i].Name = 'oneCellAnchor' then
       begin
         item.Anchor := TOneCellAnchorCT.Create;
@@ -478,6 +607,47 @@ begin
   end;
 end;
 
+// how an object goes with the cells
+function ListedKind(aMoves, aSizes: boolean): ProRock.Xmlite.Schema.Ooxml.DmlSheet.TEditAsST;
+begin
+  if not aMoves then
+    Result := steaAbsolute
+  else if aSizes then
+    Result := steaTwoCell
+  else
+    Result := steaOneCell;
+end;
+
+function WithGroupPlace(const aXml: string; aIndex: integer; aByRows: boolean; aStart, aSize: Int64): string;
+
+  procedure Put(const aTags: TArray<TKeptTag>; aTag: integer; const aName: string; aValue: Int64; aEdits: TList<TTextEdit>);
+  begin
+    var start, size: integer;
+    if (aTag >= 0) and FindAttribute(aXml, aTags[aTag], aName, start, size) then
+      AddEdit(aEdits, start, start + size, IntToStr(aValue));
+  end;
+
+begin
+  var tags: TArray<TKeptTag> := KeptTags(aXml);
+  var edits: TList<TTextEdit> := TList<TTextEdit>.Create;
+  try
+    for var i := 0 to High(tags) do
+      if IsAnchor(tags[i]) then
+      begin
+        Dec(aIndex);
+        if aIndex >= 0 then
+          Continue;
+        var group: integer := GroupOf(tags, i);
+        Put(tags, XfrmTag(tags, group, 'off'), IfThen(aByRows, 'y', 'x'), aStart, edits);
+        Put(tags, XfrmTag(tags, group, 'ext'), IfThen(aByRows, 'cy', 'cx'), aSize, edits);
+        Break;
+      end;
+    Result := Edited(aXml, edits);
+  finally
+    edits.Free;
+  end;
+end;
+
 { the VML drawing's boxes }
 
 function VmlPart(aBook: TXlsxBook; aStore: TXlsxSheet): string;
@@ -510,6 +680,31 @@ begin
   for var text: string in string(aShape.ClientData[0].Anchor[0]).Split([',']) do
     aNumbers := aNumbers + [StrToIntDef(text.Trim, 0)];
   Result := Length(aNumbers) = 8;
+end;
+
+// present in the VML: it does not move, or size, with the cells
+function Stays(aFlag: TTrueFalseBlankSTList): boolean;
+begin
+  Result := (aFlag.Count > 0) and not (aFlag[0] in [sttfbF, sttfbFalse, sttfbFalse2]);
+end;
+
+function BoxAnchor(aShape: TShapeE): TTwoCellAnchorCT;
+
+  procedure Take(aMarker: TMarkerCT; const aNumbers: TArray<integer>; aColumn, aRow: integer);
+  begin
+    PlaceMarker(aMarker, False, aNumbers[aColumn], Int64(aNumbers[aColumn + 1]) * cPixel);
+    PlaceMarker(aMarker, True, aNumbers[aRow], Int64(aNumbers[aRow + 1]) * cPixel);
+  end;
+
+begin
+  Result := nil;
+  var numbers: TArray<integer>;
+  if not BoxNumbers(aShape, numbers) then
+    Exit;
+  Result := TTwoCellAnchorCT.Create;
+  Take(Result.From, numbers, cBoxLeft, cBoxTop);
+  Take(Result.&To, numbers, cBoxRight, cBoxBottom);
+  Result.EditAs := ListedKind(not Stays(aShape.ClientData[0].MoveWithCells), not Stays(aShape.ClientData[0].SizeWithCells));
 end;
 
 // a CSS length as Excel writes a VML box's: 0, whole inches in in, else points
@@ -583,6 +778,7 @@ begin
   fStore := aStore;
   fListed := TObjectDictionary<string, TTwoCellAnchorCT>.Create([doOwnsValues]);
   fNow := TDictionary<string, TTwoCellAnchorCT>.Create;
+  fGrouped := TObjectList<TTwoCellAnchorCT>.Create;
   fGoneParts := TList<string>.Create;
   fLeftParts := TList<string>.Create;
   var sheet: TWorksheetE := fStore.Objects(False);
@@ -603,6 +799,7 @@ destructor TOtherAnchors.Destroy;
 begin
   fLeftParts.Free;
   fGoneParts.Free;
+  fGrouped.Free;
   fNow.Free;
   fListed.Free;
   inherited;
@@ -623,16 +820,6 @@ begin
     else if (aTags[i].Name = 'anchor') and (aTags[aTags[i].Parent].Parent = aObject) then
       Exit(i);
   Result := -1;
-end;
-
-function ListedKind(aMoves, aSizes: boolean): ProRock.Xmlite.Schema.Ooxml.DmlSheet.TEditAsST;
-begin
-  if not aMoves then
-    Result := steaAbsolute
-  else if aSizes then
-    Result := steaTwoCell
-  else
-    Result := steaOneCell;
 end;
 
 procedure TOtherAnchors.ReadKept(aOwner: TXmlite);
@@ -720,6 +907,26 @@ end;
 procedure TOtherAnchors.Changed(const aShape: string; aAnchor: TTwoCellAnchorCT);
 begin
   fNow.AddOrSetValue(aShape, aAnchor);
+end;
+
+// its offset in whole pixels, as Excel's; its place on the other axis stays as the list has it
+procedure TOtherAnchors.ChangedInGroup(const aShape: TGroupedShape; aStart, aEnd: Int64; aAxis: TAxis; aByRows: boolean);
+
+  procedure Place(aMarker: TMarkerCT; aShare: Double);
+  begin
+    var index: integer;
+    var offset: Int64;
+    aAxis.Find(aStart + Round(aShare * (aEnd - aStart)), index, offset);
+    PlaceMarker(aMarker, aByRows, index, Round(offset / cPixel) * cPixel);
+  end;
+
+begin
+  var anchor: TTwoCellAnchorCT := TTwoCellAnchorCT.Create;
+  fGrouped.Add(anchor);
+  Read(aShape.Shape, anchor);
+  Place(anchor.From, aShape.Starts[aByRows]);
+  Place(anchor.&To, aShape.Ends[aByRows]);
+  Changed(aShape.Shape, anchor);
 end;
 
 procedure TOtherAnchors.WriteKept(aOwner: TXmlite);

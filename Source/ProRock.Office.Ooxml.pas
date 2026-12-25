@@ -51,6 +51,9 @@ type
     property Xml: TCorePropertiesE read GetXml;
   end;
 
+  // a part's bytes as they are to be read, for a kind of part that is not always well-formed XML
+  TPartMend = function(const aBytes: TBytes): TBytes;
+
   TPackageOoxml = class
   private type
     TPart = class
@@ -88,6 +91,7 @@ type
     fProperties: TCoreProperties;
     fIssues: TIssues;
     fLazy: TDictionary<TXmliteClass, TArray<TXmliteClass>>;
+    fMends: TDictionary<TXmliteClass, TPartMend>;
 
     procedure Close;
     procedure Exchange(aOther: TPackageOoxml);
@@ -96,6 +100,8 @@ type
     function ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TPart = nil): boolean;
     function GetPartLazy(aClass: TXmliteClass): TArray<TXmliteClass>;
     procedure SetPartLazy(aClass: TXmliteClass; const aValue: TArray<TXmliteClass>);
+    function GetPartMend(aClass: TXmliteClass): TPartMend;
+    procedure SetPartMend(aClass: TXmliteClass; const aValue: TPartMend);
     procedure ListNames;
     function PartIndex(const aName: string): integer;
     procedure TakePart(var aName: string; aXml: TXmlite);
@@ -124,6 +130,8 @@ type
     function EditPart<T: TXmlite>(const aName: string): T;
     // a part read before is saved from its objects; False: it did not read back exactly, and stays as the file has it
     function EditExact(const aName: string): boolean;
+    // a part read before read back exactly: EditPart of it can be saved
+    function IsExact(const aName: string): boolean;
     // aPart's relationships ('' - the package's); aType - all, or those whose type ends so: /worksheet, /metadata/core-properties
     function Relationships(const aPart: string; const aType: string = ''): TArray<TRelationshipOoxml>;
     // the target of aPart's relationship aId
@@ -151,6 +159,8 @@ type
     property Version: cardinal read fVersion;
     // parts read as aClass from now on leave list items of these classes unread; an item's issues come when it is read
     property PartLazy[aClass: TXmliteClass]: TArray<TXmliteClass> read GetPartLazy write SetPartLazy;
+    // parts read as aClass from now on are read through it, nil: as they are; one not edited is saved as the file has it
+    property PartMend[aClass: TXmliteClass]: TPartMend read GetPartMend write SetPartMend;
   end;
 
 implementation
@@ -373,6 +383,7 @@ begin
   fProperties := TCoreProperties.Create;
   fProperties.fPackage := Self;
   fLazy := TDictionary<TXmliteClass, TArray<TXmliteClass>>.Create;
+  fMends := TDictionary<TXmliteClass, TPartMend>.Create;
 end;
 
 destructor TPackageOoxml.Destroy;
@@ -382,6 +393,7 @@ begin
   fRemoved.Free;
   fNames.Free;
   fParts.Free;
+  fMends.Free;
   fLazy.Free;
   inherited;
 end;
@@ -398,7 +410,7 @@ begin
   fMainType := '';
 end;
 
-// everything but Error, Properties and PartLazy: what is open here goes to aOther
+// everything but Error, Properties, PartLazy and PartMend: what is open here goes to aOther
 procedure TPackageOoxml.Exchange(aOther: TPackageOoxml);
 begin
   Inc(fVersion);
@@ -494,6 +506,20 @@ begin
     fLazy.AddOrSetValue(aClass, Copy(aValue));
 end;
 
+function TPackageOoxml.GetPartMend(aClass: TXmliteClass): TPartMend;
+begin
+  if not fMends.TryGetValue(aClass, Result) then
+    Result := nil;
+end;
+
+procedure TPackageOoxml.SetPartMend(aClass: TXmliteClass; const aValue: TPartMend);
+begin
+  if Assigned(aValue) then
+    fMends.AddOrSetValue(aClass, aValue)
+  else
+    fMends.Remove(aClass);
+end;
+
 function TPackageOoxml.Open(const aFileName: string): boolean;
 begin
   if not FileExists(aFileName) then // the RTL says "Cannot create file" for it
@@ -532,6 +558,8 @@ begin
     opened.fIssues.OnIssue := fIssues.OnIssue;
     for var pair: TPair<TXmliteClass, TArray<TXmliteClass>> in fLazy do
       opened.fLazy.Add(pair.Key, pair.Value);
+    for var pair: TPair<TXmliteClass, TPartMend> in fMends do
+      opened.fMends.Add(pair.Key, pair.Value);
     try
       // a copy in memory: the parts are read from it on first use, and the file itself may be saved over
       opened.fSource := TBytesStream.Create;
@@ -648,6 +676,9 @@ begin
   begin
     var bytes: TBytes;
     fZip.Read(PartIndex(name), bytes);
+    var mend: TPartMend;
+    if fMends.TryGetValue(aClass, mend) then
+      bytes := mend(bytes);
     part.fXml := aClass.Create;
     var lazy: TArray<TXmliteClass>;
     if fLazy.TryGetValue(aClass, lazy) then
@@ -676,12 +707,17 @@ begin
   Result := T(GetPart(aName, TXmliteClass(GetTypeData(TypeInfo(T))^.ClassType), True));
 end;
 
-function TPackageOoxml.EditExact(const aName: string): boolean;
+function TPackageOoxml.IsExact(const aName: string): boolean;
 begin
   var part: TPart;
   Result := fParts.TryGetValue(FindPart(aName), part) and part.fExact;
+end;
+
+function TPackageOoxml.EditExact(const aName: string): boolean;
+begin
+  Result := IsExact(aName);
   if Result then
-    part.fChanged := True;
+    fParts[FindPart(aName)].fChanged := True;
 end;
 
 procedure TPackageOoxml.SetTarget(const aPart, aId, aTarget: string);

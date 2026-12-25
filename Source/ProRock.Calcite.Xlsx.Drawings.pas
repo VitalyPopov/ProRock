@@ -17,22 +17,33 @@ type
       Part: string;
       Anchor: TXmlite; // a wrapped one's place alone, fPlaces'
       Kept, Index: integer; // a wrapped one: the drawing's kept element, which anchor in it; Kept -1: it is not
-      Shape: string; // a wrapped one's number
+      Shape: string; // the number of one with other places; '': a group, or it has none
+      Group: TArray<TGroupedShape>; // a group's controls
       Covers: TArea; // the cells under it
       From, &To: Int64;
     end;
   private
     fObjects: TList<TAnchored>;
     fPlaces: TObjectList<TXmlite>;
-    fOthers: TOtherAnchors; // nil until a wrapped one is listed
+    fOthers: TOtherAnchors; // nil until one with other places is listed
+    fListed: TDictionary<string, boolean>; // the shapes the drawing leads, by their numbers
     fByRows: boolean;
     // the changed axis before the change and after it, nil until something is measured
     fBefore, fAfter: TAxis;
     procedure AddObject(const aItem: TAnchored; aFrom, aTo: TMarkerCT);
     procedure AddPlain(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
     procedure AddWrapped(const aPart: string; aKept: integer; const aXml: string);
+    // the controls the VML drawing has alone (Excel 2007): their boxes lead
+    procedure AddBoxes;
+    function Others: TOtherAnchors;
+    function IsBox(const aObject: TAnchored): boolean;
+    procedure Lead(const aShape: string; const aGroup: TArray<TGroupedShape>);
     // a wrapped one's new place into the drawing's text; aAnchor nil: it is gone
     procedure WriteWrapped(const aObject: TAnchored; aAnchor: TXmlite);
+    // a group's own place, in EMUs: TRAP: Excel reads it, not the anchor, for one with a group of controls inside
+    procedure WriteGroup(const aObject: TAnchored; aStart, aSize: Int64);
+    // the same for its other places, a group's controls' too
+    procedure ChangeOthers(const aObject: TAnchored; aAnchor: TXmlite);
     // it keeps its place on the sheet
     function Stays(aPlace: TPlace): boolean;
     procedure WithCell(aMarker: TMarkerCT; aByRows, aCellGone: boolean; aLine: integer);
@@ -75,8 +86,6 @@ type
     fRemoved: boolean;
     fAxis: TAxis; // the changed one after the change, nil until a box moves
     procedure MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
-    // the numbers of the shapes the drawing leads
-    function DrawnShapes: TArray<string>;
     procedure AddControls;
     procedure AddControlShapes;
   protected
@@ -95,7 +104,7 @@ type
 implementation
 
 uses System.SysUtils, System.StrUtils, System.Math, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands;
+  ProRock.Xmlite.Schema.Ooxml.DmlMain, ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands;
 
 // a VML note's cells: from its own one to its box's last row and column; False for a shape that is no note
 function NoteCells(aItem: TBasite; out aCells: TArea): boolean;
@@ -129,6 +138,7 @@ begin
   inherited;
   fObjects := TList<TAnchored>.Create;
   fPlaces := TObjectList<TXmlite>.Create;
+  fListed := TDictionary<string, boolean>.Create;
 end;
 
 destructor TDrawingPlaces.Destroy;
@@ -136,9 +146,29 @@ begin
   fBefore.Free;
   fAfter.Free;
   fOthers.Free;
+  fListed.Free;
   fPlaces.Free;
   fObjects.Free;
   inherited;
+end;
+
+function TDrawingPlaces.Others: TOtherAnchors;
+begin
+  if fOthers = nil then
+    fOthers := TOtherAnchors.Create(fBook, fStore);
+  Result := fOthers;
+end;
+
+function TDrawingPlaces.IsBox(const aObject: TAnchored): boolean;
+begin
+  Result := (aObject.Kept < 0) and (aObject.Shape <> '');
+end;
+
+procedure TDrawingPlaces.Lead(const aShape: string; const aGroup: TArray<TGroupedShape>);
+begin
+  fListed.AddOrSetValue(aShape, True);
+  for var shape: TGroupedShape in aGroup do
+    fListed.AddOrSetValue(shape.Shape, True);
 end;
 
 procedure TDrawingPlaces.AddPlain(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
@@ -147,14 +177,15 @@ begin
   item.Part := aPart;
   item.Anchor := aAnchor;
   item.Kept := -1;
+  if aAnchor.IsPresent('GrpSp') then
+    item.Group := GroupedIn(aAnchor);
+  Lead('', item.Group);
   AddObject(item, aFrom, aTo);
 end;
 
 procedure TDrawingPlaces.AddWrapped(const aPart: string; aKept: integer; const aXml: string);
 begin
   var anchors: TArray<TWrappedAnchor> := WrappedAnchors(aXml);
-  if (anchors <> nil) and (fOthers = nil) then
-    fOthers := TOtherAnchors.Create(fBook, fStore);
   for var index: integer := 0 to High(anchors) do
   begin
     var item: TAnchored := Default(TAnchored);
@@ -163,6 +194,8 @@ begin
     item.Kept := aKept;
     item.Index := index;
     item.Shape := anchors[index].Shape;
+    item.Group := anchors[index].Group;
+    Lead(item.Shape, item.Group);
     fPlaces.Add(item.Anchor);
     if item.Anchor is TOneCellAnchorCT then
     begin
@@ -170,7 +203,40 @@ begin
       Continue;
     end;
     var anchor: TTwoCellAnchorCT := TTwoCellAnchorCT(item.Anchor);
-    fOthers.Read(item.Shape, anchor);
+    Others.Read(item.Shape, anchor);
+    AddObject(item, anchor.From, anchor.&To);
+  end;
+end;
+
+procedure TDrawingPlaces.AddBoxes;
+begin
+  var part: string := VmlPart(fBook, fStore);
+  if part = '' then
+    Exit;
+  var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(part);
+  if (drawing = nil) or not fBook.Package.IsExact(part) then // TVmlPlaces refuses it
+    Exit;
+  for var shape: TBasite in drawing.XmlAny do
+  begin
+    var cells: TArea;
+    if not (shape is TShapeE) or NoteCells(shape, cells) then
+      Continue;
+    var item: TAnchored := Default(TAnchored);
+    item.Part := part;
+    item.Kept := -1;
+    item.Shape := ShapeNumber(TShapeE(shape));
+    if (item.Shape <> '') and fListed.ContainsKey(item.Shape) then
+      Continue;
+    var anchor: TTwoCellAnchorCT := BoxAnchor(TShapeE(shape));
+    if (anchor = nil) or (item.Shape = '') or (TShapeE(shape).ClientData[0].ObjectType = stotNote) then
+    begin
+      anchor.Free;
+      Refuse(Format('a note or a control whose place does not read (%s)', [part]));
+      Exit;
+    end;
+    fPlaces.Add(anchor);
+    item.Anchor := anchor;
+    Others.Read(item.Shape, anchor);
     AddObject(item, anchor.From, anchor.&To);
   end;
 end;
@@ -212,6 +278,7 @@ begin
       for var index: integer := 0 to drawing.XmlUnknown.Count - 1 do
         AddWrapped(relationship.Part, index, drawing.XmlUnknown[index].Xml);
     end;
+  AddBoxes;
 end;
 
 class function TDrawingPlaces.Reach: TFormulaReach;
@@ -247,6 +314,9 @@ begin
   else
     reads := MarkerPlace(TTwoCellAnchorCT(item.Anchor).From, aPlace.ByRows, index, offset) and
       MarkerPlace(TTwoCellAnchorCT(item.Anchor).&To, aPlace.ByRows, index, offset);
+  for var shape: TGroupedShape in item.Group do // one-celled, a group has its size elsewhere
+    if IsNan(shape.Starts[aPlace.ByRows] + shape.Ends[aPlace.ByRows]) or (item.Anchor is TOneCellAnchorCT) then
+      reads := False;
   if not reads then
     Result := Format('a drawing''s object whose place does not read (%s)', [item.Part]);
 end;
@@ -304,7 +374,8 @@ end;
 procedure TDrawingPlaces.Moved(aPlace: TPlace);
 begin
   var item: TAnchored := fObjects[aPlace.Item];
-  fBook.Package.EditPart<TWsDrE>(item.Part);
+  if not IsBox(item) then
+    fBook.Package.EditPart<TWsDrE>(item.Part);
   fByRows := aPlace.ByRows;
   var free: boolean := Stays(aPlace);
   if free and (fAfter = nil) then
@@ -326,6 +397,7 @@ begin
   end;
   if item.Kept >= 0 then
     WriteWrapped(item, item.Anchor);
+  ChangeOthers(item, item.Anchor);
 end;
 
 function TDrawingPlaces.MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored): boolean;
@@ -355,8 +427,9 @@ begin
   var item: TAnchored := fObjects[aPlace.Item];
   if item.Kept >= 0 then
     WriteWrapped(item, nil)
-  else
+  else if not IsBox(item) then
     fBook.Package.EditPart<TWsDrE>(item.Part).TwoCellAnchor.Remove(TTwoCellAnchorCT(item.Anchor));
+  ChangeOthers(item, nil);
 end;
 
 procedure TDrawingPlaces.WriteWrapped(const aObject: TAnchored; aAnchor: TXmlite);
@@ -367,8 +440,54 @@ begin
   if kept.Xml = '' then // TRAP: not deleted: the objects' order, which lies over which, counts the kept elements
     kept.Namespaces := nil;
   drawing.XmlUnknown[aObject.Kept] := kept;
-  if (aAnchor = nil) or (aAnchor is TTwoCellAnchorCT) then
-    fOthers.Changed(aObject.Shape, TTwoCellAnchorCT(aAnchor));
+end;
+
+procedure TDrawingPlaces.WriteGroup(const aObject: TAnchored; aStart, aSize: Int64);
+begin
+  if aObject.Kept >= 0 then
+  begin
+    var drawing: TWsDrE := fBook.Package.EditPart<TWsDrE>(aObject.Part);
+    var kept: TXmliteUnknown := drawing.XmlUnknown[aObject.Kept];
+    kept.Xml := WithGroupPlace(kept.Xml, aObject.Index, fByRows, aStart, aSize);
+    drawing.XmlUnknown[aObject.Kept] := kept;
+    Exit;
+  end;
+  var place: TGroupTransform2DCT := TTwoCellAnchorCT(aObject.Anchor).GrpSp.GrpSpPr.Xfrm;
+  if fByRows then
+  begin
+    place.Off.Y := IntToStr(aStart);
+    place.Ext.Cy := aSize;
+  end
+  else
+  begin
+    place.Off.X := IntToStr(aStart);
+    place.Ext.Cx := aSize;
+  end;
+end;
+
+procedure TDrawingPlaces.ChangeOthers(const aObject: TAnchored; aAnchor: TXmlite);
+begin
+  if (aObject.Shape <> '') and ((aAnchor = nil) or (aAnchor is TTwoCellAnchorCT)) then
+    Others.Changed(aObject.Shape, TTwoCellAnchorCT(aAnchor));
+  if aObject.Group = nil then
+    Exit;
+  var startAt, endAt: Int64;
+  if aAnchor <> nil then
+  begin
+    if fAfter = nil then
+      fAfter := TAxis.Create(fStore, fByRows);
+    var index: integer;
+    MarkerPlace(TTwoCellAnchorCT(aAnchor).From, fByRows, index, startAt);
+    Inc(startAt, fAfter.Start(index));
+    MarkerPlace(TTwoCellAnchorCT(aAnchor).&To, fByRows, index, endAt);
+    Inc(endAt, fAfter.Start(index));
+    WriteGroup(aObject, startAt, endAt - startAt);
+  end;
+  for var shape: TGroupedShape in aObject.Group do
+    if aAnchor = nil then
+      Others.Changed(shape.Shape, nil)
+    else
+      Others.ChangedInGroup(shape, startAt, endAt, fAfter, fByRows);
 end;
 
 procedure TDrawingPlaces.Written;
@@ -440,22 +559,6 @@ end;
 class function TVmlPlaces.Reach: TFormulaReach;
 begin
   Result := TFormulaReach.frSheets;
-end;
-
-function TVmlPlaces.DrawnShapes: TArray<string>;
-begin
-  Result := nil;
-  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part, cDrawing) do
-  begin
-    var drawing: TWsDrE := fBook.Package.Part<TWsDrE>(relationship.Part);
-    if drawing <> nil then
-      for var kept: TXmliteUnknown in drawing.XmlUnknown do
-        for var wrapped: TWrappedAnchor in WrappedAnchors(kept.Xml) do
-        begin
-          Result := Result + [wrapped.Shape];
-          wrapped.Anchor.Free;
-        end;
-  end;
 end;
 
 procedure TVmlPlaces.ListFormulas;
@@ -567,21 +670,19 @@ begin
   if fPart = '' then
     Exit;
   var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
-  if (drawing = nil) or (drawing.XmlUnknown.Count > 0) then
+  if (drawing = nil) or (drawing.XmlUnknown.Count > 0) or not fBook.Package.IsExact(fPart) then
   begin
-    Refuse(Format('notes whose drawing does not read (%s)', [fPart]));
+    Refuse(Format('notes or controls whose drawing does not read (%s)', [fPart]));
     Exit;
   end;
-  var drawn: TArray<string> := DrawnShapes;
   for var index: integer := 0 to drawing.XmlAny.Count - 1 do
   begin
     var item: TBasite := drawing.XmlAny[index];
     var cells: TArea;
     if NoteCells(item, cells) then
       AddWithLines(index, cells, TAreaRule.arPlain)
-    else if not (item is TShapelayoutE) and not (item is TShapetypeE) and
-      not ((item is TShapeE) and MatchStr(ShapeNumber(TShapeE(item)), drawn)) then
-      Refuse('shapes other than notes that the sheet''s VML drawing has alone or in a group (controls)' + cNotYet);
+    else if not (item is TShapelayoutE) and not (item is TShapetypeE) and not (item is TShapeE) then // a TShapeE: TDrawingPlaces
+      Refuse('a group or a drawn shape of the sheet''s VML drawing' + cNotYet);
   end;
 end;
 

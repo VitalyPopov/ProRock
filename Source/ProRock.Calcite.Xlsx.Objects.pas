@@ -382,7 +382,7 @@ const
     (Name: 'ExtLst'; Why: ''; Places: TExtensionPlaces));
 
   // the relationship types from the workbook down; a type not here refuses
-  cParts: array[0 .. 63] of TKnownKind = (
+  cParts: array[0 .. 64] of TKnownKind = (
     (Name: 'worksheet'; Why: ''), // cElements
     (Name: 'chartsheet'; Why: ''; Places: TChartPlaces),
     (Name: 'sharedStrings'; Why: ''),
@@ -431,6 +431,7 @@ const
     (Name: 'threadedComment'; Why: ''; Places: TCommentPlaces),
     (Name: 'namedSheetView'; Why: 'named sheet views'),
     (Name: 'drawing'; Why: ''; Places: TDrawingPlaces),
+    (Name: 'vmlDrawing'; Why: ''; Places: TDrawingPlaces), // controls it has alone
     (Name: 'chart'; Why: ''; Places: TChartPlaces),
     (Name: 'chartEx'; Why: ''; Places: TChartPlaces),
     (Name: 'chartUserShapes'; Why: ''),

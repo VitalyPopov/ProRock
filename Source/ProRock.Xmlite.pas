@@ -492,7 +492,7 @@ type
   // the property holds the element's text content (XSD simpleContent: text and attributes, no child elements)
   TXmliteTextAttribute = class(TCustomAttribute);
   TXmliteAnyElementAttribute = class(TCustomAttribute);
-  // with it, on the class itself: they are written prefixed (v:shape), and the element's own XmlAttributes declare the prefixes
+  // with it, on the class itself: they are written prefixed (v:shape), and the element itself declares the prefixes
   TXmliteAnyPrefixedAttribute = class(TCustomAttribute);
   TXmliteAnyAttributeAttribute = class(TCustomAttribute); // reserved: unknown attributes are kept in XmlAttributes
 
@@ -2093,10 +2093,10 @@ var
       end;
     end;
 
-    // xs:any content of the scope's namespace is declared here; of another one, by itself
+    // xs:any content of the scope's namespace, or written prefixed, is declared here; of another one, by itself
     if meta.IsTXmlite and meta.ProcessAnyElement and (TXmlite(aObject).fXmlAny <> nil) then
       for var anyElement: TBasite in TXmlite(aObject).fXmlAny do
-        if anyElement.Meta.Xmlite.Namespace = aScope then
+        if meta.AnyPrefixed or (anyElement.Meta.Xmlite.Namespace = aScope) then
           FillXmlnsList(aXmlnsList, aPrefixed, anyElement, aScope);
   end;
 

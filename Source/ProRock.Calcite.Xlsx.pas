@@ -39,10 +39,7 @@ type
   [TXmliteAnyElement]
   [TXmliteAnyPrefixed]
   [TName('xml')]
-  TVmlDrawing = class(TXmlite)
-  protected
-    procedure DoBeforeSerialization; override;
-  end;
+  TVmlDrawing = class(TXmlite);
 
   // Calcite's own: a slicer's cache, Microsoft's part no schema here has; read only for the table it names
   [TName('slicerCacheDefinition')]
@@ -235,15 +232,34 @@ const
   cFontAspects = [asFontName, asFontSize, asFontColor, asBold, asItalic, asStrikethrough, asUnderline];
   cAlignmentAspects = [asHorizontalAlignment, asVerticalAlignment, asWrapText];
 
-procedure TVmlDrawing.DoBeforeSerialization;
-const
-  cPrefixes: array[0 .. 4] of array[0 .. 1] of string = (('xmlns:v', 'urn:schemas-microsoft-com:vml'),
-    ('xmlns:o', 'urn:schemas-microsoft-com:office:office'), ('xmlns:x', 'urn:schemas-microsoft-com:office:excel'),
-    ('xmlns:w10', 'urn:schemas-microsoft-com:office:word'), ('xmlns:pvml', 'urn:schemas-microsoft-com:office:powerpoint'));
+// Excel up to some version wrote a caption's line breaks into its VML as <br>, today's as <br />
+function CloseBreaks(const aBytes: TBytes): TBytes;
+
+  function BreakAt(aIndex: integer): boolean;
+  begin
+    Result := (aBytes[aIndex] = Ord('<')) and (aIndex + 3 < Length(aBytes)) and (aBytes[aIndex + 1] or $20 = Ord('b')) and
+      (aBytes[aIndex + 2] or $20 = Ord('r')) and (aBytes[aIndex + 3] = Ord('>'));
+  end;
+
 begin
-  inherited;
-  for var i := 0 to High(cPrefixes) do
-    XmlAttributes.AddOrSetValue(cPrefixes[i][0], cPrefixes[i][1]);
+  var count: integer := 0;
+  for var i := 0 to High(aBytes) do
+    if BreakAt(i) then
+      Inc(count);
+  if count = 0 then
+    Exit(aBytes);
+  SetLength(Result, Length(aBytes) + count);
+  var next: integer := 0;
+  for var i := 0 to High(aBytes) do
+  begin
+    if (i >= 3) and BreakAt(i - 3) then
+    begin
+      Result[next] := Ord('/');
+      Inc(next);
+    end;
+    Result[next] := aBytes[i];
+    Inc(next);
+  end;
 end;
 
 procedure TMicrosoftPart.DoBeforeSerialization;
@@ -544,6 +560,7 @@ begin
   fPackage := TPackageOoxml.Create;
   fPackage.PartLazy[TWorksheetE] := [TRowCT];
   fPackage.PartLazy[TSstE] := [TRstCT];
+  fPackage.PartMend[TVmlDrawing] := CloseBreaks;
 end;
 
 destructor TXlsxBook.Destroy;
