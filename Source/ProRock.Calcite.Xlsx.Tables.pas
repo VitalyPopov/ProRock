@@ -592,6 +592,14 @@ end;
 
 {$ENDREGION}
 
+// the rows read before anything changes: one at fault tells an issue, and the user's OnIssue may raise
+procedure ReadRows(aStore: TXlsxSheet; aTop, aBottom: integer);
+begin
+  for var at: TGridRow in aStore.RowList(False).Rows(aTop, aBottom) do
+    if at.Row = nil then
+      Break;
+end;
+
 class function TXlsxTables.ConvertToRange(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string;
 begin
   var store: TXlsxSheet := aSheet.Store;
@@ -605,6 +613,8 @@ begin
   SetLength(columns, found.ColumnCount);
   for var index: integer := 0 to High(columns) do
     columns[index] := found.ColumnName(index);
+  aRun.Book.ReadLooks;
+  ReadRows(store, found.Area.Top - 1, found.Area.Bottom + 1);
   var cells: TTableCells := TTableCells.Create(aSheet.Name, found.Name, TableParts(found), columns);
   try
     Result := aRun.TableToCells(aSheet, cells);
@@ -665,8 +675,10 @@ begin
       if aName = table.ColumnName(index) then
         Exit('');
       Result := ColumnNameRefusal(table, index, aName);
-      if Result = '' then
-        Result := aRun.RenameTable(aSheet, table.Name, table.ColumnName(index), aName);
+      if Result <> '' then
+        Exit;
+      ReadRows(store, table.Area.Top, table.Area.Top);
+      Result := aRun.RenameTable(aSheet, table.Name, table.ColumnName(index), aName);
       if (Result <> '') or not store.FindTable(aId, True, table) then
         Exit;
       table.Table.TableColumns.TableColumn[index].Name := EncodeText(aName);

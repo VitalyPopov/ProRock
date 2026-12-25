@@ -1731,8 +1731,6 @@ begin
     var after: string := Copy(Result, columns[index].Finish);
     if (before = '[') or (before = '[[') and (after = ']]') then
       Result := ColumnBrackets(now)
-    else if before = '[@' then
-      Result := '[@[' + EscapedColumn(now) + ']]'
     else
       Result := before + EscapedColumn(now) + after;
   end;
@@ -1800,7 +1798,7 @@ begin
   bottom := 0;
   var left: integer := MaxInt;
   var right: integer := 0;
-  var thisRow: boolean := aBrackets.StartsWith('[@');
+  var thisRow: boolean := TUtility.IsThisRow(aBrackets);
   var data: boolean := False;
   var parts: boolean := False;
   for var item: TNamedColumn in TUtility.TableItems(aBrackets) do

@@ -137,8 +137,10 @@ type
     class function MayNameSheet(const aText, aSheet: string): boolean; static;
     // the columns a structured reference's brackets name, # specifiers left out
     class function TableColumns(const aBrackets: string): TArray<TNamedColumn>; static;
-    // the same with the specifiers, a leading @ is none of them
+    // the same with the specifiers, the @ of IsThisRow is none of them
     class function TableItems(const aBrackets: string): TArray<TNamedColumn>; static;
+    // [@], [@[Qty]]; [@Qty] in a file is the column of that very name: @ is not escaped there
+    class function IsThisRow(const aBrackets: string): boolean; static;
 
     // in the 1900 system the serials before 1900-03-01 count a 1900-02-29 that never was; a serial below 1 is a time of day
     class function SerialToDate(aSerial: Double; a1904: boolean): TDateTime; static;
@@ -329,13 +331,13 @@ begin
   Result := nil;
   inner := Copy(aBrackets, 2, aBrackets.Length - 2);
   i := 1;
-  if inner.StartsWith('@') then
+  if IsThisRow(aBrackets) then
     i := 2;
   var first: integer := i;
   while (first <= inner.Length) and (inner[first] = ' ') do
     Inc(first);
   if (first > inner.Length) or (inner[first] <> '[') then
-  begin // [Sales], [@Sales], [#Totals], []
+  begin // [Sales], [#Totals], []
     AddName;
     Exit;
   end;
@@ -348,6 +350,12 @@ begin
     end
     else
       Inc(i); // , : @ and spaces between them
+end;
+
+class function TUtility.IsThisRow(const aBrackets: string): boolean;
+begin
+  var rest: string := aBrackets.Substring(2).TrimLeft;
+  Result := aBrackets.StartsWith('[@') and (rest.StartsWith('[') or rest.StartsWith(']'));
 end;
 
 class function TUtility.MayNameSheet(const aText, aSheet: string): boolean;

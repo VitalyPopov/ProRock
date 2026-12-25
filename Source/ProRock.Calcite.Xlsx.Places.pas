@@ -271,6 +271,9 @@ end;
 procedure TKeptPlaces.WriteKept(const aSite: TSite; const aText: string);
 begin
   var element: TXmliteUnknown := aSite.Owner.XmlUnknown[aSite.Index];
+  var there: string;
+  if not TReaderXmlite.UnescapeText(element.Xml.Substring(aSite.Kept.Start, aSite.Kept.Count), there) or (there <> aSite.Kept.Text) then
+    Exit; // two sheets with one drawing: written already
   element.Xml := aSite.Kept.Put(element.Xml, aText);
   aSite.Owner.XmlUnknown[aSite.Index] := element;
 end;

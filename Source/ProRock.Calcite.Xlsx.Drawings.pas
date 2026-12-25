@@ -27,6 +27,8 @@ type
     fPlaces: TObjectList<TXmlite>;
     fOthers: TOtherAnchors; // nil until one with other places is listed
     fListed: TDictionary<string, boolean>; // the shapes the drawing leads, by their numbers
+    fBoxes: TDictionary<string, boolean>; // the VML's own, the same
+    fParts: TDictionary<string, boolean>; // the drawings listed
     fByRows: boolean;
     // the changed axis before the change and after it, nil until something is measured
     fBefore, fAfter: TAxis;
@@ -103,7 +105,7 @@ type
 
 implementation
 
-uses System.SysUtils, System.StrUtils, System.Math, ProRock.Office.Ooxml,
+uses System.SysUtils, System.StrUtils, System.Math, System.Generics.Defaults, ProRock.Office.Ooxml,
   ProRock.Xmlite.Schema.Ooxml.DmlMain, ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands;
 
 // a VML note's cells: from its own one to its box's last row and column; False for a shape that is no note
@@ -139,6 +141,8 @@ begin
   fObjects := TList<TAnchored>.Create;
   fPlaces := TObjectList<TXmlite>.Create;
   fListed := TDictionary<string, boolean>.Create;
+  fBoxes := TDictionary<string, boolean>.Create;
+  fParts := TDictionary<string, boolean>.Create(TIStringComparer.Ordinal);
 end;
 
 destructor TDrawingPlaces.Destroy;
@@ -146,6 +150,8 @@ begin
   fBefore.Free;
   fAfter.Free;
   fOthers.Free;
+  fParts.Free;
+  fBoxes.Free;
   fListed.Free;
   fPlaces.Free;
   fObjects.Free;
@@ -225,10 +231,11 @@ begin
     item.Part := part;
     item.Kept := -1;
     item.Shape := ShapeNumber(TShapeE(shape));
-    if (item.Shape <> '') and fListed.ContainsKey(item.Shape) then
+    var twice: boolean := not fBoxes.TryAdd(item.Shape, True); // which of them moves is not known
+    if not twice and (item.Shape <> '') and fListed.ContainsKey(item.Shape) then
       Continue;
     var anchor: TTwoCellAnchorCT := BoxAnchor(TShapeE(shape));
-    if (anchor = nil) or (item.Shape = '') or (TShapeE(shape).ClientData[0].ObjectType = stotNote) then
+    if twice or (anchor = nil) or (item.Shape = '') or (TShapeE(shape).ClientData[0].ObjectType = stotNote) then
     begin
       anchor.Free;
       Refuse(Format('a note or a control whose place does not read (%s)', [part]));
@@ -263,8 +270,9 @@ procedure TDrawingPlaces.List;
 begin
   var package: TPackageOoxml := fBook.Package;
   for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if relationship.&Type.EndsWith(cDrawing) then
+    if relationship.&Type.EndsWith(cDrawing) and not fParts.ContainsKey(relationship.Part) then
     begin
+      fParts.Add(relationship.Part, True);
       var drawing: TWsDrE := package.Part<TWsDrE>(relationship.Part);
       if drawing = nil then
       begin

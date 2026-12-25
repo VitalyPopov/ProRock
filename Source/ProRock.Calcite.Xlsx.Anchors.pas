@@ -510,7 +510,7 @@ end;
 function GroupedIn(aAnchor: TXmlite): TArray<TGroupedShape>;
 begin
   var xml: string := aAnchor.ToXml;
-  if not xml.Contains(' spid=') then
+  if not xml.Contains('spid=') then
     Exit(nil);
   Result := GroupedShapes(xml, KeptTags(xml), 0);
 end;
@@ -755,6 +755,14 @@ begin
     end;
 end;
 
+// its own relationships with it
+procedure RemoveWhole(aPackage: TPackageOoxml; const aFrom, aPart: string);
+begin
+  var folder: integer := aPart.LastIndexOf('/') + 1;
+  aPackage.RemovePart(aPart, aPart.Substring(0, folder) + '_rels/' + aPart.Substring(folder) + '.rels');
+  aPackage.RemovePart(aFrom, aPart);
+end;
+
 procedure SettleVml(aBook: TXlsxBook; aStore: TXlsxSheet);
 begin
   var part: string := VmlPart(aBook, aStore);
@@ -765,7 +773,7 @@ begin
   for var item: TBasite in drawing.XmlAny do
     if item is TShapeE then
       Exit;
-  aBook.Package.RemovePart(aStore.Part, part);
+  RemoveWhole(aBook.Package, aStore.Part, part);
   aStore.Objects(True).Clear('LegacyDrawing');
 end;
 
@@ -827,7 +835,7 @@ begin
   for var index: integer := 0 to aOwner.XmlUnknown.Count - 1 do
   begin
     var xml: string := aOwner.XmlUnknown[index].Xml;
-    if not xml.Contains(' shapeId=') then
+    if not xml.Contains('shapeId=') then
       Continue;
     var tags: TArray<TKeptTag> := KeptTags(xml);
     for var i := 0 to High(tags) do
@@ -936,7 +944,7 @@ begin
     for var index: integer := aOwner.XmlUnknown.Count - 1 downto 0 do
     begin
       var kept: TXmliteUnknown := aOwner.XmlUnknown[index];
-      if not kept.Xml.Contains(' shapeId=') then
+      if not kept.Xml.Contains('shapeId=') then
         Continue;
       edits.Clear;
       var left: boolean := False;
@@ -1022,19 +1030,40 @@ begin
 end;
 
 procedure TOtherAnchors.RemoveParts;
+
+  function IsGone(const aId: string): boolean;
+  begin
+    Result := fGoneParts.Contains(aId) and not fLeftParts.Contains(aId);
+  end;
+
+  // another object here or another sheet has the part too: it stays, and so does its relationship
+  function IsShared(const aPart: string): boolean;
+  begin
+    for var sheet: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart) do
+      if sheet.Part <> '' then
+        for var other: TRelationshipOoxml in fBook.Package.Relationships(sheet.Part) do
+          if SameText(other.Part, aPart) and not (SameText(sheet.Part, fStore.Part) and IsGone(other.Id)) then
+            Exit(True);
+    Result := False;
+  end;
+
 begin
   var package: TPackageOoxml := fBook.Package;
   for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
   begin
     var part: string := relationship.Part;
-    if (part = '') or not fGoneParts.Contains(relationship.Id) or fLeftParts.Contains(relationship.Id) then
+    if (part = '') or not IsGone(relationship.Id) or IsShared(part) then
       Continue;
     for var own: TRelationshipOoxml in package.Relationships(part) do // an ActiveX control's state
       package.RemovePart(part, own.Part);
-    var folder: integer := part.LastIndexOf('/') + 1;
-    package.RemovePart(part, part.Substring(0, folder) + '_rels/' + part.Substring(folder) + '.rels');
-    package.RemovePart(fStore.Part, part);
+    RemoveWhole(package, fStore.Part, part);
   end;
+end;
+
+// the comments' own (TVmlPlaces), whatever its number
+function IsNote(aShape: TShapeE): boolean;
+begin
+  Result := (aShape.ClientData.Count > 0) and (aShape.ClientData[0].ObjectType = stotNote);
 end;
 
 procedure TOtherAnchors.WriteVml(aAxis: TAxis; aByRows: boolean);
@@ -1047,7 +1076,8 @@ begin
   for var index: integer := shapes.Count - 1 downto 0 do
   begin
     var now: TTwoCellAnchorCT;
-    if not (shapes[index] is TShapeE) or not fNow.TryGetValue(ShapeNumber(TShapeE(shapes[index])), now) then
+    if not (shapes[index] is TShapeE) or IsNote(TShapeE(shapes[index])) or
+      not fNow.TryGetValue(ShapeNumber(TShapeE(shapes[index])), now) then
       Continue;
     var numbers: TArray<integer>;
     if now = nil then

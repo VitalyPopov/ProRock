@@ -176,6 +176,8 @@ type
     function FormatOf(aStyle: cardinal): TCellFormat;
     // to read, nil when there are none
     function Styles: TStyleSheetE;
+    // the styles and the theme read now, before a change: one at fault tells an issue, and the user's OnIssue may raise
+    procedure ReadLooks;
     // the table style named aName (case ignored), Excel's or the workbook's own, as it is spelled there; '' - none
     function TableStyle(const aName: string): string;
     // a new table's: the workbook's default, Excel's when it names none it has
@@ -239,6 +241,9 @@ function CloseBreaks(const aBytes: TBytes): TBytes;
   begin
     Result := (aBytes[aIndex] = Ord('<')) and (aIndex + 3 < Length(aBytes)) and (aBytes[aIndex + 1] or $20 = Ord('b')) and
       (aBytes[aIndex + 2] or $20 = Ord('r')) and (aBytes[aIndex + 3] = Ord('>'));
+    if Result and (aIndex + 5 < Length(aBytes)) then // <br></br> is XML
+      Result := (aBytes[aIndex + 4] <> Ord('<')) or (aBytes[aIndex + 5] <> Ord('/')) or
+        (aIndex + 6 < Length(aBytes)) and (aBytes[aIndex + 6] or $20 <> Ord('b'));
   end;
 
 begin
@@ -1614,6 +1619,12 @@ begin
 end;
 
 // a theme color by its number in styles: 0 is lt1, 1 is dk1; without a theme, Excel's current Office one
+procedure TXlsxBook.ReadLooks;
+begin
+  if HasStyles then
+    ThemeColor(0);
+end;
+
 function TXlsxBook.ThemeColor(aIndex: cardinal): integer;
 const
   cOffice: array[0 .. 11] of integer = ($FFFFFF, $000000, $E8E8E8, $41280E, $826015, $3271E9, $246B19, $D59E0F, $932BA0,
