@@ -470,7 +470,7 @@ begin
   end;
   if Result <> '' then
     Exit;
-  if found.Table.IsPresent('AutoFilter') and (found.Table.AutoFilter.FilterColumn.Count > 0) then
+  if found.Table.IsPresent('AutoFilter') then // Excel's: with the filter's buttons every row, one hidden by hand too
     store.ShowRows(found.DataTop, found.DataBottom);
   store.RemoveTable(found);
 end;

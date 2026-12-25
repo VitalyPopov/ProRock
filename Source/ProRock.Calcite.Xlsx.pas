@@ -175,7 +175,7 @@ function RgbValue(const aHex: string): integer;
 implementation
 
 uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formats,
-  ProRock.Calcite.Xlsx.Peek, ProRock.Xmlite.Schema.Ooxml.DmlMain;
+  ProRock.Calcite.Xlsx.Peek, ProRock.Calcite.Xlsx.TableStyles, ProRock.Xmlite.Schema.Ooxml.DmlMain;
 
 type
   {$REGION 'ProRock.Xmlite.Schema.Ooxml types aliases'}
@@ -1578,19 +1578,9 @@ begin
 end;
 
 function TXlsxBook.TableStyle(const aName: string): string;
-const
-  cKinds: array[0..2] of string = ('Light', 'Medium', 'Dark');
-  cCounts: array[0..2] of integer = (21, 28, 11);
 begin
-  for var kind := 0 to High(cKinds) do
-    for var number := 1 to cCounts[kind] do
-    begin
-      Result := 'TableStyle' + cKinds[kind] + IntToStr(number);
-      if SameText(Result, aName) then
-        Exit;
-    end;
-  Result := '';
-  if fStylesPart.IsEmpty then
+  Result := TTableLook.BuiltIn(aName);
+  if (Result <> '') or fStylesPart.IsEmpty then
     Exit;
   var styles: TStyleSheetE := fPackage.Part<TStyleSheetE>(fStylesPart);
   if styles.IsPresent('TableStyles') then
