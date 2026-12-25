@@ -6,41 +6,39 @@ interface
 
 uses System.Generics.Collections, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.Ooxml.DmlSheet,
   ProRock.Xmlite.Schema.Ooxml.Vml, ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
-  ProRock.Calcite.Xlsx.Places;
+  ProRock.Calcite.Xlsx.Places, ProRock.Calcite.Xlsx.Anchors;
 
 type
-  // the sheet's rows or columns as drawings place objects on them, in EMUs, from 0
-  TAxis = class
-  private
-    fDefault: Int64;
-    fSizes: TList<TPair<integer, Int64>>; // the rows or columns (from 1) of another size, in order
-  public
-    constructor Create(aStore: TXlsxSheet; aByRows: boolean);
-    destructor Destroy; override;
-    function Start(aIndex: integer): Int64;
-    procedure Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
-  end;
-
   // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind; the cells its shapes show, on every sheet
   TDrawingPlaces = class(TKeptPlaces)
   private type
     // an object and, when it is measured, where it started and ended on the changed axis before the change
     TAnchored = record
       Part: string;
-      Anchor: TXmlite;
+      Anchor: TXmlite; // a wrapped one's place alone, fPlaces'
+      Kept, Index: integer; // a wrapped one: the drawing's kept element, which anchor in it; Kept -1: it is not
+      Shape: string; // a wrapped one's number
       Covers: TArea; // the cells under it
       From, &To: Int64;
     end;
   private
     fObjects: TList<TAnchored>;
+    fPlaces: TObjectList<TXmlite>;
+    fOthers: TOtherAnchors; // nil until a wrapped one is listed
+    fByRows: boolean;
     // the changed axis before the change and after it, nil until something is measured
     fBefore, fAfter: TAxis;
-    procedure AddObject(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+    procedure AddObject(const aItem: TAnchored; aFrom, aTo: TMarkerCT);
+    procedure AddPlain(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+    procedure AddWrapped(const aPart: string; aKept: integer; const aXml: string);
+    // a wrapped one's new place into the drawing's text; aAnchor nil: it is gone
+    procedure WriteWrapped(const aObject: TAnchored; aAnchor: TXmlite);
     // it keeps its place on the sheet
     function Stays(aPlace: TPlace): boolean;
     procedure WithCell(aMarker: TMarkerCT; aByRows, aCellGone: boolean; aLine: integer);
     procedure AtDistance(aMarker: TMarkerCT; aByRows: boolean; aDistance: Int64);
-    procedure MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
+    // False: nothing of it is left
+    function MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored): boolean;
   protected
     procedure List; override;
     procedure ListFormulas; override;
@@ -50,6 +48,7 @@ type
     procedure Before(aPlace: TPlace); override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
+    procedure Written; override;
   public
     class function Reach: TFormulaReach; override;
     constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
@@ -76,7 +75,8 @@ type
     fRemoved: boolean;
     fAxis: TAxis; // the changed one after the change, nil until a box moves
     procedure MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
-    procedure FindPart;
+    // the numbers of the shapes the drawing leads
+    function DrawnShapes: TArray<string>;
     procedure AddControls;
     procedure AddControlShapes;
   protected
@@ -94,133 +94,8 @@ type
 
 implementation
 
-uses System.SysUtils, System.StrUtils, System.Math, System.TypInfo, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands, ProRock.Calcite.Aspects;
-
-// a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
-function CoordinateEmus(const aText: string; out aEmus: Int64): boolean;
-const
-  cUnits: array[0 .. 5] of string = ('mm', 'cm', 'in', 'pt', 'pc', 'pi');
-  cEmus: array[0 .. 5] of integer = (36000, 360000, 914400, 12700, 152400, 152400);
-begin
-  if TryStrToInt64(aText, aEmus) then
-    Exit(True);
-  for var i := 0 to High(cUnits) do
-    if aText.EndsWith(cUnits[i]) then
-    begin
-      var number: Double;
-      Result := TUtility.TryFloatFromText(aText.Substring(0, aText.Length - 2), number);
-      if Result then
-        aEmus := Round(number * cEmus[i]);
-      Exit;
-    end;
-  Result := False;
-end;
-
-// a marker's row (aByRows) or column, from 0, and its offset in EMUs; False when the offset does not read
-function MarkerPlace(aMarker: TMarkerCT; aByRows: boolean; out aIndex: integer; out aOffset: Int64): boolean;
-begin
-  if aByRows then
-  begin
-    aIndex := aMarker.Row;
-    Result := CoordinateEmus(aMarker.RowOff, aOffset);
-  end
-  else
-  begin
-    aIndex := aMarker.Col;
-    Result := CoordinateEmus(aMarker.ColOff, aOffset);
-  end;
-end;
-
-procedure PlaceMarker(aMarker: TMarkerCT; aByRows: boolean; aIndex: integer; aOffset: Int64);
-begin
-  if aByRows then
-  begin
-    aMarker.Row := aIndex;
-    aMarker.RowOff := IntToStr(aOffset);
-  end
-  else
-  begin
-    aMarker.Col := aIndex;
-    aMarker.ColOff := IntToStr(aOffset);
-  end;
-end;
-
-{ TAxis }
-
-constructor TAxis.Create(aStore: TXlsxSheet; aByRows: boolean);
-const
-  cPoint = 12700;
-  cPixel = 9525;
-
-  function Emus(const aAxis: TAxisFormat): Int64;
-  begin
-    if aAxis.Hidden then
-      Result := 0
-    else if aByRows then
-      Result := Round(aAxis.Size * cPoint)
-    else // pixels as Excel shows the widths in Calibri's or Aptos Narrow's digits (cDigitPixels), as ColumnWidth reads them
-      Result := TUtility.WidthPixels(aAxis.Size) * cPixel;
-  end;
-
-begin
-  fSizes := TList<TPair<integer, Int64>>.Create;
-  fDefault := Emus(aStore.AxisDefault(aByRows));
-  for var entry: TPair<integer, TAxisFormat> in aStore.AxisEntries(aByRows) do
-    fSizes.Add(TPair<integer, Int64>.Create(entry.Key, Emus(entry.Value)));
-end;
-
-destructor TAxis.Destroy;
-begin
-  fSizes.Free;
-  inherited;
-end;
-
-function TAxis.Start(aIndex: integer): Int64;
-begin
-  Result := fDefault * aIndex;
-  for var size: TPair<integer, Int64> in fSizes do
-    if size.Key <= aIndex then
-      Inc(Result, size.Value - fDefault)
-    else
-      Break;
-end;
-
-procedure TAxis.Find(aPosition: Int64; out aIndex: integer; out aOffset: Int64);
-begin
-  var start: Int64 := 0;
-  var next: integer := 1; // the first row or column not passed yet, from 1
-  for var size: TPair<integer, Int64> in fSizes do
-  begin
-    var block: Int64 := fDefault * (size.Key - next);
-    if aPosition < start + block then
-      Break;
-    Inc(start, block);
-    if aPosition < start + size.Value then
-    begin
-      aIndex := size.Key - 1;
-      aOffset := aPosition - start;
-      Exit;
-    end;
-    Inc(start, size.Value);
-    next := size.Key + 1;
-  end;
-  if fDefault = 0 then
-  begin
-    aIndex := next - 1;
-    aOffset := 0;
-    Exit;
-  end;
-  aIndex := next - 1 + integer((aPosition - start) div fDefault);
-  aOffset := (aPosition - start) mod fDefault;
-end;
-
-const
-  // a VML note box's x:Anchor: LeftColumn, LeftOffset, TopRow, TopOffset, RightColumn, RightOffset, BottomRow, BottomOffset (pixels)
-  cBoxLeft = 0;
-  cBoxTop = 2;
-  cBoxRight = 4;
-  cBoxBottom = 6;
+uses System.SysUtils, System.StrUtils, System.Math, ProRock.Office.Ooxml,
+  ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands;
 
 // a VML note's cells: from its own one to its box's last row and column; False for a shape that is no note
 function NoteCells(aItem: TBasite; out aCells: TArea): boolean;
@@ -229,38 +104,16 @@ begin
   if not (aItem is TShapeE) or (TShapeE(aItem).ClientData.Count <> 1) then
     Exit;
   var data: TClientDataE := TShapeE(aItem).ClientData[0];
-  if (data.ObjectType <> stotNote) or (data.Row.Count <> 1) or (data.Column.Count <> 1) or (data.Anchor.Count <> 1) then
+  if (data.ObjectType <> stotNote) or (data.Row.Count <> 1) or (data.Column.Count <> 1) then
     Exit;
-  var box: TArray<string> := string(data.Anchor[0]).Split([',']);
-  if Length(box) <> 8 then
+  var box: TArray<integer>;
+  if not BoxNumbers(TShapeE(aItem), box) then
     Exit;
   aCells.Top := data.Row[0] + 1;
   aCells.Left := data.Column[0] + 1;
-  aCells.Bottom := Max(aCells.Top, StrToIntDef(box[cBoxBottom].Trim, 0) + 1);
-  aCells.Right := Max(aCells.Left, StrToIntDef(box[cBoxRight].Trim, 0) + 1);
+  aCells.Bottom := Max(aCells.Top, box[cBoxBottom] + 1);
+  aCells.Right := Max(aCells.Left, box[cBoxRight] + 1);
   Result := True;
-end;
-
-// a CSS length as Excel writes a VML box's: whole inches in in, else points
-function VmlLength(aEmus: Int64): string;
-const
-  cInch = 914400;
-  cPoint = 12700;
-begin
-  if (aEmus <> 0) and (aEmus mod cInch = 0) then
-    Result := IntToStr(aEmus div cInch) + 'in'
-  else
-    Result := TUtility.FloatText(aEmus / cPoint, ftDouble) + 'pt';
-end;
-
-// a VML style with one property's value replaced, its spacing kept; one not there stays out
-function StyleWith(const aStyle, aName, aValue: string): string;
-begin
-  var items: TArray<string> := aStyle.Split([';']);
-  for var k := 0 to High(items) do
-    if items[k].Split([':'])[0].Trim = aName then
-      items[k] := items[k].Substring(0, items[k].Length - items[k].TrimLeft.Length) + aName + ':' + aValue;
-  Result := string.Join(';', items);
 end;
 
 // a note box's edge on the axis: its row's or column's start and its offset in pixels, never past that row or column
@@ -271,37 +124,60 @@ begin
   Result := aAxis.Start(aIndex) + Min(Int64(aPixels) * cPixel, aAxis.Start(aIndex + 1) - aAxis.Start(aIndex));
 end;
 
-// Excel numbers the boxes left from 1
-procedure NumberBoxes(aDrawing: TVmlDrawing);
-begin
-  var z: integer := 0;
-  for var item: TBasite in aDrawing.XmlAny do
-    if item is TShapeE then
-    begin
-      Inc(z);
-      TShapeE(item).Style := StyleWith(TShapeE(item).Style, 'z-index', IntToStr(z));
-    end;
-end;
-
 constructor TDrawingPlaces.Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet);
 begin
   inherited;
   fObjects := TList<TAnchored>.Create;
+  fPlaces := TObjectList<TXmlite>.Create;
 end;
 
 destructor TDrawingPlaces.Destroy;
 begin
   fBefore.Free;
   fAfter.Free;
+  fOthers.Free;
+  fPlaces.Free;
   fObjects.Free;
   inherited;
 end;
 
-procedure TDrawingPlaces.AddObject(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
+procedure TDrawingPlaces.AddPlain(const aPart: string; aAnchor: TXmlite; aFrom, aTo: TMarkerCT);
 begin
   var item: TAnchored := Default(TAnchored);
   item.Part := aPart;
   item.Anchor := aAnchor;
+  item.Kept := -1;
+  AddObject(item, aFrom, aTo);
+end;
+
+procedure TDrawingPlaces.AddWrapped(const aPart: string; aKept: integer; const aXml: string);
+begin
+  var anchors: TArray<TWrappedAnchor> := WrappedAnchors(aXml);
+  if (anchors <> nil) and (fOthers = nil) then
+    fOthers := TOtherAnchors.Create(fBook, fStore);
+  for var index: integer := 0 to High(anchors) do
+  begin
+    var item: TAnchored := Default(TAnchored);
+    item.Part := aPart;
+    item.Anchor := anchors[index].Anchor;
+    item.Kept := aKept;
+    item.Index := index;
+    item.Shape := anchors[index].Shape;
+    fPlaces.Add(item.Anchor);
+    if item.Anchor is TOneCellAnchorCT then
+    begin
+      AddObject(item, TOneCellAnchorCT(item.Anchor).From, TOneCellAnchorCT(item.Anchor).From);
+      Continue;
+    end;
+    var anchor: TTwoCellAnchorCT := TTwoCellAnchorCT(item.Anchor);
+    fOthers.Read(item.Shape, anchor);
+    AddObject(item, anchor.From, anchor.&To);
+  end;
+end;
+
+procedure TDrawingPlaces.AddObject(const aItem: TAnchored; aFrom, aTo: TMarkerCT);
+begin
+  var item: TAnchored := aItem;
   var cells: TArea;
   cells.Top := aFrom.Row + 1;
   cells.Left := aFrom.Col + 1;
@@ -330,9 +206,11 @@ begin
         Exit;
       end;
       for var anchor: TTwoCellAnchorCT in drawing.TwoCellAnchor do
-        AddObject(relationship.Part, anchor, anchor.From, anchor.&To);
+        AddPlain(relationship.Part, anchor, anchor.From, anchor.&To);
       for var anchor: TOneCellAnchorCT in drawing.OneCellAnchor do
-        AddObject(relationship.Part, anchor, anchor.From, anchor.From);
+        AddPlain(relationship.Part, anchor, anchor.From, anchor.From);
+      for var index: integer := 0 to drawing.XmlUnknown.Count - 1 do
+        AddWrapped(relationship.Part, index, drawing.XmlUnknown[index].Xml);
     end;
 end;
 
@@ -427,6 +305,7 @@ procedure TDrawingPlaces.Moved(aPlace: TPlace);
 begin
   var item: TAnchored := fObjects[aPlace.Item];
   fBook.Package.EditPart<TWsDrE>(item.Part);
+  fByRows := aPlace.ByRows;
   var free: boolean := Stays(aPlace);
   if free and (fAfter = nil) then
     fAfter := TAxis.Create(fStore, aPlace.ByRows);
@@ -440,12 +319,18 @@ begin
   else if item.Anchor is TOneCellAnchorCT then
     WithCell(TOneCellAnchorCT(item.Anchor).From, aPlace.ByRows, aPlace.StartGone,
       IfThen(aPlace.ByRows, aPlace.Now.Top, aPlace.Now.Left))
-  else
-    MoveObject(aPlace, TTwoCellAnchorCT(item.Anchor), item);
+  else if not MoveObject(aPlace, TTwoCellAnchorCT(item.Anchor), item) then
+  begin
+    Gone(aPlace);
+    Exit;
+  end;
+  if item.Kept >= 0 then
+    WriteWrapped(item, item.Anchor);
 end;
 
-procedure TDrawingPlaces.MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
+function TDrawingPlaces.MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored): boolean;
 begin
+  Result := True;
   var byRows: boolean := aPlace.ByRows;
   if (aAnchor.EditAs <> steaTwoCell) and (fAfter = nil) then
     fAfter := TAxis.Create(fStore, byRows);
@@ -462,14 +347,37 @@ begin
   end;
   WithCell(aAnchor.&To, byRows, aPlace.EndGone, last);
   MarkerPlace(aAnchor.&To, byRows, index, offset);
-  if aPlace.StartGone and (first = last) and (offset = 0) then
-    Gone(aPlace);
+  Result := not aPlace.StartGone or (first <> last) or (offset <> 0);
 end;
 
 procedure TDrawingPlaces.Gone(aPlace: TPlace);
 begin
   var item: TAnchored := fObjects[aPlace.Item];
-  fBook.Package.EditPart<TWsDrE>(item.Part).TwoCellAnchor.Remove(TTwoCellAnchorCT(item.Anchor));
+  if item.Kept >= 0 then
+    WriteWrapped(item, nil)
+  else
+    fBook.Package.EditPart<TWsDrE>(item.Part).TwoCellAnchor.Remove(TTwoCellAnchorCT(item.Anchor));
+end;
+
+procedure TDrawingPlaces.WriteWrapped(const aObject: TAnchored; aAnchor: TXmlite);
+begin
+  var drawing: TWsDrE := fBook.Package.EditPart<TWsDrE>(aObject.Part);
+  var kept: TXmliteUnknown := drawing.XmlUnknown[aObject.Kept];
+  kept.Xml := WithAnchor(kept.Xml, aObject.Index, aAnchor);
+  if kept.Xml = '' then // TRAP: not deleted: the objects' order, which lies over which, counts the kept elements
+    kept.Namespaces := nil;
+  drawing.XmlUnknown[aObject.Kept] := kept;
+  if (aAnchor = nil) or (aAnchor is TTwoCellAnchorCT) then
+    fOthers.Changed(aObject.Shape, TTwoCellAnchorCT(aAnchor));
+end;
+
+procedure TDrawingPlaces.Written;
+begin
+  if fOthers = nil then
+    Exit;
+  if fAfter = nil then
+    fAfter := TAxis.Create(fStore, fByRows);
+  fOthers.Write(fAfter, fByRows);
 end;
 
 function TCommentPlaces.Comments(aEdit: boolean): TCommentCTList;
@@ -534,19 +442,26 @@ begin
   Result := TFormulaReach.frSheets;
 end;
 
-procedure TVmlPlaces.FindPart;
+function TVmlPlaces.DrawnShapes: TArray<string>;
 begin
-  var sheet: TWorksheetE := fStore.Objects(False);
-  if sheet.IsPresent('LegacyDrawing') then
-    for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
-      if (relationship.Id = sheet.LegacyDrawing.Id) and (relationship.Id <> '') then
-        fPart := relationship.Part;
+  Result := nil;
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part, cDrawing) do
+  begin
+    var drawing: TWsDrE := fBook.Package.Part<TWsDrE>(relationship.Part);
+    if drawing <> nil then
+      for var kept: TXmliteUnknown in drawing.XmlUnknown do
+        for var wrapped: TWrappedAnchor in WrappedAnchors(kept.Xml) do
+        begin
+          Result := Result + [wrapped.Shape];
+          wrapped.Anchor.Free;
+        end;
+  end;
 end;
 
 procedure TVmlPlaces.ListFormulas;
 begin
   AddControls;
-  FindPart;
+  fPart := VmlPart(fBook, fStore);
   if fPart <> '' then
     AddControlShapes;
 end;
@@ -648,7 +563,7 @@ end;
 // told when any row or column from the note's cell to its box's end changes
 procedure TVmlPlaces.List;
 begin
-  FindPart;
+  fPart := VmlPart(fBook, fStore);
   if fPart = '' then
     Exit;
   var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
@@ -657,14 +572,16 @@ begin
     Refuse(Format('notes whose drawing does not read (%s)', [fPart]));
     Exit;
   end;
+  var drawn: TArray<string> := DrawnShapes;
   for var index: integer := 0 to drawing.XmlAny.Count - 1 do
   begin
     var item: TBasite := drawing.XmlAny[index];
     var cells: TArea;
     if NoteCells(item, cells) then
       AddWithLines(index, cells, TAreaRule.arPlain)
-    else if not (item is TShapelayoutE) and not (item is TShapetypeE) then
-      Refuse('shapes other than notes in the sheet''s VML drawing (Forms controls)' + cNotYet);
+    else if not (item is TShapelayoutE) and not (item is TShapetypeE) and
+      not ((item is TShapeE) and MatchStr(ShapeNumber(TShapeE(item)), drawn)) then
+      Refuse('shapes other than notes that the sheet''s VML drawing has alone or in a group (controls)' + cNotYet);
   end;
 end;
 
@@ -690,14 +607,10 @@ end;
 
 // a note's box with its cell, aBy rows or columns on, and measured again
 procedure TVmlPlaces.MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
-var
-  anchor: array[0 .. 7] of integer; // not an inline var: Delphi 10.3 takes no structured type there
 begin
   var data: TClientDataE := aShape.ClientData[0];
-  var text: string := string(data.Anchor[0]);
-  var numbers: TArray<string> := text.Split([',']);
-  for var k := 0 to High(anchor) do
-    anchor[k] := StrToIntDef(numbers[k].Trim, 0);
+  var anchor: TArray<integer>;
+  BoxNumbers(aShape, anchor);
   if aByRows then
     data.Row[0] := data.Row[0] + aBy
   else
@@ -707,31 +620,13 @@ begin
   var by: integer := Max(aBy, -anchor[first]); // never above the first row or column
   Inc(anchor[first], by);
   Inc(anchor[last], by);
-  var spaces: string := text.Substring(0, text.Length - text.TrimLeft.Length);
-  text := spaces + IntToStr(anchor[0]);
-  for var k := 1 to High(anchor) do
-    text := text + ', ' + IntToStr(anchor[k]);
-  data.Anchor[0] := text;
-  var boxStart: Int64 := BoxEdge(fAxis, anchor[first], anchor[first + 1]);
-  var boxEnd: Int64 := BoxEdge(fAxis, anchor[last], anchor[last + 1]);
-  var size: string := VmlLength(Max(boxEnd - boxStart, 0));
-  if aByRows then
-    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-top', VmlLength(boxStart)), 'height', size)
-  else
-    aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-left', VmlLength(boxStart)), 'width', size);
+  PlaceBox(aShape, anchor, aByRows, BoxEdge(fAxis, anchor[first], anchor[first + 1]), BoxEdge(fAxis, anchor[last], anchor[last + 1]));
 end;
 
 procedure TVmlPlaces.Written;
 begin
-  if not fRemoved then
-    Exit;
-  var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
-  NumberBoxes(drawing);
-  for var item: TBasite in drawing.XmlAny do
-    if item is TShapeE then
-      Exit;
-  fBook.Package.RemovePart(fStore.Part, fPart);
-  fStore.Objects(True).Clear('LegacyDrawing');
+  if fRemoved then
+    SettleVml(fBook, fStore);
 end;
 
 end.

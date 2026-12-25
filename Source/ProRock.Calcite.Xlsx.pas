@@ -35,10 +35,14 @@ const
   cWorksheetType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
 
 type
-  // Calcite's own: a sheet's VML drawing (its notes' boxes), whose <xml> root no schema has; the shapes come in XmlAny
+  // Calcite's own: a sheet's VML drawing, its shapes in XmlAny. TRAP: Excel knows them by their prefixes (v:shape), not by xmlns alone
   [TXmliteAnyElement]
+  [TXmliteAnyPrefixed]
   [TName('xml')]
-  TVmlDrawing = class(TXmlite);
+  TVmlDrawing = class(TXmlite)
+  protected
+    procedure DoBeforeSerialization; override;
+  end;
 
   // Calcite's own: a slicer's cache, Microsoft's part no schema here has; read only for the table it names
   [TName('slicerCacheDefinition')]
@@ -230,6 +234,17 @@ const
     stuvDoubleAccounting);
   cFontAspects = [asFontName, asFontSize, asFontColor, asBold, asItalic, asStrikethrough, asUnderline];
   cAlignmentAspects = [asHorizontalAlignment, asVerticalAlignment, asWrapText];
+
+procedure TVmlDrawing.DoBeforeSerialization;
+const
+  cPrefixes: array[0 .. 4] of array[0 .. 1] of string = (('xmlns:v', 'urn:schemas-microsoft-com:vml'),
+    ('xmlns:o', 'urn:schemas-microsoft-com:office:office'), ('xmlns:x', 'urn:schemas-microsoft-com:office:excel'),
+    ('xmlns:w10', 'urn:schemas-microsoft-com:office:word'), ('xmlns:pvml', 'urn:schemas-microsoft-com:office:powerpoint'));
+begin
+  inherited;
+  for var i := 0 to High(cPrefixes) do
+    XmlAttributes.AddOrSetValue(cPrefixes[i][0], cPrefixes[i][1]);
+end;
 
 procedure TMicrosoftPart.DoBeforeSerialization;
 begin

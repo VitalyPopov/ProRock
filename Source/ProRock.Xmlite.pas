@@ -492,6 +492,8 @@ type
   // the property holds the element's text content (XSD simpleContent: text and attributes, no child elements)
   TXmliteTextAttribute = class(TCustomAttribute);
   TXmliteAnyElementAttribute = class(TCustomAttribute);
+  // with it, on the class itself: they are written prefixed (v:shape), and the element's own XmlAttributes declare the prefixes
+  TXmliteAnyPrefixedAttribute = class(TCustomAttribute);
   TXmliteAnyAttributeAttribute = class(TCustomAttribute); // reserved: unknown attributes are kept in XmlAttributes
 
   TNamespaceAttribute = class(TCustomAttribute)
@@ -577,7 +579,7 @@ type
 
   TMetaBasiteXmlite = class(TMetaXmlite)
   private
-    fIsTXmlite, fProcessAnyElement, fProcessAnyAttribute, fOrdered, fMixed: boolean;
+    fIsTXmlite, fProcessAnyElement, fProcessAnyAttribute, fAnyPrefixed, fOrdered, fMixed: boolean;
     fAttributes: TDictObjectList<TUriedName, TPropertyData>;
     fElements: TDictObjectList<TUriedName, TProperty>;
     fSameName: TDictionary<TProperty, TProperty>; // the next element of the same XML name; nil while no name is declared twice
@@ -613,6 +615,7 @@ type
 
     property ProcessAnyElement: boolean read GetProcessAnyElement write fProcessAnyElement;
     property ProcessAnyAttribute: boolean read GetProcessAnyAttribute write fProcessAnyAttribute; // reserved
+    property AnyPrefixed: boolean read fAnyPrefixed; // [TXmliteAnyPrefixed]
     // [TOrdered], [TMixed] (inherited; mixed is ordered) - changeable at run time, for every object of the class
     property Ordered: boolean read fOrdered write fOrdered;
     property Mixed: boolean read fMixed write SetMixed;
@@ -1932,6 +1935,9 @@ begin
               if anyElement.Meta.Xmlite.Namespace = scope then
                 // the namespace in scope (wsse:UsernameToken in wsse:Security): unprefixed, declared by an ancestor
                 anyElement.ToXml(aWriter, anyElement.Meta.Xmlite.Name, scope, False)
+              else if Meta.Xmlite.AnyPrefixed then
+                anyElement.ToXml(aWriter, aWriter.Prefixed(anyElement.Meta.Xmlite.Namespace, anyElement.Meta.Xmlite.Name,
+                  anyElement.Meta.Xmlite.NamePrefixed), scope, False)
               else
                 // another namespace: declared as its default one, its unprefixed members then belong to it
                 anyElement.ToXml(aWriter, anyElement.Meta.Xmlite.Name, nil, True);
@@ -4700,6 +4706,9 @@ begin
     fProcessAnyElement := HasAnyElementAttribute(aMeta.ClassItself.ClassParent);
   if not fProcessAnyElement then
     fProcessAnyElement := HasAnyElementAttribute(aMeta.ClassItself, False);
+  if fProcessAnyElement then
+    for var attribute: TCustomAttribute in TMetaBank.RttiContext.GetType(aMeta.ClassItself.ClassInfo).GetAttributes do
+      fAnyPrefixed := fAnyPrefixed or (attribute.ClassType = TXmliteAnyPrefixedAttribute);
 
   var hasOrdered, hasMixed: boolean;
   ReadOrderAttributes(aMeta.ClassItself, hasOrdered, hasMixed);

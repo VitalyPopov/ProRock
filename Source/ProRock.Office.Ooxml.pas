@@ -71,13 +71,18 @@ type
     public
       destructor Destroy; override;
     end;
+    TPartName = record
+      Name: string; // as the package has it
+      Index: integer; // in the zip; -1: a new part
+    end;
   private
     fFileName: string;
     fError: string;
     fSource: TBytesStream;
     fZip: TZipFile; // over fSource; nil - nothing open
     fParts: TObjectDictionary<string, TPart>; // only the parts asked for
-    fRemoved: TList<string>; // left out on save
+    fNames: TDictionary<string, TPartName>; // of every part, by any case
+    fRemoved: TDictionary<string, boolean>; // left out on save, by any case
     fVersion: cardinal;
     fMainType: string; // what the main part's relationship type starts with: Transitional and Strict differ
     fProperties: TCoreProperties;
@@ -91,7 +96,9 @@ type
     function ReadXml(aXml: TXmlite; const aPart: string; const aBytes: TBytes; aLate: TPart = nil): boolean;
     function GetPartLazy(aClass: TXmliteClass): TArray<TXmliteClass>;
     procedure SetPartLazy(aClass: TXmliteClass; const aValue: TArray<TXmliteClass>);
+    procedure ListNames;
     function PartIndex(const aName: string): integer;
+    procedure TakePart(var aName: string; aXml: TXmlite);
     function FindPart(const aName: string): string;
     function GetPart(const aName: string; aClass: TXmliteClass; aEdit: boolean): TXmlite;
     function Changed: boolean;
@@ -148,7 +155,7 @@ type
 
 implementation
 
-uses System.IOUtils, System.DateUtils, System.Math,
+uses System.IOUtils, System.DateUtils, System.Math, System.Generics.Defaults,
   ProRock.Utility, ProRock.Xmlite.Schema.Relationships, ProRock.Xmlite.Schema.ContentTypes, ProRock.Xmlite.Schema.Dc.Terms;
 
 const
@@ -361,7 +368,8 @@ constructor TPackageOoxml.Create;
 begin
   inherited;
   fParts := TObjectDictionary<string, TPart>.Create([doOwnsValues]);
-  fRemoved := TList<string>.Create;
+  fNames := TDictionary<string, TPartName>.Create(TIStringComparer.Ordinal);
+  fRemoved := TDictionary<string, boolean>.Create(TIStringComparer.Ordinal);
   fProperties := TCoreProperties.Create;
   fProperties.fPackage := Self;
   fLazy := TDictionary<TXmliteClass, TArray<TXmliteClass>>.Create;
@@ -372,6 +380,7 @@ begin
   Close;
   fProperties.Free;
   fRemoved.Free;
+  fNames.Free;
   fParts.Free;
   fLazy.Free;
   inherited;
@@ -382,6 +391,7 @@ begin
   Inc(fVersion);
   fParts.Clear;
   fRemoved.Clear;
+  fNames.Clear;
   FreeAndNil(fZip);
   FreeAndNil(fSource);
   fFileName := '';
@@ -405,7 +415,10 @@ begin
   var parts: TObjectDictionary<string, TPart> := fParts;
   fParts := aOther.fParts;
   aOther.fParts := parts;
-  var removed: TList<string> := fRemoved;
+  var names: TDictionary<string, TPartName> := fNames;
+  fNames := aOther.fNames;
+  aOther.fNames := names;
+  var removed: TDictionary<string, boolean> := fRemoved;
   fRemoved := aOther.fRemoved;
   aOther.fRemoved := removed;
   var mainType: string := fMainType;
@@ -531,6 +544,7 @@ begin
         on EZipException do
           Exit(Fail('NotPackage', 'Not an Office file (not a zip package)'));
       end;
+      opened.ListNames;
       if opened.PartIndex('_rels/.rels') < 0 then
         Exit(Fail('NotPackage', 'Not an Office file: the package has no relationships (_rels/.rels)'));
       opened.fMainType := cTransitional;
@@ -553,16 +567,24 @@ begin
   end;
 end;
 
-// part names ignore case (OPC); Office's own match exactly
+// part names ignore case (OPC)
+procedure TPackageOoxml.ListNames;
+begin
+  for var i := 0 to fZip.FileCount - 1 do
+  begin
+    var item: TPartName;
+    item.Name := fZip.FileNames[i];
+    item.Index := i;
+    fNames.TryAdd(item.Name, item);
+  end;
+end;
+
 function TPackageOoxml.PartIndex(const aName: string): integer;
 begin
-  if fZip = nil then
-    Exit(-1);
-  Result := fZip.IndexOf(aName);
-  if Result < 0 then
-    for var i := 0 to fZip.FileCount - 1 do
-      if SameText(fZip.FileNames[i], aName) then
-        Exit(i);
+  Result := -1;
+  var found: TPartName;
+  if fNames.TryGetValue(aName, found) then
+    Result := found.Index;
 end;
 
 // the name as the package has it, new parts too; '' - none, or removed
@@ -572,21 +594,9 @@ begin
   var name: string := aName;
   if name.StartsWith('/') then
     name := name.Substring(1);
-  if fParts.ContainsKey(name) then
-    Result := name
-  else
-  begin
-    var index: integer := PartIndex(name);
-    if index >= 0 then
-      Result := fZip.FileNames[index]
-    else
-      for var key: string in fParts.Keys do
-        if SameText(key, name) then
-          Exit(key);
-  end;
-  for var removed: string in fRemoved do
-    if SameText(removed, Result) then
-      Exit('');
+  var found: TPartName;
+  if fNames.TryGetValue(name, found) and not fRemoved.ContainsKey(name) then
+    Result := found.Name;
 end;
 
 function TPackageOoxml.HasPart(const aName: string): boolean;
@@ -685,10 +695,12 @@ end;
 
 function TPackageOoxml.Relationships(const aPart, aType: string): TArray<TRelationshipOoxml>;
 begin
-  Result := [];
+  Result := nil;
   var relationships: TRelationshipsE := Part<TRelationshipsE>(RelationshipsPart(aPart));
   if relationships = nil then
     Exit;
+  SetLength(Result, relationships.Relationship.Count);
+  var count: integer := 0;
   for var relationship: TRelationshipE in relationships.Relationship do
     if aType.IsEmpty or string(relationship.&Type).EndsWith(aType) then
     begin
@@ -699,8 +711,31 @@ begin
       item.Part := '';
       if not relationship.IsPresent('TargetMode') or (relationship.TargetMode <> sttmExternal) then
         item.Part := FindPart(ResolveTarget(aPart, relationship.Target));
-      Result := Result + [item];
+      Result[count] := item;
+      Inc(count);
     end;
+  SetLength(Result, count);
+end;
+
+// a new part; a name removed before: it takes that part's place, written in its slot when the file has it
+procedure TPackageOoxml.TakePart(var aName: string; aXml: TXmlite);
+begin
+  var known: TPartName;
+  if not fNames.TryGetValue(aName, known) then
+  begin
+    known.Name := aName;
+    known.Index := -1;
+    fNames.Add(aName, known);
+  end;
+  aName := known.Name;
+  fRemoved.Remove(aName);
+  var part: TPart := TPart.Create;
+  part.fClass := TXmliteClass(aXml.ClassType);
+  part.fXml := aXml;
+  part.fExact := True;
+  part.fChanged := True;
+  part.fNew := known.Index < 0;
+  fParts.AddOrSetValue(aName, part);
 end;
 
 function TPackageOoxml.AddPart(const aFrom, aType, aTarget, aContentType: string; aXml: TXmlite; out aId: string): string;
@@ -716,34 +751,14 @@ begin
     aXml.Free;
     Exit('');
   end;
-  // a name removed before: the new part takes its place, written in the old one's slot when the file has it
-  for var i := fRemoved.Count - 1 downto 0 do
-    if SameText(fRemoved[i], Result) then
-    begin
-      Result := fRemoved[i];
-      fRemoved.Delete(i);
-      fParts.Remove(Result);
-    end;
-  var part: TPart := TPart.Create;
-  part.fClass := TXmliteClass(aXml.ClassType);
-  part.fXml := aXml;
-  part.fExact := True;
-  part.fChanged := True;
-  part.fNew := PartIndex(Result) < 0;
-  fParts.Add(Result, part);
+  TakePart(Result, aXml);
 
   var relationshipsName: string := RelationshipsPart(aFrom);
   var relationships: TRelationshipsE := EditPart<TRelationshipsE>(relationshipsName);
   if relationships = nil then
   begin
     relationships := TRelationshipsE.Create;
-    var added: TPart := TPart.Create;
-    added.fClass := TRelationshipsE;
-    added.fXml := relationships;
-    added.fExact := True;
-    added.fChanged := True;
-    added.fNew := True;
-    fParts.Add(relationshipsName, added);
+    TakePart(relationshipsName, relationships);
   end;
   var number: integer := 1;
   for var existing: TRelationshipE in relationships.Relationship do
@@ -780,10 +795,13 @@ begin
         types.Remove(types.Override[i]);
   var part: TPart;
   if fParts.TryGetValue(name, part) and part.fNew then
-    fParts.Remove(name)
+  begin
+    fParts.Remove(name);
+    fNames.Remove(name);
+  end
   else
   begin
-    fRemoved.Add(name);
+    fRemoved.Add(name, True);
     if part <> nil then
       part.fLeftOut := True;
   end;
@@ -911,7 +929,7 @@ begin
     for var i := 0 to fZip.FileCount - 1 do
     begin
       var name: string := fZip.FileNames[i];
-      if fRemoved.Contains(name) then
+      if fRemoved.ContainsKey(name) then
         Continue;
       var compression: TZipCompression := TZipCompression(fZip.FileInfo[i].CompressionMethod);
       var part: TPart;

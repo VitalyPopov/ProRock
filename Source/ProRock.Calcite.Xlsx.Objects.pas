@@ -375,8 +375,8 @@ const
     (Name: 'LegacyDrawingHF'; Why: ''),
     (Name: 'DrawingHF'; Why: ''),
     (Name: 'Picture'; Why: ''),
-    (Name: 'OleObjects'; Why: 'embedded objects'),
-    (Name: 'Controls'; Why: 'controls'),
+    (Name: 'OleObjects'; Why: ''), // with the drawing: TOtherAnchors
+    (Name: 'Controls'; Why: ''), // the same
     (Name: 'WebPublishItems'; Why: 'items published to the web'),
     (Name: 'TableParts'; Why: ''; Places: TTablePlaces),
     (Name: 'ExtLst'; Why: ''; Places: TExtensionPlaces));
@@ -461,7 +461,7 @@ const
     (Places: TCommentPlaces; Name: 'a note'; Acts: [TCellsAct.caMove, TCellsAct.caClear, TCellsAct.caSort]),
     (Places: TValidationPlaces; Name: 'a validation'; Acts: [TCellsAct.caMove]),
     // beside a table it stays when the table's lines move
-    (Places: TDrawingPlaces; Name: 'a picture or chart'; Acts: [TCellsAct.caSort]));
+    (Places: TDrawingPlaces; Name: 'a picture, chart or control'; Acts: [TCellsAct.caSort]));
 
 function TableParts(const aTable: TXlsxTable): TJoinedPart;
 begin
