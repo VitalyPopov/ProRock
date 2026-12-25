@@ -629,6 +629,7 @@ type
     function GetXlsx: TWorksheetXlsx;
     function FormatAt(aRow, aColumn: integer): TCellFormat;
     function TableNameAt(aRow, aColumn: integer): string;
+    function HasTable(const aTable: string): boolean;
     function HasTableColumn(const aTable, aColumn: string): boolean;
     function ReadFormula(aRow, aColumn: integer; const aFormula: string; out aText, aWhy, aUnknown: string): boolean;
     function CheckFormula(aRow, aColumn: integer; const aFormula: Variant; out aText: string): boolean;
@@ -1948,6 +1949,15 @@ begin
   Result := '';
 end;
 
+function TWorksheet.HasTable(const aTable: string): boolean;
+begin
+  for var index := 1 to fWorkbook.Worksheets.Count do
+    for var table: TXlsxTable in fWorkbook.Worksheets[index].fStore.Tables do
+      if table.Reads and AnsiSameText(table.Name, aTable) then
+        Exit(True);
+  Result := False;
+end;
+
 function TWorksheet.HasTableColumn(const aTable, aColumn: string): boolean;
 begin
   for var index := 1 to fWorkbook.Worksheets.Count do
@@ -1972,12 +1982,13 @@ begin
     aWhy := Format('%d characters, Excel''s formulas hold up to %d', [text.Length + 1, TUtility.cMaxFormula]);
     Exit(False);
   end;
-  Result := StoredFormula(text, aText, aWhy, aUnknown);
+  var names: boolean;
+  Result := StoredFormula(text, aText, aWhy, aUnknown, names);
   if not Result then
     aWhy := 'not a formula Excel reads: ' + aWhy
-  else if Pos('[', aText) > 0 then
+  else if names then
   begin
-    Result := StoredTables(aText, TableNameAt(aRow, aColumn), HasTableColumn, text, aWhy);
+    Result := StoredTables(aText, TableNameAt(aRow, aColumn), HasTable, HasTableColumn, text, aWhy);
     if Result then
       aText := text
     else

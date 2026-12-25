@@ -1380,8 +1380,9 @@ begin
     Exit(True); // no first cell: nothing the others could be read from
   var text: string := DecodeText(first.Cell.F.XmlValue);
   var checked, why, unknown: string;
+  var names: boolean;
   if not TArea.TryParse(first.Cell.F.Ref, area) or
-    not StoredFormula(text, checked, why, unknown) then
+    not StoredFormula(text, checked, why, unknown, names) then
     Exit(False);
   for var at: TGridCell in RowList(True).Cells(TArea.Make(area.Top, 1, area.Bottom, TUtility.cMaxColumn)) do
     if at.Cell.IsPresent('F') and (at.Cell.F.T = stcftShared) and (at.Cell.F.Si = aIndex) then

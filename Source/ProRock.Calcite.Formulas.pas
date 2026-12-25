@@ -6,8 +6,8 @@ interface
 
 uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
 
-// Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file
-function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string): boolean;
+// Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file; aNames: for StoredTables
+function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string; out aNames: boolean): boolean;
 
 type
   // what a sheet deleted does to a prefix: nothing, gone with it (#REF!), a 3-D one's end moved inward
@@ -127,10 +127,12 @@ function MovedCells(const aWas, aNow: string; const aMap: TFormulaMap; out aInde
 function ShownFormula(const aStored: string): string;
 
 type
+  TTableTest = reference to function(const aTable: string): boolean;
   TTableColumnTest = reference to function(const aTable, aColumn: string): boolean;
 
-// table references as a file holds them: [@Qty] is Sales[[#This Row],[Qty]], a nameless one takes aTable ('' - False, aWhy)
-function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
+// table references as a file holds them: Sales is Sales[], [@Qty] Sales[[#This Row],[Qty]], a nameless one takes aTable ('' - False, aWhy)
+function StoredTables(const aFormula, aTable: string; const aIsTable: TTableTest; const aIsColumn: TTableColumnTest;
+  out aResult, aWhy: string): boolean;
 
 implementation
 
@@ -1080,6 +1082,7 @@ type
   TFormulaGrammar = record
     Text: string;
     Why, Unknown: string;
+    Names: boolean; // a name or a table's columns met, not LET's or LAMBDA's own
     Output: TTextCopy;
     // what comes next: a value (at the start, after an operator, an opening bracket, a comma) or an operator
     ExpectValue: boolean;
@@ -1121,6 +1124,7 @@ begin
   Text := aFormula;
   Why := '';
   Unknown := '';
+  Names := False;
   Output.Start(aFormula);
   ExpectValue := True;
   Constant := False;
@@ -1483,8 +1487,13 @@ begin
       Result := Value(True, False);
     fkNumber, fkLogical, fkError:
       Result := Constants(aToken);
-    fkReference, fkTable:
+    fkReference:
       Result := Value(False, False);
+    fkTable:
+      begin
+        Names := True;
+        Result := Value(False, False);
+      end;
     fkName, fkFunction:
       begin
         var start: integer := aToken.Start;
@@ -1496,7 +1505,10 @@ begin
         else if aToken.Kind = fkFunction then
           Result := FunctionName(aToken)
         else
+        begin
+          Names := True;
           Result := Value(False, False);
+        end;
       end;
     fkOpen, fkClose, fkArrayOpen, fkArrayClose:
       Result := Bracket(aToken, wasCallable);
@@ -1524,7 +1536,7 @@ begin
   Result := True;
 end;
 
-function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string): boolean;
+function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string; out aNames: boolean): boolean;
 var
   scanner: TFormulaScanner;
   token: TFormulaToken;
@@ -1541,6 +1553,7 @@ begin
     Result := Result and grammar.Ended;
     aWhy := grammar.Why;
     aUnknown := grammar.Unknown;
+    aNames := grammar.Names;
     if Result then
       aResult := grammar.Output.Done
     else
@@ -2102,7 +2115,8 @@ begin
   end;
 end;
 
-function StoredTables(const aFormula, aTable: string; const aIsColumn: TTableColumnTest; out aResult, aWhy: string): boolean;
+function StoredTables(const aFormula, aTable: string; const aIsTable: TTableTest; const aIsColumn: TTableColumnTest;
+  out aResult, aWhy: string): boolean;
 var
   scanner: TFormulaScanner;
   token: TFormulaToken;
@@ -2110,8 +2124,6 @@ var
 begin
   aResult := aFormula;
   aWhy := '';
-  if Pos('[', aFormula) = 0 then
-    Exit(True);
   scanner := TFormulaScanner.Create(aFormula);
   output.Start(aFormula);
   try
@@ -2134,7 +2146,9 @@ begin
           output.Replace(token.Start, token.Finish, name + brackets)
         else if nameless then
           output.Replace(token.Start, token.Finish, name + Copy(aFormula, token.Start, token.Finish - token.Start));
-      end;
+      end
+      else if (token.Kind = fkName) and (token.Prefix = 0) and aIsTable(Copy(aFormula, token.Start, token.Finish - token.Start)) then
+        output.Replace(token.Finish, token.Finish, '[]');
     if scanner.Error = '' then
       aResult := output.Done;
     Result := True;
@@ -2155,6 +2169,9 @@ begin
     while scanner.Next(token) do
       if (token.Kind in [fkFunction, fkName]) and StartsWithWord(aStored, token.Start, token.Finish, cParameterPrefix) then
         output.Replace(token.Start, token.Start + cParameterPrefix.Length, '')
+      else if (token.Kind = fkTable) and (token.Prefix = 0) and (token.NameFinish > token.Start) and
+        (token.Finish - token.NameFinish = 2) then
+        output.Replace(token.NameFinish, token.Finish, '') // Sales[]
       else if token.Kind = fkFunction then
       begin // one of Excel's in upper case, without its prefixes; another as it is
         var start: integer := token.Start;
