@@ -602,7 +602,7 @@ end;
 function TXlsxRun.RenameTable(aSheet: TXlsxNamedSheet; const aTable, aColumn, aNow: string): string;
 begin
   fSheet := aSheet;
-  var names: TTableNames := TTableNames.Create;
+  var names: TRenames := TRenames.Create;
   try
     names.Rename(aTable, aColumn, aNow);
     StartUnmoved(TFormulaMap.TablesRenamed(aSheet.Name, names));

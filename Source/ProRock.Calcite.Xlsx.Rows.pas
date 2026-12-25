@@ -1220,7 +1220,7 @@ procedure TXlsxRows.ReadLosing(const aMap: TFormulaMap);
           Result := MayLose(now, now, aMap);
         end
         else
-          fLoose.Add(DecodeText(formula.Text), aMap);
+          fLoose.Add(fFormulas.Named(DecodeText(formula.Text)), aMap);
   end;
 
 begin

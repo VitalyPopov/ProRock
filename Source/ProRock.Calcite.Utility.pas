@@ -360,12 +360,12 @@ class function TUtility.QuotedSheet(const aName: string): string;
 begin
   var plain: boolean := (aName <> '') and (aName[1].IsLetter or (aName[1] = '_'));
   for var letter: Char in aName do
-    plain := plain and (letter.IsLetterOrDigit or CharInSet(letter, ['_', '.']));
+    plain := plain and (letter.IsLetter or CharInSet(letter, ['0' .. '9', '_', '.']));
   var row, column: integer;
   var rowFixed, columnFixed: boolean;
-  // like a cell (A1, XFD5) or R1C1's R, C2, R1C1
+  // like a cell (A1, XFD5), starting as R1C1's do (R, C2, R2D2), a logical value; a function's name is plain
   if plain and ((ReadReference(aName, row, column, rowFixed, columnFixed) = TReferenceKind.rkCell) or
-    TRegEx.IsMatch(aName, '^([Rr]\d*)?([Cc]\d*)?$')) then
+    TRegEx.IsMatch(aName, '^(R|C|RC|TRUE|FALSE)$|^(RC?|C)\d', [roIgnoreCase])) then
     plain := False;
   if plain then
     Result := aName

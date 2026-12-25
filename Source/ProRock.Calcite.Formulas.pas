@@ -16,12 +16,12 @@ type
   // a sheet by its name as a formula writes it, unquoted, in any case, '': the formula's own; nil: none of its lines moved
   TLinesOfSheet = function(const aSheet: string): TSheetMap of object;
 
-  // tables and columns of tables renamed: each one's name in the formulas asked, its name now
-  TTableNames = class
+  // tables and their columns, or sheets, renamed: each one's name in the formulas asked, its name now
+  TRenames = class
   private type
     TRenamed = class
       Was, Now: string; // the same: only columns of the table were renamed
-      Columns: TTableNames; // nil: none
+      Columns: TRenames; // nil: none
       destructor Destroy; override;
     end;
   private
@@ -31,7 +31,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
-    // the table aTable, or its column aColumn, by the names so far; two renames in a row are one, from the first name to the last
+    // the table (sheet) aTable, or its column aColumn, by the names so far; two renames in a row are one, from the first name to the last
     procedure Rename(const aTable, aColumn, aNow: string);
     // False: it has the name it had
     function Find(const aTable: string; out aNow: string): boolean;
@@ -57,7 +57,7 @@ type
     property Sheet: string read fSheet;
   end;
 
-  // a change as a formula's text takes it: lines of a sheet moved, a sheet deleted, tables gone or renamed; or all since the file
+  // a change as a formula's text takes it: lines of a sheet moved, a sheet or tables gone or renamed; or all since the file
   TFormulaMap = record
     Sheet: string; // whose rows or columns moved, or the one deleted
     Lines: TSheetMap; // its rows and columns, borrowed; nil: none moved
@@ -65,7 +65,8 @@ type
     Sheets: TArray<string>; // a sheet deleted: the worksheets in order, it among them (chart sheets end no 3-D range)
     // tables (Sales) and table columns (Sales[Q1]) gone: Excel writes #REF! for what names them
     GoneTables: TArray<string>;
-    Names: TTableNames; // tables and columns renamed, borrowed; nil: none
+    Names: TRenames; // tables and columns renamed, borrowed; nil: none
+    SheetNames: TRenames; // sheets renamed, borrowed; nil: none
     Cells: TTableCells; // a table that becomes cells, borrowed; nil: none
     Row: integer; // the formula's, for Cells
     InCell: boolean; // it is a cell's, for Cells
@@ -75,23 +76,26 @@ type
     class function Moved(const aSheet: string; aLines: TSheetMap; const aGoneTables: TArray<string> = nil): TFormulaMap; static;
     class function SheetDeleted(const aSheet: string; const aSheets: TArray<string>;
       const aGoneTables: TArray<string> = nil): TFormulaMap; static;
+    // aNames: aSheet's new name
+    class function SheetRenamed(const aSheet: string; aNames: TRenames): TFormulaMap; static;
     // tables of aSheet deleted with nothing moved
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
-    class function TablesRenamed(const aSheet: string; aNames: TTableNames): TFormulaMap; static;
+    class function TablesRenamed(const aSheet: string; aNames: TRenames): TFormulaMap; static;
     class function TableToCells(aCells: TTableCells): TFormulaMap; static;
-    // a formula as the file has it through every move since, on any sheet, and the tables' names now
-    class function SinceFile(const aLinesOf: TLinesOfSheet; aNames: TTableNames = nil): TFormulaMap; static;
+    // a formula as the file has it through every move since, on any sheet, and the names now; aLinesOf is asked by the file's
+    class function SinceFile(const aLinesOf: TLinesOfSheet; aNames: TRenames = nil; aSheetNames: TRenames = nil): TFormulaMap; static;
     // a sheet or tables are gone, renamed or cells now: a formula that names no cell may change too
     function ChangesNames: boolean;
     // what the references after a prefix go through, nil: they stay; aPrefix as written before its !, '' for none
     function LinesFor(const aPrefix: string): TSheetMap;
-    // a sheet deleted: what becomes of a prefix (as LinesFor takes it), aText the moved one (Data:Mid, 'A b:Last')
+    // a sheet deleted or renamed: what becomes of a prefix (as LinesFor takes it), aText the new one (Data:Mid, 'A b:Last')
     function PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
     // a reference through its sheet's lines: False for #REF!, aText '' when it stays as written
     function Map(aLines: TSheetMap; const aReference: TReference; out aText: string): boolean;
     // what becomes of Table[...] (aBrackets with its [ and ]), aText the whole new one
     function TableChange(const aTable, aBrackets: string; out aText: string): TPrefixChange;
   private
+    function RenamedPrefix(const aName: string; out aText: string): boolean;
     function TableGone(const aTable, aBrackets: string): boolean;
     function MovedEnds(aAxis: TBandMap; const aReference: TReference; var aEnd, aEnd2: integer; aFixed, aFixed2: boolean;
       aAcross, aAcross2: integer): boolean;
@@ -116,6 +120,7 @@ type
   private
     fFound, fByRows: boolean;
     fSheet: string;
+    fLines: TSheetMap; // that sheet's: two sheets may have taken each other's names since
     fAcrossFirst, fAcrossLast: integer; // the table's, across the lines deleted
     fSpans: TList<TSpan>;
   public
@@ -125,6 +130,7 @@ type
     procedure Clear;
     // for the table of aMap's change, aLines: its sheet's since the file; False: Add each formula first
     function Found(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
+    // aFormula: by the names now (TWaitingFormulas.Named)
     procedure Add(const aFormula: string; const aMap: TFormulaMap);
     // False: the change takes none of them for sure
     function MayGo(const aMap: TFormulaMap; aLines: TSheetMap): boolean;
@@ -135,26 +141,30 @@ type
   private
     fLinesOf: TLinesOfSheet;
     fOwn: TSheetMap;
-    fNames: TTableNames; // nil: no table, no column was renamed
+    fNames: TRenames; // nil: no table, no column was renamed
+    fSheetNames: TRenames; // nil: no sheet was
     fMoved: boolean;
     fChange: integer;
+    function LinesInFile(const aSheet: string): TSheetMap;
   public
     destructor Destroy; override;
-    // a sheet's lines since the file, '' the asking formula's own
+    // a sheet's lines since the file, by its name now, '' the asking formula's own
     function LinesFor(const aSheet: string): TSheetMap;
     // a formula of the file, on a sheet of aOwn's lines, as it is now
     function Now(const aText: string; aOwn: TSheetMap): string;
-    // the same with the tables' names alone: what a sheet or tables gone are looked for in
+    // the same with the names alone, the sheets' and the tables': where one is looked for by its name now
     function Named(const aText: string): string;
     // a sheet's lines moved
     procedure Taken;
     // a table, or its column aColumn
     procedure TableRenamed(const aTable, aColumn, aNow: string);
+    // LinesOf is asked for it by the new name from then on
+    procedure SheetRenamed(const aSheet, aNow: string);
     // a change is over, whether its lines moved or not
     procedure Close;
     // the worksheet's lines by its name
     property LinesOf: TLinesOfSheet write fLinesOf;
-    // lines moved or a table or a column was renamed since the file
+    // lines moved or a sheet, a table or a column was renamed since the file
     property Moved: boolean read fMoved;
     // what a sheet listed its formulas for: another number once lines moved or the change is over
     property Change: integer read fChange;
@@ -1640,27 +1650,27 @@ begin
     Result := '[' + Result + ']';
 end;
 
-{ TTableNames }
+{ TRenames }
 
-destructor TTableNames.TRenamed.Destroy;
+destructor TRenames.TRenamed.Destroy;
 begin
   Columns.Free;
   inherited;
 end;
 
-constructor TTableNames.Create;
+constructor TRenames.Create;
 begin
   inherited;
   fNames := TObjectDictionary<string, TRenamed>.Create([doOwnsValues], TIStringComparer.Ordinal);
 end;
 
-destructor TTableNames.Destroy;
+destructor TRenames.Destroy;
 begin
   fNames.Free;
   inherited;
 end;
 
-function TTableNames.Add(const aWas, aNow: string): TRenamed;
+function TRenames.Add(const aWas, aNow: string): TRenamed;
 begin
   Result := TRenamed.Create;
   Result.Was := aWas;
@@ -1668,7 +1678,7 @@ begin
   fNames.Add(aWas, Result);
 end;
 
-procedure TTableNames.Take(const aWas, aNow: string);
+procedure TRenames.Take(const aWas, aNow: string);
 begin
   var known: boolean := False;
   for var item: TRenamed in fNames.Values do
@@ -1681,7 +1691,7 @@ begin
     Add(aWas, aNow);
 end;
 
-procedure TTableNames.Rename(const aTable, aColumn, aNow: string);
+procedure TRenames.Rename(const aTable, aColumn, aNow: string);
 begin
   if aColumn = '' then
   begin
@@ -1694,12 +1704,12 @@ begin
     if AnsiSameText(item.Now, aTable) then
     begin
       if item.Columns = nil then
-        item.Columns := TTableNames.Create;
+        item.Columns := TRenames.Create;
       item.Columns.Take(aColumn, aNow);
     end;
 end;
 
-function TTableNames.Find(const aTable: string; out aNow: string): boolean;
+function TRenames.Find(const aTable: string; out aNow: string): boolean;
 begin
   var item: TRenamed;
   Result := fNames.TryGetValue(aTable, item) and (item.Now <> item.Was);
@@ -1708,7 +1718,7 @@ begin
 end;
 
 // aBrackets with its columns' names now
-function RenamedBrackets(const aBrackets: string; aColumns: TTableNames): string;
+function RenamedBrackets(const aBrackets: string; aColumns: TRenames): string;
 begin
   Result := aBrackets;
   var columns: TArray<TNamedColumn> := TUtility.TableColumns(aBrackets);
@@ -1728,7 +1738,7 @@ begin
   end;
 end;
 
-function TTableNames.Change(const aTable, aBrackets: string; out aText: string): boolean;
+function TRenames.Change(const aTable, aBrackets: string; out aText: string): boolean;
 begin
   var item: TRenamed;
   if not fNames.TryGetValue(aTable, item) then
@@ -1743,7 +1753,7 @@ begin
   Result := aText <> aTable + aBrackets;
 end;
 
-function TTableNames.MayBeIn(const aText: string): boolean;
+function TRenames.MayBeIn(const aText: string): boolean;
 begin
   Result := False;
   for var name: string in fNames.Keys do
@@ -1855,12 +1865,18 @@ begin
   Result.Sheets := aSheets;
 end;
 
+class function TFormulaMap.SheetRenamed(const aSheet: string; aNames: TRenames): TFormulaMap;
+begin
+  Result := Moved(aSheet, nil);
+  Result.SheetNames := aNames;
+end;
+
 class function TFormulaMap.TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap;
 begin
   Result := Moved(aSheet, nil, aTables);
 end;
 
-class function TFormulaMap.TablesRenamed(const aSheet: string; aNames: TTableNames): TFormulaMap;
+class function TFormulaMap.TablesRenamed(const aSheet: string; aNames: TRenames): TFormulaMap;
 begin
   Result := Moved(aSheet, nil);
   Result.Names := aNames;
@@ -1874,7 +1890,7 @@ end;
 
 function TFormulaMap.ChangesNames: boolean;
 begin
-  Result := SheetGone or (GoneTables <> nil) or (Names <> nil) or (Cells <> nil);
+  Result := SheetGone or (SheetNames <> nil) or (GoneTables <> nil) or (Names <> nil) or (Cells <> nil);
 end;
 
 // a prefix's sheet names, its quotes undone
@@ -1885,11 +1901,12 @@ begin
     Result := Copy(Result, 2, Result.Length - 2).Replace('''''', '''');
 end;
 
-class function TFormulaMap.SinceFile(const aLinesOf: TLinesOfSheet; aNames: TTableNames): TFormulaMap;
+class function TFormulaMap.SinceFile(const aLinesOf: TLinesOfSheet; aNames, aSheetNames: TRenames): TFormulaMap;
 begin
   Result := Default(TFormulaMap);
   Result.LinesOf := aLinesOf;
   Result.Names := aNames;
+  Result.SheetNames := aSheetNames;
 end;
 
 function TFormulaMap.LinesFor(const aPrefix: string): TSheetMap;
@@ -1912,6 +1929,40 @@ begin
     Result := Lines;
 end;
 
+// the names of one sheet or a 3-D range's two as a formula writes them before the !
+function PrefixText(const aFirst, aLast: string): string;
+begin
+  if AnsiSameText(aFirst, aLast) then
+    Result := TUtility.QuotedSheet(aFirst)
+  else if (TUtility.QuotedSheet(aFirst) = aFirst) and (TUtility.QuotedSheet(aLast) = aLast) then
+    Result := aFirst + ':' + aLast
+  else
+    Result := '''' + (aFirst + ':' + aLast).Replace('''', '''''') + '''';
+end;
+
+// aName: a prefix's sheet or 3-D range, unquoted; False: none of them was renamed
+function TFormulaMap.RenamedPrefix(const aName: string; out aText: string): boolean;
+begin
+  var first, last: string;
+  var colon: integer := aName.IndexOf(':');
+  if colon < 0 then
+  begin
+    Result := SheetNames.Find(aName, first);
+    if Result then
+      aText := TUtility.QuotedSheet(first);
+    Exit;
+  end;
+  var changed: boolean := SheetNames.Find(aName.Substring(0, colon), first);
+  if not changed then
+    first := aName.Substring(0, colon);
+  Result := SheetNames.Find(aName.Substring(colon + 1), last);
+  if not Result then
+    last := aName.Substring(colon + 1);
+  Result := Result or changed;
+  if Result then
+    aText := PrefixText(first, last);
+end;
+
 function TFormulaMap.PrefixChange(const aPrefix: string; out aText: string): TPrefixChange;
 
   function IndexOf(const aName: string): integer;
@@ -1925,11 +1976,17 @@ function TFormulaMap.PrefixChange(const aPrefix: string; out aText: string): TPr
 begin
   aText := '';
   Result := pcSame;
-  if not SheetGone or (aPrefix = '') then
+  if not SheetGone and (SheetNames = nil) or (aPrefix = '') then
     Exit;
   var name: string := UnquotedPrefix(aPrefix);
   if name.StartsWith('[') then // another workbook's
     Exit;
+  if SheetNames <> nil then
+  begin
+    if RenamedPrefix(name, aText) then
+      Result := pcMoved;
+    Exit;
+  end;
   var colon: integer := name.IndexOf(':');
   if colon < 0 then
   begin
@@ -1950,12 +2007,7 @@ begin
   else
     Dec(last, step);
   Result := pcMoved;
-  if first = last then
-    aText := TUtility.QuotedSheet(Sheets[first])
-  else if (TUtility.QuotedSheet(Sheets[first]) = Sheets[first]) and (TUtility.QuotedSheet(Sheets[last]) = Sheets[last]) then
-    aText := Sheets[first] + ':' + Sheets[last]
-  else
-    aText := '''' + (Sheets[first] + ':' + Sheets[last]).Replace('''', '''''') + '''';
+  aText := PrefixText(Sheets[first], Sheets[last]);
 end;
 
 function TFormulaMap.TableGone(const aTable, aBrackets: string): boolean;
@@ -2311,13 +2363,15 @@ begin
   // the file's own lines of the table, First after Last: all are new
   first := across.Below(first);
   last := across.Source(last);
-  Result := fFound and (fByRows = change.ByRows) and (fAcrossFirst = first) and (fAcrossLast = last) and (fSheet = aMap.Sheet);
+  Result := fFound and (fByRows = change.ByRows) and (fAcrossFirst = first) and (fAcrossLast = last) and (fSheet = aMap.Sheet) and
+    (fLines = aLines);
   if Result then
     Exit;
   Clear;
   fFound := True;
   fByRows := change.ByRows;
   fSheet := aMap.Sheet;
+  fLines := aLines;
   fAcrossFirst := first;
   fAcrossLast := last;
 end;
@@ -2369,6 +2423,7 @@ end;
 
 destructor TWaitingFormulas.Destroy;
 begin
+  fSheetNames.Free;
   fNames.Free;
   inherited;
 end;
@@ -2381,30 +2436,48 @@ begin
     Result := fLinesOf(aSheet);
 end;
 
+// TRAP: a formula of the file names a sheet as the file does, LinesOf takes its name now
+function TWaitingFormulas.LinesInFile(const aSheet: string): TSheetMap;
+begin
+  var now: string;
+  if (fSheetNames <> nil) and fSheetNames.Find(aSheet, now) then
+    Result := LinesFor(now)
+  else
+    Result := LinesFor(aSheet);
+end;
+
 function TWaitingFormulas.Now(const aText: string; aOwn: TSheetMap): string;
 begin
   if not fMoved then
     Exit(aText);
   fOwn := aOwn;
   var shifted: TShiftedFormula;
-  ShiftFormula(aText, TFormulaMap.SinceFile(LinesFor, fNames), shifted);
+  ShiftFormula(aText, TFormulaMap.SinceFile(LinesInFile, fNames, fSheetNames), shifted);
   Result := shifted.Text;
 end;
 
 function TWaitingFormulas.Named(const aText: string): string;
 begin
-  if fNames = nil then
+  if (fNames = nil) and (fSheetNames = nil) then
     Exit(aText);
   var shifted: TShiftedFormula;
-  ShiftFormula(aText, TFormulaMap.SinceFile(nil, fNames), shifted);
+  ShiftFormula(aText, TFormulaMap.SinceFile(nil, fNames, fSheetNames), shifted);
   Result := shifted.Text;
 end;
 
 procedure TWaitingFormulas.TableRenamed(const aTable, aColumn, aNow: string);
 begin
   if fNames = nil then
-    fNames := TTableNames.Create;
+    fNames := TRenames.Create;
   fNames.Rename(aTable, aColumn, aNow);
+  Taken;
+end;
+
+procedure TWaitingFormulas.SheetRenamed(const aSheet, aNow: string);
+begin
+  if fSheetNames = nil then
+    fSheetNames := TRenames.Create;
+  fSheetNames.Rename(aSheet, '', aNow);
   Taken;
 end;
 
