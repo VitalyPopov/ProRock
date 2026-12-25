@@ -131,6 +131,7 @@ type
     fOwner: TObject;
     fItem: integer;
     fWas, fNow: string;
+    fTextRow: integer;
     fMap: TFormulaMap;
     fNamesCell: boolean;
     fLost: string; // a table's own delete takes it, a reference not the table's
@@ -198,8 +199,8 @@ type
     procedure AddTable(aItem: integer; const aTable: TJoinedPart);
     // a range over aTable's data; aWide: over all its columns
     procedure AddInTable(aItem: integer; const aAddress: string; const aTable: TJoinedPart; aWide: boolean);
-    // a formula without its =, as Excel reads it; '' is none
-    procedure AddFormula(aOwner: TObject; aItem: integer; const aText: string);
+    // a formula without its =, as Excel reads it; '' is none; aRow: the row its relative references count from
+    procedure AddFormula(aOwner: TObject; aItem: integer; const aText: string; aRow: integer = 1);
     // the same for one that goes with its cell; aRef: the area it fills, '' none
     procedure AddCellFormula(aOwner: TObject; aItem: integer; const aText: string; aRow, aColumn: integer; const aRef: string);
     // the listed ones in their order
@@ -298,7 +299,7 @@ type
 
 implementation
 
-uses System.SysUtils, System.Math, System.Generics.Defaults;
+uses System.SysUtils, System.StrUtils, System.Math, System.Generics.Defaults;
 
 { TPlace }
 
@@ -677,12 +678,13 @@ begin
   aPlace.fNow := aText;
 end;
 
-procedure TPlaces.AddFormula(aOwner: TObject; aItem: integer; const aText: string);
+procedure TPlaces.AddFormula(aOwner: TObject; aItem: integer; const aText: string; aRow: integer);
 begin
   if aText = '' then
     Exit;
   var place: TFormulaPlace := TFormulaPlace.Create;
   PutFormula(place, aOwner, aItem, aText);
+  place.fTextRow := aRow;
   fFormulas.Add(place);
 end;
 
@@ -692,6 +694,7 @@ begin
     Exit;
   var place: TCellFormulaPlace := TCellFormulaPlace.Create;
   PutFormula(place, aOwner, aItem, aText);
+  place.fTextRow := aRow;
   place.fRow := aRow;
   place.fColumn := aColumn;
   place.fRowNow := aRow;
@@ -850,9 +853,19 @@ end;
 function TFormulaPlace.Move(const aMap: TFormulaMap; out aWhy: string): boolean;
 begin
   var shifted: TShiftedFormula;
-  Result := ShiftFormula(fWas, aMap, shifted);
+  if aMap.Cells <> nil then
+  begin
+    var mine: TFormulaMap := aMap;
+    mine.Row := fTextRow;
+    mine.InCell := Self is TCellFormulaPlace;
+    Result := ShiftFormula(fWas, mine, shifted);
+  end
+  else
+    Result := ShiftFormula(fWas, aMap, shifted);
   fNamesCell := shifted.NamesCell;
   aWhy := shifted.Why;
+  if not Result and (aMap.Cells <> nil) then
+    Exit(not AnsiContainsText(fWas, aMap.Cells.Name));
   if not Result and (aMap.Names <> nil) then
     Exit(not aMap.Names.MayBeIn(fWas));
   if not Result then

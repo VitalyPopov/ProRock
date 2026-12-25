@@ -554,6 +554,8 @@ type
   public
     // Excel's Delete of a table: the table gone and its cells cleared, their formats too; a formula naming it shows #REF!
     procedure Delete;
+    // Excel's Convert to Range: the cells stay, the table is gone, Sales[Amount] in a formula is Data!$B$2:$B$9 then
+    procedure ConvertToRange;
     // Excel's sort of the rows: Sort(['Due', 'Invoice']) or by numbers, Sort([1, 4]); orders: Sort(['Amount'], [soDescending]).
     // One that cannot be done (no such column, a merged area in the rows...) is a warning, the rows stay as they are
     procedure Sort(const aColumns: array of string); overload;
@@ -3386,6 +3388,21 @@ begin
   if table.DataBottom = table.Area.Bottom then
     raise EInvalidOpException.CreateFmt('The table "%s" shows no totals row', [table.Name]);
   Result := fSheet.MakeRange(table.DataBottom + 1, table.Area.Left, table.Area.Bottom, table.Area.Right);
+end;
+
+procedure TTable.ConvertToRange;
+begin
+  var shown: string := fSheet.TableOf(fId).Name;
+  var why: string;
+  var mine: TXlsxNamedSheet;
+  var run: TXlsxRun := RunOf(fSheet, mine);
+  try
+    why := TXlsxTables.ConvertToRange(run, mine, fId);
+  finally
+    run.Free;
+  end;
+  if why <> '' then
+    fSheet.RefuseChange('TableConvert', Format('Table %s of %s not converted: %s', [shown, fSheet.fName, why]));
 end;
 
 procedure TTable.Delete;

@@ -28,6 +28,7 @@ const
   cComments = '/comments';
   cThreadedComment = '/threadedComment';
   cSlicer = '/slicer';
+  cSlicerCache = '/slicerCache';
   cTimeline = '/timeline';
   cContentTypes = '[Content_Types].xml';
   cSharedStringsType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml';
@@ -38,6 +39,10 @@ type
   [TXmliteAnyElement]
   [TName('xml')]
   TVmlDrawing = class(TXmlite);
+
+  // Calcite's own: a slicer's cache, Microsoft's part no schema here has; read only for the table it names
+  [TName('slicerCacheDefinition')]
+  TSlicerCache = class(TXmlite);
 
   // a worksheet of workbook.xml as Load found it
   TXlsxSheetEntry = record

@@ -59,6 +59,8 @@ type
     function DeleteSheet(aSheet: TXlsxNamedSheet; const aSheets: TArray<string>): string;
     // tables of aSheet deleted, nothing moved: a formula naming them gets #REF!; why when refused
     function DropTables(aSheet: TXlsxNamedSheet; const aTables: TArray<string>): string;
+    // what names the table aCells tells its cells; the table is the caller's. Why when refused
+    function TableToCells(aSheet: TXlsxNamedSheet; aCells: TTableCells): string;
     // the table aTable of aSheet, or its column aColumn, is aNow in all that names it; its part is the caller's. Why when refused
     function RenameTable(aSheet: TXlsxNamedSheet; const aTable, aColumn, aNow: string): string;
   end;
@@ -388,7 +390,7 @@ begin
   Result := fPlaces.Start;
 end;
 
-// tables gone or renamed: of what lists its formulas on every sheet, the changed one too; charts and extensions name cells, no table
+// tables gone, renamed or cells now: of what lists its formulas on every sheet; charts and extensions name cells, no table
 procedure TXlsxRun.StartUnmoved(const aMap: TFormulaMap);
 begin
   fPlaces := TPlacesRun.CreateUnmoved(aMap);
@@ -400,7 +402,7 @@ begin
   if aMap.SheetGone then
     AddBooks(True);
   AddNames(aMap.SheetGone);
-  if aMap.Names <> nil then
+  if (aMap.Names <> nil) or (aMap.Cells <> nil) then
     fPlaces.AddFormulas(TXlsxKinds.PivotSources.Create(fBook, fSheet), '');
   fPlaces.Start;
 end;
@@ -574,6 +576,23 @@ begin
       Exit;
     fPlaces.Apply;
     Changed;
+  finally
+    Close;
+  end;
+end;
+
+// no value changes: nothing is calculated anew; the formulas name the sheet now, so it keeps its name
+function TXlsxRun.TableToCells(aSheet: TXlsxNamedSheet; aCells: TTableCells): string;
+begin
+  fSheet := aSheet;
+  try
+    StartUnmoved(TFormulaMap.TableToCells(aCells));
+    Result := fPlaces.Refusal;
+    if Result <> '' then
+      Exit;
+    fPlaces.Apply;
+    ForgetFound;
+    fBook.FormulaChanged;
   finally
     Close;
   end;

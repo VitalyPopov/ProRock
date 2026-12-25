@@ -41,6 +41,22 @@ type
     function MayBeIn(const aText: string): boolean;
   end;
 
+  // a table that becomes plain cells: the addresses its references stand for
+  TTableCells = class
+  private
+    fName, fSheet: string;
+    fParts: TJoinedPart;
+    fColumns: TArray<string>;
+    function ColumnOf(const aName: string): integer;
+  public
+    // aParts: where the table stands, a header or totals row not shown is none; aColumns: its columns' names in order
+    constructor Create(const aSheet, aName: string; const aParts: TJoinedPart; const aColumns: TArray<string>);
+    // what Table[...] is, #REF! for no such column or row; aRow: the formula's for [@...], aInCell: a cell's, #VALUE! off the data rows
+    function Text(const aBrackets: string; aRow: integer; aInCell: boolean): string;
+    property Name: string read fName;
+    property Sheet: string read fSheet;
+  end;
+
   // a change as a formula's text takes it: lines of a sheet moved, a sheet deleted, tables gone or renamed; or all since the file
   TFormulaMap = record
     Sheet: string; // whose rows or columns moved, or the one deleted
@@ -50,6 +66,9 @@ type
     // tables (Sales) and table columns (Sales[Q1]) gone: Excel writes #REF! for what names them
     GoneTables: TArray<string>;
     Names: TTableNames; // tables and columns renamed, borrowed; nil: none
+    Cells: TTableCells; // a table that becomes cells, borrowed; nil: none
+    Row: integer; // the formula's, for Cells
+    InCell: boolean; // it is a cell's, for Cells
     OnSheet: boolean; // a reference without a sheet's name is on Sheet: the formula is there
     InName: boolean; // the formula is a defined name's
     LinesOf: TLinesOfSheet; // every sheet's moves since the file; Sheet and Lines tell nothing then
@@ -59,9 +78,10 @@ type
     // tables of aSheet deleted with nothing moved
     class function TablesDeleted(const aSheet: string; const aTables: TArray<string>): TFormulaMap; static;
     class function TablesRenamed(const aSheet: string; aNames: TTableNames): TFormulaMap; static;
+    class function TableToCells(aCells: TTableCells): TFormulaMap; static;
     // a formula as the file has it through every move since, on any sheet, and the tables' names now
     class function SinceFile(const aLinesOf: TLinesOfSheet; aNames: TTableNames = nil): TFormulaMap; static;
-    // a sheet or tables are gone or renamed: a formula that names no cell may change too
+    // a sheet or tables are gone, renamed or cells now: a formula that names no cell may change too
     function ChangesNames: boolean;
     // what the references after a prefix go through, nil: they stay; aPrefix as written before its !, '' for none
     function LinesFor(const aPrefix: string): TSheetMap;
@@ -1730,6 +1750,94 @@ begin
     Result := Result or AnsiContainsText(aText, name);
 end;
 
+{ TTableCells }
+
+constructor TTableCells.Create(const aSheet, aName: string; const aParts: TJoinedPart; const aColumns: TArray<string>);
+begin
+  inherited Create;
+  fSheet := aSheet;
+  fName := aName;
+  fParts := aParts;
+  fColumns := aColumns;
+end;
+
+// on the sheet, 0: none
+function TTableCells.ColumnOf(const aName: string): integer;
+begin
+  for var index: integer := 0 to High(fColumns) do
+    if AnsiSameText(fColumns[index], aName) then
+      Exit(fParts.Left + index);
+  Result := 0;
+end;
+
+function TTableCells.Text(const aBrackets: string; aRow: integer; aInCell: boolean): string;
+const
+  cReference = '#REF!';
+var
+  top, bottom: integer;
+
+  // Excel takes the parts named together from the first to the last
+  procedure Take(aTop, aBottom: integer);
+  begin
+    if aTop > aBottom then
+      Exit;
+    top := Min(top, aTop);
+    bottom := Max(bottom, aBottom);
+  end;
+
+begin
+  top := MaxInt;
+  bottom := 0;
+  var left: integer := MaxInt;
+  var right: integer := 0;
+  var thisRow: boolean := aBrackets.StartsWith('[@');
+  var data: boolean := False;
+  var parts: boolean := False;
+  for var item: TNamedColumn in TUtility.TableItems(aBrackets) do
+    if not item.Keyword then
+    begin
+      var column: integer := ColumnOf(item.Name);
+      if column = 0 then
+        Exit(cReference);
+      left := Min(left, column);
+      right := Max(right, column);
+    end
+    else if SameText(item.Name, '#This Row') then
+      thisRow := True
+    else
+    begin
+      parts := True;
+      var all: boolean := SameText(item.Name, '#All');
+      data := data or all or SameText(item.Name, '#Data');
+      if all or SameText(item.Name, '#Headers') then
+        Take(fParts.Top, fParts.DataTop - 1);
+      if all or SameText(item.Name, '#Totals') then
+        Take(fParts.DataBottom + 1, fParts.Bottom);
+    end;
+  if right = 0 then
+  begin
+    left := fParts.Left;
+    right := fParts.Right;
+  end;
+  if thisRow then
+  begin
+    if aInCell and ((aRow < fParts.DataTop) or (aRow > fParts.DataBottom)) then
+      Exit('#VALUE!');
+    top := aRow;
+    bottom := aRow;
+  end
+  else if data or not parts then
+    Take(fParts.DataTop, fParts.DataBottom);
+  if bottom = 0 then
+    Exit(cReference);
+  var first, last: string;
+  TUtility.MoveReference(TReferenceKind.rkCell, top, left, not thisRow, True, 0, 0, first);
+  TUtility.MoveReference(TReferenceKind.rkCell, bottom, right, not thisRow, True, 0, 0, last);
+  Result := TUtility.QuotedSheet(fSheet) + '!' + first;
+  if (first <> last) or not thisRow and (data or not parts) then // the data rows as a range, one row alone too
+    Result := Result + ':' + last;
+end;
+
 { TFormulaMap }
 
 class function TFormulaMap.Moved(const aSheet: string; aLines: TSheetMap; const aGoneTables: TArray<string>): TFormulaMap;
@@ -1758,9 +1866,15 @@ begin
   Result.Names := aNames;
 end;
 
+class function TFormulaMap.TableToCells(aCells: TTableCells): TFormulaMap;
+begin
+  Result := Moved(aCells.Sheet, nil);
+  Result.Cells := aCells;
+end;
+
 function TFormulaMap.ChangesNames: boolean;
 begin
-  Result := SheetGone or (GoneTables <> nil) or (Names <> nil);
+  Result := SheetGone or (GoneTables <> nil) or (Names <> nil) or (Cells <> nil);
 end;
 
 // a prefix's sheet names, its quotes undone
@@ -1874,7 +1988,12 @@ begin
   if TableGone(aTable, aBrackets) then
     Result := TPrefixChange.pcGone
   else if (Names <> nil) and Names.Change(aTable, aBrackets, aText) then
+    Result := TPrefixChange.pcMoved
+  else if (Cells <> nil) and AnsiSameText(aTable, Cells.Name) then
+  begin
+    aText := Cells.Text(aBrackets, Row, InCell);
     Result := TPrefixChange.pcMoved;
+  end;
 end;
 
 // one end of a reference as written, with its kind's parts

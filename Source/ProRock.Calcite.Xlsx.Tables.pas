@@ -21,6 +21,8 @@ type
       out aWhy: string): integer; static;
     // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
+    // the table gone, its cells as they are; what names it gets their addresses. Why when refused, nothing changed then
+    class function ConvertToRange(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
     // named aName in its part and in all that names it. Why when refused, nothing changed then
     class function Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string; static;
     // the same for the column with id aColumn, its header cell too
@@ -59,7 +61,8 @@ type
 
 implementation
 
-uses System.SysUtils, System.Character, System.Math, System.Generics.Collections, System.Generics.Defaults, ProRock.Xmlite,
+uses System.SysUtils, System.RegularExpressions, System.Character, System.Math, System.Generics.Collections,
+  System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml,
   ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
 
 const
@@ -393,6 +396,21 @@ begin
     Result := Format('the table''s cells hold %s: Excel clears it with them, Calcite does not yet', [Result]);
 end;
 
+// Excel takes a table's slicers with it, Calcite cannot yet: left behind they make Excel repair the file; '' when there is none
+function SlicerBlocker(aBook: TXlsxBook; const aTable: TXlsxTable): string;
+begin
+  Result := '';
+  for var relationship: TRelationshipOoxml in aBook.Package.Relationships(aBook.WorkbookPart, cSlicerCache) do
+  begin
+    var cache: TSlicerCache := aBook.Package.Part<TSlicerCache>(relationship.Part);
+    if cache = nil then
+      Exit(Format('a slicer that does not read (%s)', [relationship.Part]));
+    for var index: integer := 0 to cache.XmlUnknown.Count - 1 do
+      if TRegEx.IsMatch(cache.XmlUnknown[index].Xml, Format('tableSlicerCache\s[^>]*\btableId\s*=\s*["'']%d["'']', [aTable.Id])) then
+        Exit('it has a slicer: Excel removes it with the table, Calcite does not yet');
+  end;
+end;
+
 // the area's cells as Excel's Clear leaves them: no value, the default format
 procedure ClearCells(aStore: TXlsxSheet; const aArea: TArea);
 begin
@@ -419,7 +437,9 @@ begin
   var found: TXlsxTable;
   if not store.FindTable(aId, False, found) then
     Exit(cGone);
-  Result := ClearBlocker(aRun, aSheet, found.Area);
+  Result := SlicerBlocker(aRun.Book, found);
+  if Result = '' then
+    Result := ClearBlocker(aRun, aSheet, found.Area);
   if Result <> '' then
     Exit;
   Result := aRun.DropTables(aSheet, [found.Name]);
@@ -427,6 +447,32 @@ begin
     Exit;
   store.RemoveTable(found);
   ClearCells(store, found.Area);
+end;
+
+class function TXlsxTables.ConvertToRange(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string;
+begin
+  var store: TXlsxSheet := aSheet.Store;
+  var found: TXlsxTable;
+  if not store.FindTable(aId, False, found) then
+    Exit(cGone);
+  Result := SlicerBlocker(aRun.Book, found);
+  if Result <> '' then
+    Exit;
+  var columns: TArray<string>;
+  SetLength(columns, found.ColumnCount);
+  for var index: integer := 0 to High(columns) do
+    columns[index] := found.ColumnName(index);
+  var cells: TTableCells := TTableCells.Create(aSheet.Name, found.Name, TableParts(found), columns);
+  try
+    Result := aRun.TableToCells(aSheet, cells);
+  finally
+    cells.Free;
+  end;
+  if Result <> '' then
+    Exit;
+  if found.Table.IsPresent('AutoFilter') and (found.Table.AutoFilter.FilterColumn.Count > 0) then
+    store.ShowRows(found.DataTop, found.DataBottom);
+  store.RemoveTable(found);
 end;
 
 class function TXlsxTables.Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string;

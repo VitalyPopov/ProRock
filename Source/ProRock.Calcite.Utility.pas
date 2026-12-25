@@ -43,6 +43,7 @@ type
   TNamedColumn = record
     Name: string;
     Start, Finish: integer;
+    Keyword: boolean; // #All, #This Row...: no column
   end;
 
   // a reference as a formula writes it (TUtility.ReadReference): a cell, a column or a row, alone or a range's two ends
@@ -136,6 +137,8 @@ type
     class function MayNameSheet(const aText, aSheet: string): boolean; static;
     // the columns a structured reference's brackets name, # specifiers left out
     class function TableColumns(const aBrackets: string): TArray<TNamedColumn>; static;
+    // the same with the specifiers, a leading @ is none of them
+    class function TableItems(const aBrackets: string): TArray<TNamedColumn>; static;
 
     // in the 1900 system the serials before 1900-03-01 count a 1900-02-29 that never was; a serial below 1 is a time of day
     class function SerialToDate(aSerial: Double; a1904: boolean): TDateTime; static;
@@ -285,6 +288,14 @@ begin
 end;
 
 class function TUtility.TableColumns(const aBrackets: string): TArray<TNamedColumn>;
+begin
+  Result := nil;
+  for var item: TNamedColumn in TableItems(aBrackets) do
+    if not item.Keyword then
+      Result := Result + [item];
+end;
+
+class function TUtility.TableItems(const aBrackets: string): TArray<TNamedColumn>;
 var
   inner: string;
   i: integer;
@@ -302,15 +313,15 @@ var
     end;
   end;
 
-  // a keyword (#All) is none; a column's own # is written '#
+  // a column's own # is written '#
   procedure AddName;
   begin
-    var keyword: boolean := (i <= inner.Length) and (inner[i] = '#');
     var column: TNamedColumn;
+    column.Keyword := (i <= inner.Length) and (inner[i] = '#');
     column.Start := i + 1; // inner starts after the bracket
     column.Name := Name;
     column.Finish := i + 1;
-    if (column.Name <> '') and not keyword then
+    if column.Name <> '' then
       Result := Result + [column];
   end;
 

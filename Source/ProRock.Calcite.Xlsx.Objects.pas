@@ -1082,6 +1082,10 @@ begin
     WriteShared(members);
   for var formula: TFormulaPlace in Formulas do // after every area is written
     FoldSpill(TCellFormulaPlace(formula));
+  if Change.Cells <> nil then
+    for var formula: TFormulaPlace in Formulas do
+      if formula.Now <> formula.Was then
+        fStore.RowList(False).FormulaAdded(TCellFormulaPlace(formula).Row); // told to name no cell before, it names some now
   fStore.Forget;
 end;
 
@@ -1662,9 +1666,9 @@ begin
     for var column: TTableColumnCT in fTable.Table.TableColumns.TableColumn do
     begin
       if column.IsPresent('CalculatedColumnFormula') then
-        AddFormula(column.CalculatedColumnFormula, 0, DecodeText(column.CalculatedColumnFormula.XmlValue));
+        AddFormula(column.CalculatedColumnFormula, 0, DecodeText(column.CalculatedColumnFormula.XmlValue), fTable.DataTop);
       if column.IsPresent('TotalsRowFormula') then
-        AddFormula(column.TotalsRowFormula, 0, DecodeText(column.TotalsRowFormula.XmlValue));
+        AddFormula(column.TotalsRowFormula, 0, DecodeText(column.TotalsRowFormula.XmlValue), fTable.DataBottom + 1);
     end;
 end;
 
@@ -2022,11 +2026,12 @@ end;
 
 const
   cWholeTable = '[]'; // Sales is Sales[] in a formula of a file, Sales alone as a pivot's source
+  cPivotRows = '[[#Headers],[#Data]]'; // what a pivot reads of it
 
 // a source by a name: a table's or a defined one
 procedure TPivotSourcePlaces.ListFormulas;
 begin
-  if Change.Names = nil then
+  if (Change.Names = nil) and (Change.Cells = nil) then
     Exit;
   for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fBook.WorkbookPart, cPivotCacheDefinition) do
   begin
@@ -2038,7 +2043,8 @@ begin
       var source: TWorksheetSourceCT := cache.CacheSource.WorksheetSource;
       var name: string := DecodeText(string(source.Name));
       if (name <> '') and not source.Present[@source.Id] then
-        AddFormula(nil, fCaches.Add(relationship.Part), name + IfThen(name.Contains('['), '', cWholeTable));
+        AddFormula(nil, fCaches.Add(relationship.Part), name + IfThen(name.Contains('['), '',
+          IfThen(Change.Cells <> nil, cPivotRows, cWholeTable)));
     end;
   end;
 end;
@@ -2046,6 +2052,17 @@ end;
 procedure TPivotSourcePlaces.FormulaMoved(aFormula: TFormulaPlace);
 begin
   var name: string := aFormula.Now;
+  if Change.Cells <> nil then
+  begin
+    var area: TArea;
+    if not TArea.TryParse(name.Substring(name.LastIndexOf('!') + 1), area) then
+      Exit; // nothing of the table: the name stays, as Excel leaves one whose source is gone
+    var place: TWorksheetSourceCT := fBook.Package.EditPart<TPivotCacheDefinitionE>(fCaches[aFormula.Item]).CacheSource.WorksheetSource;
+    place.Clear(@place.Name);
+    place.Ref := area.CellsAddress;
+    place.Sheet := EncodeText(Change.Cells.Sheet);
+    Exit;
+  end;
   if name.EndsWith(cWholeTable) then
     name := name.Substring(0, name.Length - Length(cWholeTable));
   fBook.Package.EditPart<TPivotCacheDefinitionE>(fCaches[aFormula.Item]).CacheSource.WorksheetSource.Name := EncodeText(name);
