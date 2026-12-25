@@ -41,6 +41,8 @@ type
     function ColumnLines(const aTable: TJoinedPart; aInfo: TTableStyleInfoCT; const aHidden: TFunc<integer, boolean>): TTableLines;
     class procedure FindKinds(const aLines: TTableLines; out aKinds: TArray<TTableLineKind>; out aIndexes: TArray<integer>); static;
     class procedure Take<T: TXmlite, constructor>(aFrom, aTo: TXmliteList<T>); static;
+    // the font and the fill aDxf names in place of aLook's, the fill as a cell has it
+    class procedure Lay(aDxf, aLook: TDxfCT); static;
     function MakeLook(const aRow, aColumn: TTableLineKind): TDxfCT;
   public
     // the style aName (its own spelling) over aTable; aHidden: a sheet's row (column) is not shown
@@ -50,6 +52,8 @@ type
 
     // the format for a cell without its own, as a cell has it; an edge between two cells is in the lower's, the right's
     function At(aRow, aColumn: integer): TDxfCT;
+    // aDxfs, a later one over an earlier, as one format in a cell's form; the caller's
+    class function Joined(const aDxfs: TArray<TDxfCT>): TDxfCT; static;
     // aName in Excel's spelling when it is one of its 60 styles; '' - none
     class function BuiltIn(const aName: string): string; static;
   end;
@@ -465,36 +469,84 @@ begin
   aTo.Add(aFrom[0].Clone<T>);
 end;
 
+class procedure TTableLook.Lay(aDxf, aLook: TDxfCT);
+begin
+  if aDxf.IsPresent('Font') then
+  begin
+    var font: TFontCT := aDxf.Font;
+    if font.Name.Count > 0 then
+    begin // these three tell of the name: another's would show another font
+      aLook.Font.Scheme.Clear;
+      aLook.Font.Charset.Clear;
+      aLook.Font.Family.Clear;
+    end;
+    Take<TFontNameCT>(font.Name, aLook.Font.Name);
+    Take<TFontSchemeCT>(font.Scheme, aLook.Font.Scheme);
+    Take<TIntPropertyCT>(font.Charset, aLook.Font.Charset);
+    Take<TFontFamilyCT>(font.Family, aLook.Font.Family);
+    Take<TFontSizeCT>(font.Sz, aLook.Font.Sz);
+    Take<TColorCT>(font.Color, aLook.Font.Color);
+    Take<TBooleanPropertyCT>(font.B, aLook.Font.B);
+    Take<TBooleanPropertyCT>(font.I, aLook.Font.I);
+    Take<TBooleanPropertyCT>(font.Strike, aLook.Font.Strike);
+    Take<TUnderlinePropertyCT>(font.U, aLook.Font.U);
+  end;
+  if not aDxf.IsPresent('Fill') then
+    Exit;
+  // no pattern type is solid, and a solid one's color is the background
+  var pattern: TPatternFillCT := nil;
+  if aDxf.Fill.IsPresent('PatternFill') then
+    pattern := aDxf.Fill.PatternFill;
+  var solid: boolean := (pattern <> nil) and (not pattern.Present[@pattern.PatternType] or (pattern.PatternType = stptbSolid));
+  if solid and (not pattern.IsPresent('BgColor') or pattern.BgColor.Auto) then
+    Exit;
+  aLook.Fill.Assign(aDxf.Fill);
+  if not solid then
+    Exit;
+  aLook.Fill.PatternFill.PatternType := stptbSolid;
+  aLook.Fill.PatternFill.FgColor.Assign(pattern.BgColor);
+  aLook.Fill.PatternFill.BgColor.Clear;
+  aLook.Fill.PatternFill.BgColor.Indexed := cAutomaticIndex;
+end;
+
+class function TTableLook.Joined(const aDxfs: TArray<TDxfCT>): TDxfCT;
+begin
+  Result := TDxfCT.Create;
+  for var dxf: TDxfCT in aDxfs do
+  begin
+    Lay(dxf, Result);
+    if dxf.IsPresent('NumFmt') then
+      Result.NumFmt.Assign(dxf.NumFmt);
+    if dxf.IsPresent('Alignment') then
+    begin
+      var named: TCellAlignmentCT := dxf.Alignment;
+      var alignment: TCellAlignmentCT := Result.Alignment;
+      if named.Present[@named.Horizontal] then
+      begin
+        alignment.Horizontal := named.Horizontal;
+        alignment.SetPresent(@alignment.Horizontal);
+      end;
+      if named.Present[@named.Vertical] then
+      begin
+        alignment.Vertical := named.Vertical;
+        alignment.SetPresent(@alignment.Vertical);
+      end;
+      if named.Present[@named.WrapText] then
+      begin
+        alignment.WrapText := named.WrapText;
+        alignment.SetPresent(@alignment.WrapText);
+      end;
+    end;
+    if dxf.IsPresent('Border') then
+      for var side: TEdgeSide := esLeft to esBottom do
+        if dxf.Border.IsPresent(cSides[side]) and SideOf(dxf.Border, side).Present[@SideOf(dxf.Border, side).Style] then
+          SideOf(Result.Border, side).Assign(SideOf(dxf.Border, side));
+  end;
+end;
+
 function TTableLook.MakeLook(const aRow, aColumn: TTableLineKind): TDxfCT;
 var
   look: TDxfCT;
-
-  procedure TakeFont(aFont: TFontCT);
-  begin
-    Take<TColorCT>(aFont.Color, look.Font.Color);
-    Take<TBooleanPropertyCT>(aFont.B, look.Font.B);
-    Take<TBooleanPropertyCT>(aFont.I, look.Font.I);
-    Take<TBooleanPropertyCT>(aFont.Strike, look.Font.Strike);
-    Take<TUnderlinePropertyCT>(aFont.U, look.Font.U);
-  end;
-
-  // no pattern type is solid, and a solid one's color is the background
-  procedure TakeFill(aFill: TFillCT);
-  begin
-    var pattern: TPatternFillCT := nil;
-    if aFill.IsPresent('PatternFill') then
-      pattern := aFill.PatternFill;
-    var solid: boolean := (pattern <> nil) and (not pattern.Present[@pattern.PatternType] or (pattern.PatternType = stptbSolid));
-    if solid and not pattern.IsPresent('BgColor') then
-      Exit;
-    look.Fill.Assign(aFill);
-    if not solid then
-      Exit;
-    look.Fill.PatternFill.PatternType := stptbSolid;
-    look.Fill.PatternFill.FgColor.Assign(pattern.BgColor);
-    look.Fill.PatternFill.BgColor.Clear;
-    look.Fill.PatternFill.BgColor.Indexed := cAutomaticIndex;
-  end;
 
   // the side aOuter at the part's end, aInner within it
   procedure TakeSide(aPart: TTableStylePart; const aRowOf, aColumnOf: TTableLine; const aEnds: TTableStyleParts;
@@ -520,12 +572,7 @@ begin
     if fStyle[part] = nil then
       Continue;
     if part in aRow.Line.Inside * aColumn.Line.Inside then
-    begin
-      if fStyle[part].IsPresent('Font') then
-        TakeFont(fStyle[part].Font);
-      if fStyle[part].IsPresent('Fill') then
-        TakeFill(fStyle[part].Fill);
-    end;
+      Lay(fStyle[part], look);
     // the neighbour's line, then the cell's own over it
     TakeSide(part, aRow.Before, aColumn.Line, aRow.Before.Ends, esBottom, esHorizontal, esTop);
     TakeSide(part, aRow.Line, aColumn.Line, aRow.Line.Starts, esTop, esHorizontal, esTop);

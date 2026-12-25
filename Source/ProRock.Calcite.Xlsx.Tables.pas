@@ -21,7 +21,7 @@ type
       out aWhy: string): integer; static;
     // the table gone, its cells cleared with their formats, what names it #REF!. Why when refused, nothing changed then
     class function Delete(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
-    // the table gone, its cells as they are; what names it gets their addresses. Why when refused, nothing changed then
+    // the table gone, its style's look in its cells; what names it gets their addresses. Why when refused, nothing changed then
     class function ConvertToRange(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string; static;
     // named aName in its part and in all that names it. Why when refused, nothing changed then
     class function Rename(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer; const aName: string): string; static;
@@ -63,7 +63,8 @@ implementation
 
 uses System.SysUtils, System.RegularExpressions, System.Character, System.Math, System.Generics.Collections,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows;
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Xlsx.TableStyles;
 
 const
   cGone = 'the table is no longer on the sheet';
@@ -449,6 +450,148 @@ begin
   ClearCells(store, found.Area);
 end;
 
+{$REGION 'the look of a table made a range'}
+
+type
+  // what a table's style shows put into the styles of its cells, as Excel's Convert to Range does: a cell's own format stays
+  TLookWriter = class
+  private type
+    // packed: compared as it lies in memory
+    TPair = packed record
+      Look: TDxfCT;
+      Style: cardinal;
+      Sides: TCellSides;
+    end;
+  private
+    fBook: TXlsxBook;
+    fStore: TXlsxSheet;
+    fLook: TTableLook;
+    fArea: TArea;
+    fStyles: TDictionary<TPair, cardinal>;
+    fLines: TDictionary<cardinal, TCellSides>;
+    fAbove: TArray<TCellSides>; // the row above's own lines, as they were
+    function LinesOf(aStyle: cardinal): TCellSides;
+    // the own lines of a cell beside the table; none beyond the sheet
+    function LinesAt(aRow, aColumn: integer): TCellSides;
+    function StyleFor(aStyle: cardinal; aLook: TDxfCT; aSides: TCellSides): cardinal;
+    procedure WriteRow(aRow: integer);
+  public
+    constructor Create(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; const aName: string);
+    destructor Destroy; override;
+    procedure Write;
+  end;
+
+constructor TLookWriter.Create(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; const aName: string);
+begin
+  fBook := aBook;
+  fStore := aStore;
+  fArea := aTable.Area;
+  fStyles := TDictionary<TPair, cardinal>.Create;
+  fLines := TDictionary<cardinal, TCellSides>.Create;
+  fLook := TTableLook.Create(aBook.Styles, aName, aTable.Table.TableStyleInfo, TableParts(aTable),
+    function(aRow: integer): boolean
+    begin
+      Result := aStore.AxisOf(True, aRow).Hidden;
+    end,
+    function(aColumn: integer): boolean
+    begin
+      Result := aStore.AxisOf(False, aColumn).Hidden;
+    end);
+end;
+
+destructor TLookWriter.Destroy;
+begin
+  fLook.Free;
+  fLines.Free;
+  fStyles.Free;
+  inherited;
+end;
+
+function TLookWriter.LinesOf(aStyle: cardinal): TCellSides;
+begin
+  if fLines.TryGetValue(aStyle, Result) then
+    Exit;
+  Result := [];
+  var format: TCellFormat := fBook.FormatOf(aStyle);
+  for var side: TCellSide in cAllSides do
+    if format.Borders[side].LineStyle <> lsNone then
+      Include(Result, side);
+  fLines.Add(aStyle, Result);
+end;
+
+function TLookWriter.LinesAt(aRow, aColumn: integer): TCellSides;
+begin
+  Result := [];
+  if (aRow >= 1) and (aRow <= TUtility.cMaxRow) and (aColumn >= 1) and (aColumn <= TUtility.cMaxColumn) then
+    Result := LinesOf(fStore.EffectiveStyle(aRow, aColumn));
+end;
+
+function TLookWriter.StyleFor(aStyle: cardinal; aLook: TDxfCT; aSides: TCellSides): cardinal;
+var
+  pair: TPair;
+begin
+  pair.Look := aLook;
+  pair.Style := aStyle;
+  pair.Sides := aSides;
+  if fStyles.TryGetValue(pair, Result) then
+    Exit;
+  Result := aStyle;
+  var changed: integer := fBook.StyleWith(aStyle, aLook, True, aSides);
+  if changed >= 0 then
+    Result := changed;
+  fStyles.Add(pair, Result);
+end;
+
+// an edge is one line: a cell's own there, on either side of it, keeps the look's away
+procedure TLookWriter.WriteRow(aRow: integer);
+begin
+  var before: TCellSides := LinesAt(aRow, fArea.Left - 1);
+  for var column: integer := fArea.Left to fArea.Right do
+  begin
+    var style: cardinal := fStore.EffectiveStyle(aRow, column);
+    var own: TCellSides := LinesOf(style);
+    var sides: TCellSides := cAllSides;
+    if beBottom in fAbove[column - fArea.Left] then
+      Exclude(sides, beTop);
+    if beRight in before then
+      Exclude(sides, beLeft);
+    if (aRow = fArea.Bottom) and (beTop in LinesAt(aRow + 1, column)) then
+      Exclude(sides, beBottom);
+    if (column = fArea.Right) and (beLeft in LinesAt(aRow, column + 1)) then
+      Exclude(sides, beRight);
+    var changed: cardinal := StyleFor(style, fLook.At(aRow, column), sides);
+    if changed <> style then
+      fStore.CellForStyle(aRow, column).S := changed;
+    fAbove[column - fArea.Left] := own;
+    before := own;
+  end;
+end;
+
+procedure TLookWriter.Write;
+begin
+  SetLength(fAbove, fArea.Right - fArea.Left + 1);
+  for var column: integer := fArea.Left to fArea.Right do
+    fAbove[column - fArea.Left] := LinesAt(fArea.Top - 1, column);
+  for var row: integer := fArea.Top to fArea.Bottom do
+    WriteRow(row);
+end;
+
+// no style, or one the workbook has not: nothing written
+procedure WriteLook(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable);
+begin
+  var name: string := aBook.TableStyle(TXlsxTables.StyleOf(aTable));
+  if name = '' then
+    Exit;
+  var writer: TLookWriter := TLookWriter.Create(aBook, aStore, aTable, name);
+  try
+    writer.Write;
+  finally
+    writer.Free;
+  end;
+end;
+
+{$ENDREGION}
+
 class function TXlsxTables.ConvertToRange(aRun: TXlsxRun; aSheet: TXlsxNamedSheet; aId: integer): string;
 begin
   var store: TXlsxSheet := aSheet.Store;
@@ -472,6 +615,7 @@ begin
     Exit;
   if found.Table.IsPresent('AutoFilter') then // Excel's: with the filter's buttons every row, one hidden by hand too
     store.ShowRows(found.DataTop, found.DataBottom);
+  WriteLook(aRun.Book, store, found);
   store.RemoveTable(found);
 end;
 
@@ -599,29 +743,35 @@ end;
 // column aIndex's total cell takes the look the part remembers for it (Excel's totalsRowDxfId): the table's, the column's over it
 procedure TotalLook(aBook: TXlsxBook; aStore: TXlsxSheet; const aTable: TXlsxTable; aIndex: integer);
 var
-  format: TCellFormat;
-  sides: TCellSides;
-  aspects: TAspects;
+  dxfs: TArray<TDxfCT>;
+
+  procedure Add(aIndex: cardinal);
+  begin
+    var styles: TStyleSheetE := aBook.Styles;
+    if (styles <> nil) and styles.IsPresent('Dxfs') and (aIndex < cardinal(styles.Dxfs.Dxf.Count)) then
+      dxfs := dxfs + [styles.Dxfs.Dxf[aIndex]];
+  end;
+
 begin
+  dxfs := nil;
   var table: TTableE := aTable.Table;
   var column: TTableColumnCT := table.TableColumns.TableColumn[aIndex];
-  format := Default(TCellFormat);
-  sides := [];
-  aspects := [];
   if table.Present[@table.TotalsRowDxfId] then
-    aBook.DxfOver(table.TotalsRowDxfId, format, sides, aspects);
+    Add(table.TotalsRowDxfId);
   if column.Present[@column.TotalsRowDxfId] then
-    aBook.DxfOver(column.TotalsRowDxfId, format, sides, aspects);
-  if aspects = [] then
+    Add(column.TotalsRowDxfId);
+  if dxfs = nil then
     Exit;
-  aStore.SetStyles(TArea.Make(aTable.Area.Bottom, aTable.Area.Left + aIndex, aTable.Area.Bottom, aTable.Area.Left + aIndex),
-    function(aStyle: cardinal): cardinal
-    begin
-      Result := aStyle;
-      var changed: integer := aBook.ChangedStyle(aStyle, aspects, sides, format);
-      if changed >= 0 then
-        Result := cardinal(changed);
-    end, False);
+  var look: TDxfCT := TTableLook.Joined(dxfs);
+  try
+    var at: integer := aTable.Area.Left + aIndex;
+    var style: cardinal := aStore.EffectiveStyle(aTable.Area.Bottom, at);
+    var changed: integer := aBook.StyleWith(style, look, False, cAllSides);
+    if (changed >= 0) and (cardinal(changed) <> style) then
+      aStore.CellForStyle(aTable.Area.Bottom, at).S := changed;
+  finally
+    look.Free;
+  end;
 end;
 
 // a totals row just shown: its cells by what the part holds for them

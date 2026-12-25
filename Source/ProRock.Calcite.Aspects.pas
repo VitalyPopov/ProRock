@@ -86,6 +86,7 @@ type
   end;
 
 const
+  cAllSides = [Low(TCellSide) .. High(TCellSide)];
   cBorderAspects = [asLineStyle, asWeight, asBorderColor];
   // the weights Excel draws each line style in
   cLineWeights: array[TLineStyle] of TBorderWeights = ([], [bwHairline, bwThin, bwMedium, bwThick], [bwThin, bwMedium],

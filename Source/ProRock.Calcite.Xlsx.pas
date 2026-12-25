@@ -71,6 +71,10 @@ type
     fFormulasWritten: boolean;
 
     function ItemIndex<T: TXmlite, constructor>(aItems: TXmliteList<T>; var aKeys: TDictionary<T, integer>; aWanted: T): integer;
+    // aWanted (owned) in place of item aOld: aOld itself when they are alike
+    function ItemInstead<T: TXmlite, constructor>(aItems: TXmliteList<T>; var aKeys: TDictionary<T, integer>; aOld: cardinal;
+      aWanted: T): cardinal;
+    procedure CountItems;
     function XfIndex(aWanted: TXfCT): integer;
     function HasStyles: boolean;
     function ChangedAspects(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): TAspects;
@@ -87,7 +91,10 @@ type
     function StyleFill(aStyle: cardinal): TFillCT;
     function StyleBorder(aStyle: cardinal): TBorderCT;
     function ColorOf(aColor: TColorCT; aDefault: TColor): TColor;
-    function DxfFont(aFont: TFontCT; var aFormat: TCellFormat): TAspects;
+    function NormalFont: TFontCT;
+    function FontWith(aFont: cardinal; aLook: TFontCT; aUnder: boolean): cardinal;
+    function FillWith(aFill: cardinal; aLook: TFillCT; aUnder: boolean): cardinal;
+    function BorderWith(aBorder: cardinal; aLook: TBorderCT; aUnder: boolean; aSides: TCellSides): cardinal;
     function ReadFormat(aStyle: cardinal): TCellFormat;
     procedure Forget;
   public
@@ -138,12 +145,14 @@ type
     function IsDateStyle(aStyle: cardinal): boolean;
     // aStyle with aFormat's aspects that differ, found in cellXfs or added; aStyle itself when none differs; -1 when there are no styles
     function ChangedStyle(aStyle: cardinal; aAspects: TAspects; aSides: TCellSides; const aFormat: TCellFormat): integer;
-    // differential format aDxf (a table's) as a write for ChangedStyle, laid over the one given: what it names replaces it
-    procedure DxfOver(aDxf: cardinal; var aFormat: TCellFormat; var aSides: TCellSides; var aAspects: TAspects);
+    // aStyle with aLook (TTableLook's) over it, or under it: only where the style has nothing of its own; -1 when there are no styles
+    function StyleWith(aStyle: cardinal; aLook: TDxfCT; aUnder: boolean; aSides: TCellSides): integer;
     function DateStyle(aStyle: cardinal; aFormat: integer): integer;
     function FormatId(const aCode: string): integer;
     // a style as Excel reads it (one beyond cellXfs as the first); kept
     function FormatOf(aStyle: cardinal): TCellFormat;
+    // to read, nil when there are none
+    function Styles: TStyleSheetE;
     // the table style named aName (case ignored), Excel's or the workbook's own, as it is spelled there; '' - none
     function TableStyle(const aName: string): string;
     // a new table's: the workbook's default, Excel's when it names none it has
@@ -182,6 +191,7 @@ type
   // DrawingML has ones of these names too
   TColorCT = ProRock.Xmlite.Schema.Ooxml.Sml.TColorCT;
   TFillCT = ProRock.Xmlite.Schema.Ooxml.Sml.TFillCT;
+  TFontSchemeCT = ProRock.Xmlite.Schema.Ooxml.Sml.TFontSchemeCT;
   TNumFmtCT = ProRock.Xmlite.Schema.Ooxml.Sml.TNumFmtCT;
   TTableStyleCT = ProRock.Xmlite.Schema.Ooxml.Sml.TTableStyleCT;
   {$ENDREGION}
@@ -280,6 +290,61 @@ begin
   var item: TUnderlinePropertyCT := TUnderlinePropertyCT.Create;
   item.Val := cUnderlineValues[aValue]; // single, the default, is written as <u/>
   aFont.U.Add(item);
+end;
+
+procedure WriteAlignment(aXf: TXfCT; aAspects: TAspects; const aFormat: TCellFormat);
+begin
+  var alignment: TCellAlignmentCT := aXf.Alignment;
+  if asHorizontalAlignment in aAspects then
+    if aFormat.HorizontalAlignment = haGeneral then
+      alignment.Clear(@alignment.Horizontal)
+    else
+      alignment.Horizontal := THorizontalAlignmentST(Ord(aFormat.HorizontalAlignment));
+  if asVerticalAlignment in aAspects then
+    if aFormat.VerticalAlignment = vaBottom then
+      alignment.Clear(@alignment.Vertical)
+    else
+      alignment.Vertical := TVerticalAlignmentST(Ord(aFormat.VerticalAlignment));
+  if asWrapText in aAspects then
+    if aFormat.WrapText then
+      alignment.WrapText := True
+    else
+      alignment.Clear(@alignment.WrapText);
+  if not alignment.HasContent then
+    aXf.Clear('Alignment'); // left with Excel's defaults: none written, as Excel writes none
+  aXf.ApplyAlignment := True;
+end;
+
+// a dxf's alignment over a style's
+procedure LayAlignment(aLook: TCellAlignmentCT; aXf: TXfCT);
+var
+  format: TCellFormat;
+begin
+  var aspects: TAspects := [];
+  if aLook.Present[@aLook.Horizontal] and (aLook.Horizontal <> aXf.Alignment.Horizontal) then
+    Include(aspects, asHorizontalAlignment);
+  if aLook.Present[@aLook.Vertical] and (aLook.Vertical <> aXf.Alignment.Vertical) then
+    Include(aspects, asVerticalAlignment);
+  if aLook.Present[@aLook.WrapText] and (aLook.WrapText <> aXf.Alignment.WrapText) then
+    Include(aspects, asWrapText);
+  if aspects = [] then
+    Exit;
+  format.HorizontalAlignment := THAlign(Ord(aLook.Horizontal));
+  format.VerticalAlignment := TVAlign(Ord(aLook.Vertical));
+  format.WrapText := aLook.WrapText;
+  WriteAlignment(aXf, aspects, format);
+end;
+
+function UnderlineOf(aFont: TFontCT): TUnderline;
+begin
+  Result := ulNone;
+  if aFont.U.Count > 0 then
+    Result := cUnderlines[aFont.U[0].Val];
+end;
+
+function IsFilled(aFill: TFillCT): boolean;
+begin
+  Result := aFill.IsPresent('GradientFill') or aFill.IsPresent('PatternFill') and (aFill.PatternFill.PatternType <> stptbNone);
 end;
 
 // the stored style of a pair Applied left
@@ -927,27 +992,7 @@ begin
       wanted.ApplyNumberFormat := True;
     end;
     if changed * cAlignmentAspects <> [] then
-    begin
-      var alignment: TCellAlignmentCT := wanted.Alignment;
-      if asHorizontalAlignment in changed then
-        if aFormat.HorizontalAlignment = haGeneral then
-          alignment.Clear(@alignment.Horizontal)
-        else
-          alignment.Horizontal := THorizontalAlignmentST(Ord(aFormat.HorizontalAlignment));
-      if asVerticalAlignment in changed then
-        if aFormat.VerticalAlignment = vaBottom then
-          alignment.Clear(@alignment.Vertical)
-        else
-          alignment.Vertical := TVerticalAlignmentST(Ord(aFormat.VerticalAlignment));
-      if asWrapText in changed then
-        if aFormat.WrapText then
-          alignment.WrapText := True
-        else
-          alignment.Clear(@alignment.WrapText);
-      if not alignment.HasContent then
-        wanted.Clear('Alignment'); // left with Excel's defaults: none written, as Excel writes none
-      wanted.ApplyAlignment := True;
-    end;
+      WriteAlignment(wanted, changed, aFormat);
   except
     wanted.Free;
     raise;
@@ -1010,118 +1055,177 @@ begin
   end;
 end;
 
-// a dxf's font: what it names
-function TXlsxBook.DxfFont(aFont: TFontCT; var aFormat: TCellFormat): TAspects;
+// Excel's Normal style's: what a cell has of its own differs from it; nil when there is none
+function TXlsxBook.NormalFont: TFontCT;
 begin
-  Result := [];
-  if aFont.Name.Count > 0 then
-  begin
-    aFormat.FontName := aFont.Name[0].Val;
-    Include(Result, asFontName);
-  end;
-  if aFont.Sz.Count > 0 then
-  begin
-    aFormat.FontSize := aFont.Sz[0].Val;
-    Include(Result, asFontSize);
-  end;
-  if aFont.Color.Count > 0 then
-  begin
-    aFormat.FontColor := TColors.SysDefault;
-    if not aFont.Color[0].Auto then
-      aFormat.FontColor := ColorOf(aFont.Color[0], 0);
-    Include(Result, asFontColor);
-  end;
-  if aFont.B.Count > 0 then
-  begin
-    aFormat.Bold := IsOn(aFont.B);
-    Include(Result, asBold);
-  end;
-  if aFont.I.Count > 0 then
-  begin
-    aFormat.Italic := IsOn(aFont.I);
-    Include(Result, asItalic);
-  end;
-  if aFont.Strike.Count > 0 then
-  begin
-    aFormat.Strikethrough := IsOn(aFont.Strike);
-    Include(Result, asStrikethrough);
-  end;
-  if aFont.U.Count > 0 then
-  begin
-    aFormat.Underline := cUnderlines[aFont.U[0].Val];
-    Include(Result, asUnderline);
-  end;
+  var sheet: TStyleSheetE := Styles;
+  if sheet.IsPresent('CellStyles') and sheet.IsPresent('CellStyleXfs') and sheet.IsPresent('Fonts') then
+    for var style: TCellStyleCT in sheet.CellStyles.CellStyle do
+      if style.Present[@style.BuiltinId] and (style.BuiltinId = 0) and (style.XfId < cardinal(sheet.CellStyleXfs.Xf.Count)) and
+        (sheet.CellStyleXfs.Xf[style.XfId].FontId < cardinal(sheet.Fonts.Font.Count)) then
+        Exit(sheet.Fonts.Font[sheet.CellStyleXfs.Xf[style.XfId].FontId]);
+  Result := StyleFont(0);
 end;
 
-procedure TXlsxBook.DxfOver(aDxf: cardinal; var aFormat: TCellFormat; var aSides: TCellSides; var aAspects: TAspects);
+function TXlsxBook.FontWith(aFont: cardinal; aLook: TFontCT; aUnder: boolean): cardinal;
+var
+  font, normal: TFontCT;
+
+  procedure LayFlag(aFrom, aTo, aNormal: TBooleanPropertyCTList);
+  begin
+    if (aFrom.Count > 0) and (IsOn(aFrom) <> IsOn(aTo)) and (not aUnder or (IsOn(aTo) = IsOn(aNormal))) then
+      WriteFlag(aTo, IsOn(aFrom));
+  end;
+
+  procedure LayColor;
+  begin
+    if aLook.Color.Count = 0 then
+      Exit;
+    if aUnder and ((font.Color.Count <> normal.Color.Count) or
+      (font.Color.Count > 0) and not font.Color[0].SameAs(normal.Color[0])) then
+      Exit;
+    font.Color.Clear;
+    if not aLook.Color[0].Auto then // automatic: no color, as Excel writes it
+      font.Color.Add(aLook.Color[0].Clone<TColorCT>);
+  end;
+
+  procedure LayUnderline;
+  begin
+    if (aLook.U.Count > 0) and (not aUnder or (UnderlineOf(font) = UnderlineOf(normal))) and
+      (UnderlineOf(aLook) <> UnderlineOf(font)) then
+      WriteUnderline(font, UnderlineOf(aLook));
+  end;
+
+  // the size; the name with what tells of it
+  procedure LayName;
+  begin
+    if aLook.Sz.Count > 0 then
+    begin
+      font.Sz.Clear;
+      font.Sz.Add(aLook.Sz[0].Clone<TFontSizeCT>);
+    end;
+    if aLook.Name.Count = 0 then
+      Exit;
+    font.Name.Clear;
+    font.Name.Add(aLook.Name[0].Clone<TFontNameCT>);
+    font.Scheme.Clear;
+    font.Charset.Clear;
+    font.Family.Clear;
+    if aLook.Scheme.Count > 0 then
+      font.Scheme.Add(aLook.Scheme[0].Clone<TFontSchemeCT>);
+    if aLook.Charset.Count > 0 then
+      font.Charset.Add(aLook.Charset[0].Clone<TIntPropertyCT>);
+    if aLook.Family.Count > 0 then
+      font.Family.Add(aLook.Family[0].Clone<TFontFamilyCT>);
+  end;
+
 begin
-  if fStylesPart.IsEmpty then
+  Result := aFont;
+  var fonts: TFontsCT := Styles.Fonts;
+  if fonts.Font.Count = 0 then
     Exit;
-  var styles: TStyleSheetE := fPackage.Part<TStyleSheetE>(fStylesPart);
-  if not styles.IsPresent('Dxfs') or (aDxf >= cardinal(styles.Dxfs.Dxf.Count)) then
+  if aFont >= cardinal(fonts.Font.Count) then
+    aFont := 0;
+  normal := NormalFont;
+  font := fonts.Font[aFont].Clone<TFontCT>;
+  LayColor;
+  LayFlag(aLook.B, font.B, normal.B);
+  LayFlag(aLook.I, font.I, normal.I);
+  LayFlag(aLook.Strike, font.Strike, normal.Strike);
+  LayUnderline;
+  if not aUnder then
+    LayName;
+  Result := ItemInstead<TFontCT>(fonts.Font, fFontKeys, aFont, font);
+end;
+
+function TXlsxBook.FillWith(aFill: cardinal; aLook: TFillCT; aUnder: boolean): cardinal;
+begin
+  Result := aFill;
+  var fills: TFillsCT := Styles.Fills;
+  if fills.Fill.Count = 0 then
     Exit;
-  var dxf: TDxfCT := styles.Dxfs.Dxf[aDxf];
-  if dxf.IsPresent('NumFmt') then
+  if aFill >= cardinal(fills.Fill.Count) then
+    aFill := 0;
+  var filled: boolean := IsFilled(fills.Fill[aFill]);
+  if IsFilled(aLook) then
   begin
-    aFormat.NumberFormat := BuiltInFormat(dxf.NumFmt.NumFmtId);
-    if dxf.NumFmt.FormatCode <> '' then
-      aFormat.NumberFormat := ShownFormat(DecodeText(dxf.NumFmt.FormatCode));
-    Include(aAspects, asNumberFormat);
-  end;
-  if dxf.IsPresent('Font') then
-    aAspects := aAspects + DxfFont(dxf.Font, aFormat);
-  if dxf.IsPresent('Fill') and dxf.Fill.IsPresent('PatternFill') then
-  begin // not a cell's fill: no pattern type is solid, and a solid one's color is the background
-    var pattern: TPatternFillCT := dxf.Fill.PatternFill;
-    if pattern.Present[@pattern.PatternType] and (pattern.PatternType = stptbNone) then
+    if not (aUnder and filled) then
+      Result := ItemInstead<TFillCT>(fills.Fill, fFillKeys, aFill, aLook.Clone<TFillCT>);
+  end
+  else if filled and not aUnder then
+    Result := ChangedFill(aFill, TColors.SysNone);
+end;
+
+function TXlsxBook.BorderWith(aBorder: cardinal; aLook: TBorderCT; aUnder: boolean; aSides: TCellSides): cardinal;
+begin
+  Result := aBorder;
+  var borders: TBordersCT := Styles.Borders;
+  if borders.Border.Count = 0 then
+    Exit;
+  if aBorder >= cardinal(borders.Border.Count) then
+    aBorder := 0;
+  var border: TBorderCT := borders.Border[aBorder].Clone<TBorderCT>;
+  for var side: TCellSide in aSides do
+  begin
+    var own: boolean := DrawnSide(border, side) <> nil;
+    if not aLook.IsPresent(SideName(side)) or aUnder and own then
+      Continue;
+    var line: TBorderPrCT := SideOf(aLook, side);
+    if line.Style <> stbsNone then
     begin
-      aFormat.FillColor := TColors.SysNone;
-      Include(aAspects, asFillColor);
+      SideOf(border, side).Assign(line);
+      if not line.IsPresent('Color') then
+        WriteColor(SideOf(border, side).Color, TColors.SysDefault);
     end
-    else if pattern.IsPresent('BgColor') and not pattern.BgColor.Auto then
-    begin
-      aFormat.FillColor := ColorOf(pattern.BgColor, $FFFFFF);
-      Include(aAspects, asFillColor);
-    end;
+    else if own then
+      SideOf(border, side).Clear;
   end;
-  if dxf.IsPresent('Alignment') then
-  begin
-    var alignment: TCellAlignmentCT := dxf.Alignment;
-    if alignment.Present[@alignment.Horizontal] then
+  Result := ItemInstead<TBorderCT>(borders.Border, fBorderKeys, aBorder, border);
+end;
+
+function TXlsxBook.StyleWith(aStyle: cardinal; aLook: TDxfCT; aUnder: boolean; aSides: TCellSides): integer;
+begin
+  if not HasStyles then
+    Exit(-1);
+  var old: TXfCT := StyleXf(aStyle);
+  var wanted: TXfCT := old.Clone<TXfCT>;
+  try
+    if aLook.IsPresent('Font') then
+      wanted.FontId := FontWith(old.FontId, aLook.Font, aUnder);
+    if wanted.FontId <> old.FontId then
+      wanted.ApplyFont := True;
+    if aLook.IsPresent('Fill') then
+      wanted.FillId := FillWith(old.FillId, aLook.Fill, aUnder);
+    if wanted.FillId <> old.FillId then
+      wanted.ApplyFill := True;
+    if aLook.IsPresent('Border') then
+      wanted.BorderId := BorderWith(old.BorderId, aLook.Border, aUnder, aSides);
+    if wanted.BorderId <> old.BorderId then
+      wanted.ApplyBorder := True;
+    if not aUnder then
     begin
-      aFormat.HorizontalAlignment := THAlign(Ord(alignment.Horizontal));
-      Include(aAspects, asHorizontalAlignment);
-    end;
-    if alignment.Present[@alignment.Vertical] then
-    begin
-      aFormat.VerticalAlignment := TVAlign(Ord(alignment.Vertical));
-      Include(aAspects, asVerticalAlignment);
-    end;
-    if alignment.Present[@alignment.WrapText] then
-    begin
-      aFormat.WrapText := alignment.WrapText;
-      Include(aAspects, asWrapText);
-    end;
-  end;
-  if not dxf.IsPresent('Border') then
-    Exit;
-  for var side: TCellSide := Low(TCellSide) to High(TCellSide) do
-    if dxf.Border.IsPresent(SideName(side)) and SideOf(dxf.Border, side).Present[@SideOf(dxf.Border, side).Style] then
-    begin // a side without a style names nothing
-      var named: TBorderPrCT := SideOf(dxf.Border, side);
-      Include(aSides, side);
-      aFormat.Borders[side] := cNoLine;
-      if named.Style <> stbsNone then
+      if aLook.IsPresent('NumFmt') then
       begin
-        aFormat.Borders[side].LineStyle := cBorderLines[named.Style];
-        aFormat.Borders[side].Weight := cBorderWeights[named.Style];
-        aFormat.Borders[side].Color := TColors.SysDefault;
-        if named.IsPresent('Color') and not named.Color.Auto then
-          aFormat.Borders[side].Color := ColorOf(named.Color, 0);
+        var code: string := BuiltInFormat(aLook.NumFmt.NumFmtId);
+        if aLook.NumFmt.FormatCode <> '' then
+          code := ShownFormat(DecodeText(aLook.NumFmt.FormatCode));
+        wanted.NumFmtId := FormatId(code);
+        if wanted.NumFmtId <> old.NumFmtId then
+          wanted.ApplyNumberFormat := True;
       end;
+      if aLook.IsPresent('Alignment') then
+        LayAlignment(aLook.Alignment, wanted);
     end;
-  if aSides <> [] then
-    aAspects := aAspects + cBorderAspects;
+  except
+    wanted.Free;
+    raise;
+  end;
+  if wanted.SameAs(old) then
+  begin
+    wanted.Free;
+    Exit(aStyle);
+  end;
+  Result := XfIndex(wanted);
 end;
 
 // aStyle with the number format aFormat; -1 when there are no styles. Asked for each date written: kept
@@ -1244,6 +1348,29 @@ begin
   aKeys.Add(aWanted, Result);
 end;
 
+function TXlsxBook.ItemInstead<T>(aItems: TXmliteList<T>; var aKeys: TDictionary<T, integer>; aOld: cardinal; aWanted: T): cardinal;
+begin
+  if aWanted.SameAs(aItems[aOld]) then
+  begin
+    aWanted.Free;
+    Exit(aOld);
+  end;
+  Result := ItemIndex<T>(aItems, aKeys, aWanted);
+  CountItems;
+end;
+
+// the counts the file has, as many as there are now
+procedure TXlsxBook.CountItems;
+begin
+  var sheet: TStyleSheetE := Styles;
+  if sheet.IsPresent('Fonts') and sheet.Fonts.Present[@sheet.Fonts.Count] then
+    sheet.Fonts.Count := sheet.Fonts.Font.Count;
+  if sheet.IsPresent('Fills') and sheet.Fills.Present[@sheet.Fills.Count] then
+    sheet.Fills.Count := sheet.Fills.Fill.Count;
+  if sheet.IsPresent('Borders') and sheet.Borders.Present[@sheet.Borders.Count] then
+    sheet.Borders.Count := sheet.Borders.Border.Count;
+end;
+
 // font aFont (one beyond the fonts as the first) with aAspects of aFormat; -1 when there are no fonts
 function TXlsxBook.ChangedFont(aFont: cardinal; aAspects: TAspects; const aFormat: TCellFormat): integer;
 begin
@@ -1290,8 +1417,7 @@ begin
   if asUnderline in aAspects then
     WriteUnderline(font, aFormat.Underline);
   Result := ItemIndex<TFontCT>(styles.Fonts.Font, fFontKeys, font);
-  if styles.Fonts.Present[@styles.Fonts.Count] and (styles.Fonts.Count <> cardinal(styles.Fonts.Font.Count)) then
-    styles.Fonts.Count := styles.Fonts.Font.Count;
+  CountItems;
 end;
 
 // a solid fill of aColor as Excel writes one, or none for clNone; -1 when there are no fills
@@ -1318,8 +1444,7 @@ begin
     pattern.BgColor.SetPresent(@pattern.BgColor.Indexed);
   end;
   Result := ItemIndex<TFillCT>(styles.Fills.Fill, fFillKeys, fill);
-  if styles.Fills.Present[@styles.Fills.Count] and (styles.Fills.Count <> cardinal(styles.Fills.Fill.Count)) then
-    styles.Fills.Count := styles.Fills.Fill.Count;
+  CountItems;
 end;
 
 // border aBorder (one beyond the borders as the first) with aFormat's changed sides of aSides; -1 when there are no borders
@@ -1351,8 +1476,7 @@ begin
       WriteColor(written.Color, aFormat.Borders[side].Color);
   end;
   Result := ItemIndex<TBorderCT>(styles.Borders.Border, fBorderKeys, border);
-  if styles.Borders.Present[@styles.Borders.Count] and (styles.Borders.Count <> cardinal(styles.Borders.Border.Count)) then
-    styles.Borders.Count := styles.Borders.Border.Count;
+  CountItems;
 end;
 
 
@@ -1587,6 +1711,13 @@ begin
     for var style: TTableStyleCT in styles.TableStyles.TableStyle do
       if AnsiSameText(style.Name, aName) then // not escaped here, as a table's part has it
         Exit(style.Name);
+end;
+
+function TXlsxBook.Styles: TStyleSheetE;
+begin
+  Result := nil;
+  if not fStylesPart.IsEmpty then
+    Result := fPackage.Part<TStyleSheetE>(fStylesPart);
 end;
 
 function TXlsxBook.DefaultTableStyle: string;
