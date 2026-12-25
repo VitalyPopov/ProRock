@@ -190,6 +190,7 @@ type
     fFormulas: TObjectList<TFormulaPlace>;
     fWhy: string;
     fFormulaWhy: string; // why one of its formulas refuses
+    fNotes: TArray<string>;
     fTablesStay: boolean;
     fMap: TFormulaMap; // the change as its formulas take it
     // its formulas through aMap
@@ -223,6 +224,8 @@ type
     function TextNow(const aText: string): string;
     // in List, ListFormulas or AllLooked: the change cannot be made whatever it is (a part that does not read); the first why stays
     procedure Refuse(const aWhy: string);
+    // told of the change made: something of the feature's that stayed as it was
+    procedure Note(const aText: string);
     // Add for each address of the changed sheet, the items in their order
     procedure List; virtual;
     // AddFormula for each formula, on any sheet; after every feature's List, not asked when nothing moves and nothing is gone
@@ -299,6 +302,8 @@ type
     function Start: TSheetChange;
     // the first why of the features in their order, the formulas' after every address's; '' when none refuses
     function Refusal: string;
+    // after Apply: what stayed as it was
+    function Notes: TArray<string>;
     // every feature's formulas, then their addresses, then every feature's Written from the last to the first
     procedure Apply;
     // where the changed sheet's rows and columns stand, borrowed: after Start, for the cells
@@ -806,6 +811,11 @@ begin
     fWhy := aWhy;
 end;
 
+procedure TPlaces.Note(const aText: string);
+begin
+  fNotes := fNotes + [aText];
+end;
+
 procedure TPlaces.List;
 begin
 end;
@@ -1097,6 +1107,13 @@ begin
   for var feature: TFeature in fFeatures do
     if feature.Places.fFormulaWhy <> '' then
       Exit(feature.Places.fFormulaWhy);
+end;
+
+function TPlacesRun.Notes: TArray<string>;
+begin
+  Result := nil;
+  for var feature: TFeature in fFeatures do
+    Result := Result + feature.Places.fNotes;
 end;
 
 procedure TPlacesRun.Apply;

@@ -88,17 +88,19 @@ type
   TKeptFormula = record
     Start, Count: integer;
     Text: string;
+    InAttribute: boolean;
     // aXml with aText in its place
     function Put(const aXml, aText: string): string;
   end;
 
-// the f and sqref elements of an element kept as read, in their order; one whose text does not read as XML is left out
+// the formulas of an element kept as read (f, sqref, cKeptAttributes) in their order; one whose text does not read as XML is left out
 function KeptFormulas(const aXml: string): TArray<TKeptFormula>;
 
 implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math, System.TypInfo,
   System.Generics.Defaults, System.RegularExpressions, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
+  ProRock.Xmlite.Schema.Ooxml.DmlChartDraw,
   ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared,
   ProRock.Xmlite.Schema.Ooxml.DmlSheet, ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Xmlite.Schema.Ooxml.Vml,
   ProRock.Xmlite.Schema.Ooxml.VmlExcel;
@@ -183,13 +185,52 @@ type
     class function Reach: TFormulaReach; override;
   end;
 
-  // hyperlinks
-  TLinkPlaces = class(TXlsxPlaces)
+  // formulas in elements kept as read (XmlUnknown), by where each stands in the text, in a drawing's shapes; sheets' names in links
+  TKeptPlaces = class(TXlsxPlaces)
+  protected type
+    // where a formula is: Owner's own property or attribute (cOwn), its XmlUnknown[Index], cPivotSheet, the part's relationship (cTarget)
+    TSite = record
+      Part: string; // '': the worksheet itself
+      Owner: TXmlite;
+      Index: integer;
+      Kept: TKeptFormula;
+      Name: string; // the attribute's, the VML element's, the relationship's id
+    end;
+  private
+    procedure AddShapes(const aPart: string; aObject: TBasite);
+  protected
+    fSites: TList<TSite>;
+    procedure AddKept(const aPart: string; aOwner: TXmlite);
+    procedure WriteKept(const aSite: TSite; const aText: string);
+    procedure AddOwn(const aPart: string; aOwner: TXmlite; const aName, aText: string; aIndex: integer = 0);
+    // a sheet's name in a link into the workbook (Data!A1, #'My data'!A1), listed when a sheet is renamed
+    procedure AddLink(const aPart: string; aOwner: TXmlite; const aName, aLink: string; aIndex: integer);
+    function LinkNow(const aSite: TSite; const aLink, aSheet: string): string;
+    // the links of a part's own relationships
+    procedure AddTargets(const aPart: string);
+    // the shapes of a sheet's drawing and of a chart's own: the cell each shows (textlink), a camera picture's cells, their links
+    procedure AddDrawing(const aPart: string);
+    procedure AddUserShapes(const aPart: string);
+    // what AddTargets, AddDrawing and AddUserShapes listed
+    procedure WriteShape(const aSite: TSite; aFormula: TFormulaPlace);
+    // its part may be written: else it stays, noted
+    function Edits(const aSite: TSite; aFormula: TFormulaPlace): boolean;
+  public
+    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
+    destructor Destroy; override;
+  end;
+
+  // hyperlinks; those into the workbook follow a sheet's rename, unlike Excel's
+  TLinkPlaces = class(TKeptPlaces)
   protected
     procedure List; override;
+    procedure ListFormulas; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
     procedure Written; override;
+  public
+    class function Reach: TFormulaReach; override;
   end;
 
   // the green corners switched off
@@ -348,8 +389,8 @@ type
     destructor Destroy; override;
   end;
 
-  // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind; one beside a changed table stays
-  TDrawingPlaces = class(TXlsxPlaces)
+  // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind; the cells its shapes show, on every sheet
+  TDrawingPlaces = class(TKeptPlaces)
   private type
     // an object and, when it is measured, where it started and ended on the changed axis before the change
     TAnchored = record
@@ -370,11 +411,15 @@ type
     procedure MoveObject(aPlace: TPlace; aAnchor: TTwoCellAnchorCT; const aObject: TAnchored);
   protected
     procedure List; override;
+    procedure ListFormulas; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
     function Refusal(aPlace: TPlace): string; override;
     procedure Before(aPlace: TPlace); override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
   public
+    class function Reach: TFormulaReach; override;
     constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
     destructor Destroy; override;
   end;
@@ -392,38 +437,26 @@ type
     procedure Written; override;
   end;
 
-  // the notes' boxes in the sheet's VML drawing: each stands by its cell, its place and size are measured
-  TNoteBoxPlaces = class(TXlsxPlaces)
+  // the sheet's VML drawing: the notes' boxes, each by its cell; every sheet's controls' formulas, in their own parts and the sheet too
+  TVmlPlaces = class(TKeptPlaces)
   private
     fPart: string;
     fRemoved: boolean;
     fAxis: TAxis; // the changed one after the change, nil until a box moves
     procedure MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
+    procedure FindPart;
+    procedure AddControls;
+    procedure AddControlShapes;
   protected
     procedure List; override;
+    procedure ListFormulas; override;
+    procedure FormulaMoved(aFormula: TFormulaPlace); override;
+    function Say(aFormula: TFormulaPlace; const aWhat: string): string; override;
     procedure Moved(aPlace: TPlace); override;
     procedure Gone(aPlace: TPlace); override;
     procedure Written; override;
   public
-    destructor Destroy; override;
-  end;
-
-  // what holds formulas in elements kept as read (XmlUnknown), each by where it stands in the element's text; no addresses of its own
-  TKeptPlaces = class(TXlsxPlaces)
-  private type
-    // where a formula is: in Owner's own property (Index -1), in its XmlUnknown[Index], or a pivot chart's sheet (cPivotSheet)
-    TSite = record
-      Part: string;
-      Owner: TXmlite;
-      Index: integer;
-      Kept: TKeptFormula;
-    end;
-  private
-    fSites: TList<TSite>;
-    procedure AddKept(const aPart: string; aOwner: TXmlite);
-    procedure WriteKept(const aSite: TSite; const aText: string);
-  public
-    constructor Create(aBook: TXlsxBook; aSheet: TXlsxNamedSheet); override;
+    class function Reach: TFormulaReach; override;
     destructor Destroy; override;
   end;
 
@@ -437,12 +470,14 @@ type
     class function Reach: TFormulaReach; override;
   end;
 
-  // every chart's references to cells, on every sheet's and chart sheet's drawings (but a deleted sheet's), their cached points
+  // every chart's references to cells (but a deleted sheet's), their cached points; the shapes in charts and on chart sheets
   TChartPlaces = class(TKeptPlaces)
   private
-    function ChartParts(aCharts: TList<string>): string;
+    fCharts: integer; // the first of fSites that is no chart's reference but a chartEx's, a shape's
+    procedure ChartParts(aCharts, aExcel2016: TList<string>);
     procedure ListPivot(const aPart: string; aSource: TPivotSourceCT);
     procedure ListChart(const aPart: string);
+    procedure ListChartEx(const aPart: string);
   protected
     procedure ListFormulas; override;
     procedure FormulaMoved(aFormula: TFormulaPlace); override;
@@ -505,7 +540,7 @@ const
     (Name: 'IgnoredErrors'; Why: ''; Places: TIgnoredErrorPlaces),
     (Name: 'SmartTags'; Why: 'smart tags'),
     (Name: 'Drawing'; Why: ''; Places: TDrawingPlaces),
-    (Name: 'LegacyDrawing'; Why: ''; Places: TNoteBoxPlaces),
+    (Name: 'LegacyDrawing'; Why: ''; Places: TVmlPlaces),
     (Name: 'LegacyDrawingHF'; Why: ''),
     (Name: 'DrawingHF'; Why: ''),
     (Name: 'Picture'; Why: ''),
@@ -561,7 +596,7 @@ const
     (Name: 'timeline'; Why: ''),
     (Name: 'timelineCache'; Why: ''),
     (Name: 'comments'; Why: ''; Places: TCommentPlaces),
-    (Name: 'vmlDrawing'; Why: ''; Places: TNoteBoxPlaces),
+    (Name: 'vmlDrawing'; Why: ''; Places: TVmlPlaces),
     (Name: 'threadedComment'; Why: ''; Places: TCommentPlaces),
     (Name: 'namedSheetView'; Why: 'named sheet views'),
     (Name: 'drawing'; Why: ''; Places: TDrawingPlaces),
@@ -583,6 +618,12 @@ const
     (Name: 'rdRichValueWebImage'; Why: ''));
 
   {$ENDREGION}
+
+const
+  // a site's Index
+  cOwn = -1;
+  cPivotSheet = -2;
+  cTarget = -3;
 
 const
   // the features that go with the cells they stand on, in the order they are named
@@ -768,33 +809,35 @@ begin
   aData.PtCount.Val := aTotal;
 end;
 
-// a chart's objects that name cells: the references' c:f and extensions' elements kept as read
-procedure ChartReferences(aObject: TBasite; aFound: TList<TXmlite>; aSeen: TDictionary<TBasite, boolean>);
+// the objects of aClasses in aObject, itself too
+procedure FindObjects(aObject: TBasite; const aClasses: array of TXmliteClass; aFound: TList<TXmlite>;
+  aSeen: TDictionary<TBasite, boolean>);
 begin
   if aSeen.ContainsKey(aObject) then
     Exit;
   aSeen.Add(aObject, True);
-  if (aObject is TNumRefCT) or (aObject is TStrRefCT) or (aObject is TMultiLvlStrRefCT) or (aObject is TExtensionCT) then
-    aFound.Add(TXmlite(aObject));
+  for var kind: TXmliteClass in aClasses do
+    if aObject is kind then
+      aFound.Add(TXmlite(aObject));
   for var element: TProperty in aObject.Meta.Xmlite.Elements.Values do
     case element.PropertyType of
       TPropertyType.ptBasite:
         begin
           var child: TBasite := TPropertyBasite(element).ObjectPointer(aObject)^;
           if child <> nil then
-            ChartReferences(child, aFound, aSeen);
+            FindObjects(child, aClasses, aFound, aSeen);
         end;
       TPropertyType.ptBasiteList:
         begin
           var list: TBasiteList := TPropertyBasiteList(element).ObjectPointer(aObject)^;
           if list <> nil then
             for var child: TBasite in list do
-              ChartReferences(child, aFound, aSeen);
+              FindObjects(child, aClasses, aFound, aSeen);
         end;
     end;
   if aObject.Meta.Xmlite.IsTXmlite then
     for var child: TBasite in TXmlite(aObject).XmlAny do
-      ChartReferences(child, aFound, aSeen);
+      FindObjects(child, aClasses, aFound, aSeen);
 end;
 
 function ChartFormula(aReference: TXmlite): string;
@@ -1261,6 +1304,33 @@ begin
     if Pos(':', links[index].Ref) = 0 then // on the sheet's last row it moves up, a longer one stretches
       rule := TAreaRule.arMerged;
     Add(index, links[index].Ref, rule);
+  end;
+end;
+
+class function TLinkPlaces.Reach: TFormulaReach;
+begin
+  Result := TFormulaReach.frSheets;
+end;
+
+procedure TLinkPlaces.ListFormulas;
+begin
+  if Change.SheetNames = nil then
+    Exit;
+  for var link: THyperlinkCT in fStore.Objects(False).Hyperlinks.Hyperlink do
+    if link.Id = '' then // else in another file
+      AddLink('', link, '', link.Location, cOwn);
+  AddTargets(fStore.Part);
+end;
+
+procedure TLinkPlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  var site: TSite := fSites[aFormula.Item];
+  if site.Index = cTarget then
+    WriteShape(site, aFormula)
+  else
+  begin
+    fStore.Objects(True);
+    THyperlinkCT(site.Owner).Location := LinkNow(site, THyperlinkCT(site.Owner).Location, aFormula.Now);
   end;
 end;
 
@@ -2183,6 +2253,27 @@ begin
     end;
 end;
 
+class function TDrawingPlaces.Reach: TFormulaReach;
+begin
+  Result := TFormulaReach.frSheets;
+end;
+
+procedure TDrawingPlaces.ListFormulas;
+begin
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part, cDrawing) do
+    AddDrawing(relationship.Part);
+end;
+
+procedure TDrawingPlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  WriteShape(fSites[aFormula.Item], aFormula);
+end;
+
+function TDrawingPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
+begin
+  Result := Format('the cells %s shown by an object of the drawing %s %s', [aFormula.Was, fSites[aFormula.Item].Part, aWhat]);
+end;
+
 function TDrawingPlaces.Refusal(aPlace: TPlace): string;
 begin
   Result := '';
@@ -2349,25 +2440,135 @@ begin
     fBook.Package.RemovePart(fStore.Part, fPart);
 end;
 
-destructor TNoteBoxPlaces.Destroy;
+destructor TVmlPlaces.Destroy;
 begin
   fAxis.Free;
   inherited;
 end;
 
 // told when any row or column from the note's cell to its box's end changes
-procedure TNoteBoxPlaces.List;
+class function TVmlPlaces.Reach: TFormulaReach;
 begin
-  var package: TPackageOoxml := fBook.Package;
+  Result := TFormulaReach.frSheets;
+end;
+
+procedure TVmlPlaces.FindPart;
+begin
   var sheet: TWorksheetE := fStore.Objects(False);
-  if not sheet.IsPresent('LegacyDrawing') then
+  if sheet.IsPresent('LegacyDrawing') then
+    for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part) do
+      if (relationship.Id = sheet.LegacyDrawing.Id) and (relationship.Id <> '') then
+        fPart := relationship.Part;
+end;
+
+procedure TVmlPlaces.ListFormulas;
+begin
+  AddControls;
+  FindPart;
+  if fPart <> '' then
+    AddControlShapes;
+end;
+
+// the controls' own parts, and the sheet's list of them (an ActiveX one's cells are there)
+procedure TVmlPlaces.AddControls;
+const
+  cFormulas: array[0 .. 3] of string = ('fmlaLink', 'fmlaRange', 'fmlaGroup', 'fmlaTxbx');
+begin
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(fStore.Part, '/ctrlProp') do
+  begin
+    var control: TFormControl := fBook.Package.Part<TFormControl>(relationship.Part);
+    var text: string;
+    if control <> nil then
+      for var name: string in cFormulas do
+        if control.XmlAttributes.TryGetValue(name, text) then
+          AddOwn(relationship.Part, control, name, text);
+  end;
+  var sheet: TWorksheetE := fStore.Objects(False);
+  AddKept('', sheet); // Excel's own list: mc:AlternateContent
+  if not sheet.IsPresent('Controls') then
     Exit;
-  for var relationship: TRelationshipOoxml in package.Relationships(fStore.Part) do
-    if (relationship.Id = sheet.LegacyDrawing.Id) and (relationship.Id <> '') then
-      fPart := relationship.Part;
+  AddKept('', sheet.Controls);
+  for var control: TControlCT in sheet.Controls.Control do
+    if control.IsPresent('ControlPr') then
+    begin
+      AddOwn('', control.ControlPr, 'linkedCell', DecodeText(control.ControlPr.LinkedCell));
+      AddOwn('', control.ControlPr, 'listFillRange', DecodeText(control.ControlPr.ListFillRange));
+    end;
+end;
+
+const
+  cVmlFormulas: array[0 .. 4] of string = ('FmlaLink', 'FmlaRange', 'FmlaPict', 'FmlaGroup', 'FmlaTxbx');
+
+function VmlFormulas(aData: TClientDataE; const aName: string): TStringSTList;
+begin
+  case IndexStr(aName, cVmlFormulas) of
+    0: Result := aData.FmlaLink;
+    1: Result := aData.FmlaRange;
+    2: Result := aData.FmlaPict;
+    3: Result := aData.FmlaGroup;
+  else
+    Result := aData.FmlaTxbx;
+  end;
+end;
+
+// the controls and camera pictures of the VML drawing, in groups too
+procedure TVmlPlaces.AddControlShapes;
+begin
+  var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
+  if drawing = nil then
+    Exit;
+  var found: TList<TXmlite> := TList<TXmlite>.Create;
+  var seen: TDictionary<TBasite, boolean> := TDictionary<TBasite, boolean>.Create;
+  try
+    for var item: TBasite in drawing.XmlAny do
+      if item is TShapeE then // most are notes: no walk of each
+        for var data: TClientDataE in TShapeE(item).ClientData do
+          found.Add(data)
+      else
+        FindObjects(item, [TClientDataE], found, seen);
+    for var data: TXmlite in found do
+      for var name: string in cVmlFormulas do
+      begin
+        var formulas: TStringSTList := VmlFormulas(TClientDataE(data), name);
+        for var index: integer := 0 to formulas.Count - 1 do
+          AddOwn(fPart, data, name, string(formulas[index]).Trim, index);
+      end;
+  finally
+    seen.Free;
+    found.Free;
+  end;
+end;
+
+procedure TVmlPlaces.FormulaMoved(aFormula: TFormulaPlace);
+begin
+  var site: TSite := fSites[aFormula.Item];
+  if site.Part = '' then
+    fStore.Objects(True)
+  else if not Edits(site, aFormula) then
+    Exit;
+  if site.Index >= 0 then
+    WriteKept(site, aFormula.Now)
+  else if site.Owner is TFormControl then
+    site.Owner.XmlAttributes[site.Name] := aFormula.Now
+  else if site.Owner is TClientDataE then
+    VmlFormulas(TClientDataE(site.Owner), site.Name)[site.Kept.Start] := aFormula.Now
+  else if site.Name = 'linkedCell' then
+    TControlPrCT(site.Owner).LinkedCell := aFormula.Now
+  else
+    TControlPrCT(site.Owner).ListFillRange := aFormula.Now;
+end;
+
+function TVmlPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
+begin
+  Result := Format('the cells %s of a control on %s %s', [aFormula.Was, fName, aWhat]);
+end;
+
+procedure TVmlPlaces.List;
+begin
+  FindPart;
   if fPart = '' then
     Exit;
-  var drawing: TVmlDrawing := package.Part<TVmlDrawing>(fPart);
+  var drawing: TVmlDrawing := fBook.Package.Part<TVmlDrawing>(fPart);
   if (drawing = nil) or (drawing.XmlUnknown.Count > 0) then
   begin
     Refuse(Format('notes whose drawing does not read (%s)', [fPart]));
@@ -2385,7 +2586,7 @@ begin
 end;
 
 // a part is edited only when it changes: one that did not read back exactly still saves
-procedure TNoteBoxPlaces.Moved(aPlace: TPlace);
+procedure TVmlPlaces.Moved(aPlace: TPlace);
 begin
   if aPlace.StartGone then // the note's cell
     Gone(aPlace)
@@ -2398,14 +2599,14 @@ begin
   end;
 end;
 
-procedure TNoteBoxPlaces.Gone(aPlace: TPlace);
+procedure TVmlPlaces.Gone(aPlace: TPlace);
 begin
   fBook.Package.EditPart<TVmlDrawing>(fPart).XmlAny.Delete(aPlace.Item);
   fRemoved := True;
 end;
 
 // a note's box with its cell, aBy rows or columns on, and measured again
-procedure TNoteBoxPlaces.MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
+procedure TVmlPlaces.MoveBox(aShape: TShapeE; aByRows: boolean; aBy: integer);
 var
   anchor: array[0 .. 7] of integer; // not an inline var: Delphi 10.3 takes no structured type there
 begin
@@ -2437,7 +2638,7 @@ begin
     aShape.Style := StyleWith(StyleWith(aShape.Style, 'margin-left', VmlLength(boxStart)), 'width', size);
 end;
 
-procedure TNoteBoxPlaces.Written;
+procedure TVmlPlaces.Written;
 begin
   if not fRemoved then
     Exit;
@@ -2450,8 +2651,11 @@ begin
   fStore.Objects(True).Clear('LegacyDrawing');
 end;
 
-// at '<': to the next start tag and past it; aName: an element with content, '' for an empty one; False: no more
-function NextStartTag(var aCursor: PChar; aFinish: PChar; out aName: string): boolean;
+// past the next start tag, False: no more; aName: '' for an empty element; aFormulas: with its attributes that are formulas
+function NextStartTag(var aCursor: PChar; aText, aFinish: PChar; out aName: string; var aFormulas: TArray<TKeptFormula>): boolean;
+const
+  // the cell a shape shows, a camera picture's cells, an ActiveX control's
+  cKeptAttributes: array[0 .. 3] of string = ('textlink', 'cellRange', 'linkedCell', 'listFillRange');
 begin
   Result := False;
   while TReaderXmlite.MoveToChar(aCursor, '<') do
@@ -2471,7 +2675,19 @@ begin
       SetString(aName, start, aCursor - start);
       var attribute: TXmlAttribute;
       while TReaderXmlite.NextAttribute(aCursor, aFinish, attribute) do
-        ;
+        for var known: string in cKeptAttributes do
+          if (attribute.ValueSize > 0) and (attribute.NameSize = known.Length) and
+            CompareMem(attribute.Name, PChar(known), known.Length * SizeOf(Char)) then
+          begin
+            var kept: TKeptFormula;
+            kept.Start := attribute.Value - aText;
+            kept.Count := attribute.ValueSize;
+            kept.InAttribute := True;
+            var value: string;
+            SetString(value, attribute.Value, attribute.ValueSize);
+            if TReaderXmlite.UnescapeText(value, kept.Text) then
+              aFormulas := aFormulas + [kept];
+          end;
       if aCursor = nil then
         Exit;
       if aCursor^ = '/' then
@@ -2483,7 +2699,10 @@ end;
 
 function TKeptFormula.Put(const aXml, aText: string): string;
 begin
-  Result := aXml.Substring(0, Start) + TWriterXmlite.EscapeText(aText) + aXml.Substring(Start + Count);
+  var escaped: string := TWriterXmlite.EscapeText(aText);
+  if InAttribute then
+    escaped := escaped.Replace('"', '&quot;').Replace('''', '&apos;');
+  Result := aXml.Substring(0, Start) + escaped + aXml.Substring(Start + Count);
 end;
 
 function KeptFormulas(const aXml: string): TArray<TKeptFormula>;
@@ -2492,7 +2711,7 @@ begin
   var cursor: PChar := PChar(aXml);
   var finish: PChar := cursor + aXml.Length;
   var name: string;
-  while NextStartTag(cursor, finish, name) do
+  while NextStartTag(cursor, PChar(aXml), finish, name, Result) do
   begin
     if not MatchStr(name.Substring(name.IndexOf(':') + 1), ['f', 'sqref']) then
       Continue;
@@ -2505,6 +2724,7 @@ begin
     var kept: TKeptFormula;
     kept.Start := start - PChar(aXml);
     kept.Count := cursor - start;
+    kept.InAttribute := False;
     if TReaderXmlite.UnescapeText(aXml.Substring(kept.Start, kept.Count), kept.Text) then
       Result := Result + [kept];
   end;
@@ -2544,6 +2764,116 @@ begin
   aSite.Owner.XmlUnknown[aSite.Index] := element;
 end;
 
+procedure TKeptPlaces.AddOwn(const aPart: string; aOwner: TXmlite; const aName, aText: string; aIndex: integer);
+begin
+  var site: TSite := Default(TSite);
+  site.Part := aPart;
+  site.Owner := aOwner;
+  site.Index := cOwn;
+  site.Kept.Start := aIndex; // of several the same
+  site.Name := aName;
+  AddFormula(aOwner, fSites.Add(site), aText);
+end;
+
+procedure TKeptPlaces.AddLink(const aPart: string; aOwner: TXmlite; const aName, aLink: string; aIndex: integer);
+begin
+  var first: integer := Ord(aLink.StartsWith('#'));
+  var last: integer := aLink.LastIndexOf('!');
+  if last <= first then // a name, an address of its own sheet
+    Exit;
+  var site: TSite := Default(TSite);
+  site.Part := aPart;
+  site.Owner := aOwner;
+  site.Index := aIndex;
+  site.Name := aName;
+  site.Kept.Start := first;
+  site.Kept.Count := last - first;
+  var sheet: string := aLink.Substring(first, last - first);
+  if (sheet.Length > 1) and sheet.StartsWith('''') and sheet.EndsWith('''') then
+    sheet := sheet.Substring(1, sheet.Length - 2).Replace('''''', '''');
+  AddSheetName(aOwner, fSites.Add(site), sheet);
+end;
+
+function TKeptPlaces.LinkNow(const aSite: TSite; const aLink, aSheet: string): string;
+begin
+  Result := aLink.Substring(0, aSite.Kept.Start) + TUtility.QuotedSheet(aSheet) + aLink.Substring(aSite.Kept.Start + aSite.Kept.Count);
+end;
+
+procedure TKeptPlaces.AddTargets(const aPart: string);
+begin
+  if Change.SheetNames = nil then
+    Exit;
+  for var relationship: TRelationshipOoxml in fBook.Package.Relationships(aPart, '/hyperlink') do
+    if relationship.Target.StartsWith('#') then
+      AddLink(aPart, nil, relationship.Id, relationship.Target, cTarget);
+end;
+
+// only what holds shapes is gone into, not what a shape is made of
+procedure TKeptPlaces.AddShapes(const aPart: string; aObject: TBasite);
+const
+  cHolders: array[0 .. 8] of TXmliteClass = (TWsDrE, TTwoCellAnchorCT, TOneCellAnchorCT, TAbsoluteAnchorCT,
+    ProRock.Xmlite.Schema.Ooxml.DmlSheet.TGroupShapeCT, TUserShapesE, TRelSizeAnchorCT, TAbsSizeAnchorCT,
+    ProRock.Xmlite.Schema.Ooxml.DmlChartDraw.TGroupShapeCT);
+begin
+  if aObject is ProRock.Xmlite.Schema.Ooxml.DmlSheet.TShapeCT then
+    AddOwn(aPart, TXmlite(aObject), '', ProRock.Xmlite.Schema.Ooxml.DmlSheet.TShapeCT(aObject).Textlink)
+  else if aObject is ProRock.Xmlite.Schema.Ooxml.DmlChartDraw.TShapeCT then
+    AddOwn(aPart, TXmlite(aObject), '', ProRock.Xmlite.Schema.Ooxml.DmlChartDraw.TShapeCT(aObject).Textlink);
+  var holds: boolean := False;
+  for var holder: TXmliteClass in cHolders do
+    holds := holds or (aObject is holder);
+  if not holds then
+    Exit;
+  AddKept(aPart, TXmlite(aObject)); // the camera pictures, their anchors too: mc:AlternateContent
+  for var element: TProperty in aObject.Meta.Xmlite.Elements.Values do
+    if element.PropertyType = TPropertyType.ptBasite then
+      AddShapes(aPart, TPropertyBasite(element).ObjectPointer(aObject)^)
+    else if element.PropertyType = TPropertyType.ptBasiteList then
+    begin
+      var list: TBasiteList := TPropertyBasiteList(element).ObjectPointer(aObject)^;
+      if list <> nil then
+        for var child: TBasite in list do
+          AddShapes(aPart, child);
+    end;
+end;
+
+procedure TKeptPlaces.AddDrawing(const aPart: string);
+begin
+  AddTargets(aPart);
+  AddShapes(aPart, fBook.Package.Part<TWsDrE>(aPart));
+end;
+
+procedure TKeptPlaces.AddUserShapes(const aPart: string);
+begin
+  AddTargets(aPart);
+  AddShapes(aPart, fBook.Package.Part<TUserShapesE>(aPart));
+end;
+
+function TKeptPlaces.Edits(const aSite: TSite; aFormula: TFormulaPlace): boolean;
+begin
+  Result := fBook.Package.EditExact(aSite.Part);
+  if not Result then
+    Note(Format('%s in %s kept as it was, for that part did not read whole', [aFormula.Was, aSite.Part]));
+end;
+
+procedure TKeptPlaces.WriteShape(const aSite: TSite; aFormula: TFormulaPlace);
+begin
+  if aSite.Index = cTarget then
+  begin
+    for var relationship: TRelationshipOoxml in fBook.Package.Relationships(aSite.Part) do
+      if relationship.Id = aSite.Name then
+        fBook.Package.SetTarget(aSite.Part, aSite.Name, LinkNow(aSite, relationship.Target, aFormula.Now));
+  end
+  else if not Edits(aSite, aFormula) then
+    Exit
+  else if aSite.Index >= 0 then
+    WriteKept(aSite, aFormula.Now)
+  else if aSite.Owner is ProRock.Xmlite.Schema.Ooxml.DmlSheet.TShapeCT then
+    ProRock.Xmlite.Schema.Ooxml.DmlSheet.TShapeCT(aSite.Owner).Textlink := aFormula.Now
+  else
+    ProRock.Xmlite.Schema.Ooxml.DmlChartDraw.TShapeCT(aSite.Owner).Textlink := aFormula.Now;
+end;
+
 class function TExtensionPlaces.Reach: TFormulaReach;
 begin
   Result := TFormulaReach.frOthers;
@@ -2571,35 +2901,34 @@ begin
   Result := TFormulaReach.frBook;
 end;
 
-// the charts of every sheet's and chart sheet's drawings (but a deleted sheet's), in aCharts: why one cannot move, '' else
-function TChartPlaces.ChartParts(aCharts: TList<string>): string;
+// the charts of every sheet's and chart sheet's drawings (but a deleted sheet's)
+procedure TChartPlaces.ChartParts(aCharts, aExcel2016: TList<string>);
+
+  procedure AddNew(aParts: TList<string>; const aPart: string);
+  begin
+    if (aPart <> '') and not aParts.Contains(aPart) then
+      aParts.Add(aPart);
+  end;
+
 begin
-  Result := '';
   var package: TPackageOoxml := fBook.Package;
   var drawings: TList<string> := TList<string>.Create;
   try
     for var owner: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart) do
       if (owner.&Type.EndsWith(cWorksheet) or owner.&Type.EndsWith(cChartsheet)) and (owner.Part <> '') and
         not (fSheetGone and (owner.Part = fStore.Part)) then
-        for var relationship: TRelationshipOoxml in package.Relationships(owner.Part) do
-          if relationship.&Type.EndsWith(cDrawing) and (relationship.Part <> '') and not drawings.Contains(relationship.Part) then
-            drawings.Add(relationship.Part);
+        for var relationship: TRelationshipOoxml in package.Relationships(owner.Part, cDrawing) do
+          AddNew(drawings, relationship.Part);
     for var drawing: string in drawings do
       for var relationship: TRelationshipOoxml in package.Relationships(drawing) do
         if relationship.&Type.EndsWith(cChartEx) then
-        begin
-          if Change.SheetNames = nil then // it goes through defined names, which follow
-            Exit('charts of Excel 2016''s kinds (chartEx), which Calcite does not move yet');
-        end
-        else if relationship.&Type.EndsWith(cChart) and (relationship.Part <> '') and not aCharts.Contains(relationship.Part) then
-          aCharts.Add(relationship.Part);
+          AddNew(aExcel2016, relationship.Part)
+        else if relationship.&Type.EndsWith(cChart) then
+          AddNew(aCharts, relationship.Part);
   finally
     drawings.Free;
   end;
 end;
-
-const
-  cPivotSheet = -2;
 
 // a pivot chart's table, [Book.xlsx]Sheet!PivotTable1, never in quotes: with another sheet's name Excel loses the table
 procedure TChartPlaces.ListPivot(const aPart: string; aSource: TPivotSourceCT);
@@ -2627,7 +2956,7 @@ begin
   var found: TList<TXmlite> := TList<TXmlite>.Create;
   var seen: TDictionary<TBasite, boolean> := TDictionary<TBasite, boolean>.Create;
   try
-    ChartReferences(chart, found, seen);
+    FindObjects(chart, [TNumRefCT, TStrRefCT, TMultiLvlStrRefCT, TExtensionCT], found, seen);
     for var reference: TXmlite in found do
       if reference is TExtensionCT then
         AddKept(aPart, reference)
@@ -2636,7 +2965,7 @@ begin
         var site: TSite := Default(TSite);
         site.Part := aPart;
         site.Owner := reference;
-        site.Index := -1;
+        site.Index := cOwn;
         AddFormula(reference, fSites.Add(site), ChartFormula(reference));
       end;
   finally
@@ -2645,17 +2974,35 @@ begin
   end;
 end;
 
+// Excel's name cells through hidden defined names (_xlchart.v1.0), other programs' by themselves; no cached points there that Excel keeps
+procedure TChartPlaces.ListChartEx(const aPart: string);
+begin
+  var chart: TChartEx := fBook.Package.Part<TChartEx>(aPart);
+  if chart <> nil then
+    AddKept(aPart, chart);
+end;
+
 procedure TChartPlaces.ListFormulas;
 begin
+  var package: TPackageOoxml := fBook.Package;
   var charts: TList<string> := TList<string>.Create;
+  var excel2016: TList<string> := TList<string>.Create;
   try
-    var why: string := ChartParts(charts);
-    if why <> '' then
-      Refuse(why)
-    else
-      for var part: string in charts do
-        ListChart(part);
+    ChartParts(charts, excel2016);
+    for var part: string in charts do
+      ListChart(part);
+    fCharts := fSites.Count;
+    for var part: string in excel2016 do
+      ListChartEx(part);
+    charts.AddRange(excel2016);
+    for var part: string in charts do
+      for var relationship: TRelationshipOoxml in package.Relationships(part, '/chartUserShapes') do
+        AddUserShapes(relationship.Part);
+    for var sheet: TRelationshipOoxml in package.Relationships(fBook.WorkbookPart, cChartsheet) do
+      for var relationship: TRelationshipOoxml in package.Relationships(sheet.Part, cDrawing) do
+        AddDrawing(relationship.Part);
   finally
+    excel2016.Free;
     charts.Free;
   end;
 end;
@@ -2664,6 +3011,11 @@ end;
 procedure TChartPlaces.FormulaMoved(aFormula: TFormulaPlace);
 begin
   var site: TSite := fSites[aFormula.Item];
+  if aFormula.Item >= fCharts then
+  begin
+    WriteShape(site, aFormula);
+    Exit;
+  end;
   fBook.Package.EditPart<TChartSpaceE>(site.Part);
   if site.Index >= 0 then
   begin
@@ -2701,7 +3053,9 @@ end;
 function TChartPlaces.Say(aFormula: TFormulaPlace; const aWhat: string): string;
 begin
   var part: string := fSites[aFormula.Item].Part;
-  if fSites[aFormula.Item].Index >= 0 then
+  if aFormula.Item >= fCharts then
+    Result := Format('the cells %s named in %s %s', [aFormula.Was, part, aWhat])
+  else if fSites[aFormula.Item].Index >= 0 then
     Result := Format('a formula of the chart %s %s (%s)', [part, aWhat, aFormula.Was])
   else
     Result := Format('the formula %s of the chart %s %s', [aFormula.Was, part, aWhat]);

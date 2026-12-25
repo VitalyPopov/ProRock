@@ -115,8 +115,12 @@ type
     // them - refused on save when the part did not read back exactly
     function Part<T: TXmlite>(const aName: string): T;
     function EditPart<T: TXmlite>(const aName: string): T;
+    // a part read before is saved from its objects; False: it did not read back exactly, and stays as the file has it
+    function EditExact(const aName: string): boolean;
     // aPart's relationships ('' - the package's); aType - all, or those whose type ends so: /worksheet, /metadata/core-properties
     function Relationships(const aPart: string; const aType: string = ''): TArray<TRelationshipOoxml>;
+    // the target of aPart's relationship aId
+    procedure SetTarget(const aPart, aId, aTarget: string);
     function HasPart(const aName: string): boolean;
     // [Content_Types].xml's for a part: its Override, else the Default of its extension; '' - none
     function ContentType(const aName: string): string;
@@ -660,6 +664,23 @@ end;
 function TPackageOoxml.EditPart<T>(const aName: string): T;
 begin
   Result := T(GetPart(aName, TXmliteClass(GetTypeData(TypeInfo(T))^.ClassType), True));
+end;
+
+function TPackageOoxml.EditExact(const aName: string): boolean;
+begin
+  var part: TPart;
+  Result := fParts.TryGetValue(FindPart(aName), part) and part.fExact;
+  if Result then
+    part.fChanged := True;
+end;
+
+procedure TPackageOoxml.SetTarget(const aPart, aId, aTarget: string);
+begin
+  var relationships: TRelationshipsE := EditPart<TRelationshipsE>(RelationshipsPart(aPart));
+  if relationships <> nil then
+    for var relationship: TRelationshipE in relationships.Relationship do
+      if relationship.Id = aId then
+        relationship.Target := aTarget;
 end;
 
 function TPackageOoxml.Relationships(const aPart, aType: string): TArray<TRelationshipOoxml>;

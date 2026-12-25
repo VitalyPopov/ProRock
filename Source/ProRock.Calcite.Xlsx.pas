@@ -44,6 +44,27 @@ type
   [TName('slicerCacheDefinition')]
   TSlicerCache = class(TXmlite);
 
+  // Calcite's own: Microsoft's parts no schema here has. TRAP: the root writes its xmlns itself, without it Excel drops the part's settings
+  TMicrosoftPart = class(TXmlite)
+  protected
+    class function Uri: string; virtual; abstract;
+    procedure DoBeforeSerialization; override;
+  end;
+
+  // a form control's settings, its formulas in XmlAttributes
+  [TName('formControlPr')]
+  TFormControl = class(TMicrosoftPart)
+  protected
+    class function Uri: string; override;
+  end;
+
+  // a chart of Excel 2016's kinds
+  [TName('chartSpace')]
+  TChartEx = class(TMicrosoftPart)
+  protected
+    class function Uri: string; override;
+  end;
+
   // a worksheet of workbook.xml as Load found it
   TXlsxSheetEntry = record
     Name, Part: string;
@@ -209,6 +230,22 @@ const
     stuvDoubleAccounting);
   cFontAspects = [asFontName, asFontSize, asFontColor, asBold, asItalic, asStrikethrough, asUnderline];
   cAlignmentAspects = [asHorizontalAlignment, asVerticalAlignment, asWrapText];
+
+procedure TMicrosoftPart.DoBeforeSerialization;
+begin
+  inherited;
+  XmlAttributes.AddOrSetValue('xmlns', Uri);
+end;
+
+class function TFormControl.Uri: string;
+begin
+  Result := 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main';
+end;
+
+class function TChartEx.Uri: string;
+begin
+  Result := 'http://schemas.microsoft.com/office/drawing/2014/chartex';
+end;
 
 function IsOn(aList: TBooleanPropertyCTList): boolean;
 begin

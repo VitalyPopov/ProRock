@@ -516,8 +516,8 @@ you miss, and a file that shows it if you can.
 - xlsx only (and .xlsm, .xltx, .xltm); no .xls, .ods or .csv
 - no calculation: Excel calculates formulas when it opens the file
 - inserting or deleting rows and columns on a sheet with Excel 2010's conditional formats, validation or sparklines,
-  threaded comments, embedded objects or controls, Excel 2016's chart kinds, or a table from an XML map: Calcite cannot
-  move those yet, so it refuses the change and leaves the sheet as it was; the same for deleting a sheet with slicers or
+  threaded comments, embedded objects or controls, or a table from an XML map: Calcite cannot move those yet, so it
+  refuses the change and leaves the sheet as it was; the same for deleting a sheet with slicers or
   timelines
 - cells shifted within rows or columns, copy and paste, creating or editing defined names: later (existing names already move
   on insert and delete)

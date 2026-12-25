@@ -2496,6 +2496,12 @@ begin
       Result.Add(sheet.fName, sheet.fStore);
 end;
 
+procedure TellNotes(aSheet: TWorksheet; aRun: TXlsxRun);
+begin
+  for var note: TIssue in aRun.Notes do
+    aSheet.fWorkbook.Tell(note.Severity, note.Code, aSheet.fName, note.Message);
+end;
+
 const
   cWholeTable = -1;
 
@@ -2585,8 +2591,7 @@ begin
   var run: TXlsxRun := RunOf(Self, mine);
   try
     why := run.Run(mine, aChange);
-    for var note: string in run.Notes do
-      fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fName, note);
+    TellNotes(Self, run);
   finally
     run.Free;
   end;
@@ -2806,6 +2811,7 @@ begin
     var run: TXlsxRun := RunOf(Self, mine);
     try
       why := run.RenameSheet(mine, fName, aValue);
+      TellNotes(Self, run);
     finally
       run.Free;
     end;
@@ -2921,8 +2927,7 @@ begin
   var run: TXlsxRun := RunOf(fSheet, mine);
   try
     why := TXlsxTables.DeleteColumn(run, mine, fTable, at - table.Area.Left + 1, beside);
-    for var note: string in run.Notes do
-      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
@@ -3112,8 +3117,7 @@ begin
   var run: TXlsxRun := RunOf(fSheet, mine);
   try
     why := TXlsxTables.InsertColumn(run, mine, fTable, aIndex, aName, beside, taken);
-    for var note: string in run.Notes do
-      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
@@ -3203,8 +3207,7 @@ begin
       why := TXlsxTables.InsertRows(run, mine, fTable, aIndex, aCount, beside)
     else
       why := TXlsxTables.DeleteRows(run, mine, fTable, aIndex, aCount, beside);
-    for var note: string in run.Notes do
-      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
@@ -3353,8 +3356,7 @@ begin
   var run: TXlsxRun := RunOf(fSheet, mine);
   try
     why := TXlsxTables.ShowTotals(run, mine, fId, aValue, beside);
-    for var note: string in run.Notes do
-      fSheet.fWorkbook.Tell(TIssueSeverity.isWarning, 'Extension', fSheet.fName, note);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
@@ -3880,6 +3882,7 @@ begin
     var run: TXlsxRun := RunOf(Self, mine);
     try
       why := run.DeleteSheet(mine, names);
+      TellNotes(Self, run);
     finally
       run.Free;
     end;

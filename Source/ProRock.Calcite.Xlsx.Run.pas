@@ -14,7 +14,7 @@ type
     fBook: TXlsxBook;
     fSheets: TObjectList<TXlsxNamedSheet>;
     fUnknownExtensions: TUnknownExtensions;
-    fNotes: TList<string>;
+    fNotes: TIssues;
     fSheet: TXlsxNamedSheet; // the one whose rows or columns move, or which is deleted
     fPlaces: TPlacesRun; // the features of the registry's kinds, the names; one change's
     // the formulas alone of aSheet's features of the kind
@@ -25,6 +25,7 @@ type
     // before anything is listed: an insert may take the end of a waiting formula's range to the sheet's last line, or off the sheet
     procedure ReadPushed(const aChange: TSheetChange);
     procedure Close;
+    procedure Apply;
     // lists them, before anything is asked; the change as it will be made (a table keeps a row)
     function Start(const aChange: TSheetChange; const aInput: TTableInput): TSheetChange;
     // the same for the sheet or its tables gone or renamed: the formulas alone
@@ -47,8 +48,8 @@ type
     property Sheets: TObjectList<TXlsxNamedSheet> read fSheets;
     // what the run does with an extension it does not know on the sheet it changes
     property UnknownExtensions: TUnknownExtensions read fUnknownExtensions write fUnknownExtensions;
-    // what the run did that its caller warns of (an extension kept or dropped), once it applied
-    property Notes: TList<string> read fNotes;
+    // what the run did that its caller warns of (an extension kept or dropped, a formula in a part that did not read), once it applied
+    property Notes: TIssues read fNotes;
     // rows or columns of aSheet inserted or deleted: why when refused, nothing changed then
     function Run(aSheet: TXlsxNamedSheet; const aChange: TSheetChange): string; overload;
     // the same, aInput for the table that aChange joins
@@ -113,12 +114,10 @@ begin
   inherited Create;
   fBook := aBook;
   fSheets := TObjectList<TXlsxNamedSheet>.Create;
-  fNotes := TList<string>.Create;
 end;
 
 destructor TXlsxRun.Destroy;
 begin
-  fNotes.Free;
   fSheets.Free;
   inherited;
 end;
@@ -362,6 +361,13 @@ begin
   end;
 end;
 
+procedure TXlsxRun.Apply;
+begin
+  fPlaces.Apply;
+  for var note: string in fPlaces.Notes do
+    fNotes.Add(TIssueSeverity.isWarning, 'FormulaKept', '', note);
+end;
+
 procedure TXlsxRun.Close;
 begin
   FreeAndNil(fPlaces);
@@ -457,7 +463,8 @@ begin
     else
       told := [Format('an extension Calcite does not know (%s) kept as it was: its references may not have moved',
         [extensions[aUnknown[i]].Uri])] + told;
-  Notes.AddRange(told);
+  for var note: string in told do
+    fNotes.Add(TIssueSeverity.isWarning, 'Extension', '', note);
   if extensions.Count = 0 then
     objects.Clear('ExtLst');
 end;
@@ -577,7 +584,7 @@ begin
     Result := fPlaces.Refusal;
     if Result <> '' then
       Exit;
-    fPlaces.Apply;
+    Apply;
     Changed;
   finally
     Close;
@@ -593,7 +600,7 @@ begin
     Result := fPlaces.Refusal;
     if Result <> '' then
       Exit;
-    fPlaces.Apply;
+    Apply;
     ForgetFound;
     fBook.FormulaChanged;
   finally
@@ -613,7 +620,7 @@ begin
     if Result <> '' then
       Exit;
     fBook.Formulas.TableRenamed(aTable, aColumn, aNow); // before Apply, as lines move: a row read from here on has the new name
-    fPlaces.Apply;
+    Apply;
     ForgetFound;
   finally
     Close;
@@ -635,7 +642,7 @@ begin
     fBook.RenameSheet(aSheet.Name, aNow);
     fBook.Formulas.SheetRenamed(aSheet.Name, aNow);
     aName := aNow;
-    fPlaces.Apply;
+    Apply;
     ForgetFound;
   finally
     Close;
@@ -678,7 +685,7 @@ begin
     fSheet.Store.MoveLines(fPlaces.Lines);
     SettleExtensions(unknown);
   end;
-  fPlaces.Apply; // when nothing moves too: a table's kept row, its totals row in place
+  Apply; // when nothing moves too: a table's kept row, its totals row in place
   Changed;
 end;
 
@@ -696,7 +703,7 @@ begin
     if Result <> '' then
       Exit;
     removal.CountStrings;
-    fPlaces.Apply;
+    Apply;
     removal.Apply;
   finally
     removal.Free;
