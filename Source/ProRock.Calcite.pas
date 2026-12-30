@@ -2516,6 +2516,7 @@ begin
       why := TXlsxTables.Rename(run, mine, aId, aName)
     else
       why := TXlsxTables.RenameColumn(run, mine, aId, aColumn, aName);
+    TellNotes(Self, run);
   finally
     run.Free;
   end;
@@ -3399,6 +3400,7 @@ begin
   var run: TXlsxRun := RunOf(fSheet, mine);
   try
     why := TXlsxTables.ConvertToRange(run, mine, fId);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
@@ -3414,6 +3416,7 @@ begin
   var run: TXlsxRun := RunOf(fSheet, mine);
   try
     why := TXlsxTables.Delete(run, mine, fId);
+    TellNotes(fSheet, run);
   finally
     run.Free;
   end;
