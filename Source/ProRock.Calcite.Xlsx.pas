@@ -5,7 +5,7 @@
 interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Aspects,
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Types,
   ProRock.Calcite.Formulas;
 
 const
@@ -208,8 +208,8 @@ function RgbValue(const aHex: string): integer;
 
 implementation
 
-uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.Formats,
-  ProRock.Calcite.Xlsx.Peek, ProRock.Calcite.Xlsx.TableStyles, ProRock.Xmlite.Schema.Ooxml.DmlMain;
+uses System.Math, System.DateUtils, System.Zip, ProRock.Calcite.NumberFormats,
+  ProRock.Calcite.Xlsx.RawText, ProRock.Calcite.Xlsx.TableStyles, ProRock.Xmlite.Schema.Ooxml.DmlMain;
 
 type
   {$REGION 'ProRock.Xmlite.Schema.Ooxml types aliases'}

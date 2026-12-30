@@ -4,8 +4,8 @@
 
 interface
 
-uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas,
-  ProRock.Calcite.Places, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Places,
+uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Formulas,
+  ProRock.Calcite.Shift.Places, ProRock.Calcite.Types, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Shift.Places,
   ProRock.Calcite.Xlsx.Objects;
 
 type

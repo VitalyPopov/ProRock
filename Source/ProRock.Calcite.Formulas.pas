@@ -4,7 +4,7 @@
 
 interface
 
-uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
+uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Shift;
 
 // Excel's A1 formula text (without the =) as a file stores it; False with aWhy when Excel would refuse the file; aNames: for StoredTables
 function StoredFormula(const aFormula: string; out aResult, aWhy, aUnknown: string; out aNames: boolean): boolean;

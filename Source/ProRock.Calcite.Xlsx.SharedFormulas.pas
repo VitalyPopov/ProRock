@@ -1,10 +1,10 @@
-﻿unit ProRock.Calcite.Xlsx.Shared;
+﻿unit ProRock.Calcite.Xlsx.SharedFormulas;
 
 { INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 
-uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands,
+uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Shift,
   ProRock.Calcite.Formulas;
 
 type

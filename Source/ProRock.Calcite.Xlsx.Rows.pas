@@ -4,8 +4,8 @@
 
 interface
 
-uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Peek, ProRock.Calcite.Xlsx.Shared;
+uses System.Generics.Collections, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Shift,
+  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.RawText, ProRock.Calcite.Xlsx.SharedFormulas;
 
 type
   TXlsxRows = class;

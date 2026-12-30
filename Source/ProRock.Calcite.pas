@@ -7,7 +7,7 @@ interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.UITypes,
   ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.CoreProperties,
-  ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Types, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Rows,
   ProRock.Calcite.Xlsx.Sheet;
 
 const
@@ -24,66 +24,66 @@ const
   fsUnderline = TFontStyle.fsUnderline;
   fsStrikeOut = TFontStyle.fsStrikeOut;
 
-  {$REGION 'ProRock.Calcite.Aspects values aliases'}
-  ulNone = ProRock.Calcite.Aspects.ulNone;
-  ulSingle = ProRock.Calcite.Aspects.ulSingle;
-  ulDouble = ProRock.Calcite.Aspects.ulDouble;
-  ulSingleAccounting = ProRock.Calcite.Aspects.ulSingleAccounting;
-  ulDoubleAccounting = ProRock.Calcite.Aspects.ulDoubleAccounting;
-  haGeneral = ProRock.Calcite.Aspects.haGeneral;
-  haLeft = ProRock.Calcite.Aspects.haLeft;
-  haCenter = ProRock.Calcite.Aspects.haCenter;
-  haRight = ProRock.Calcite.Aspects.haRight;
-  haFill = ProRock.Calcite.Aspects.haFill;
-  haJustify = ProRock.Calcite.Aspects.haJustify;
-  haCenterAcrossSelection = ProRock.Calcite.Aspects.haCenterAcrossSelection;
-  haDistributed = ProRock.Calcite.Aspects.haDistributed;
-  vaTop = ProRock.Calcite.Aspects.vaTop;
-  vaCenter = ProRock.Calcite.Aspects.vaCenter;
-  vaBottom = ProRock.Calcite.Aspects.vaBottom;
-  vaJustify = ProRock.Calcite.Aspects.vaJustify;
-  vaDistributed = ProRock.Calcite.Aspects.vaDistributed;
-  beLeft = ProRock.Calcite.Aspects.beLeft;
-  beTop = ProRock.Calcite.Aspects.beTop;
-  beBottom = ProRock.Calcite.Aspects.beBottom;
-  beRight = ProRock.Calcite.Aspects.beRight;
-  beInsideVertical = ProRock.Calcite.Aspects.beInsideVertical;
-  beInsideHorizontal = ProRock.Calcite.Aspects.beInsideHorizontal;
-  lsNone = ProRock.Calcite.Aspects.lsNone;
-  lsContinuous = ProRock.Calcite.Aspects.lsContinuous;
-  lsDash = ProRock.Calcite.Aspects.lsDash;
-  lsDot = ProRock.Calcite.Aspects.lsDot;
-  lsDashDot = ProRock.Calcite.Aspects.lsDashDot;
-  lsDashDotDot = ProRock.Calcite.Aspects.lsDashDotDot;
-  lsDouble = ProRock.Calcite.Aspects.lsDouble;
-  lsSlantDashDot = ProRock.Calcite.Aspects.lsSlantDashDot;
-  bwHairline = ProRock.Calcite.Aspects.bwHairline;
-  bwThin = ProRock.Calcite.Aspects.bwThin;
-  bwMedium = ProRock.Calcite.Aspects.bwMedium;
-  bwThick = ProRock.Calcite.Aspects.bwThick;
-  cvEmpty = ProRock.Calcite.Aspects.cvEmpty;
-  cvNumber = ProRock.Calcite.Aspects.cvNumber;
-  cvDate = ProRock.Calcite.Aspects.cvDate;
-  cvText = ProRock.Calcite.Aspects.cvText;
-  cvBoolean = ProRock.Calcite.Aspects.cvBoolean;
-  cvError = ProRock.Calcite.Aspects.cvError;
-  svVisible = ProRock.Calcite.Aspects.svVisible;
-  svHidden = ProRock.Calcite.Aspects.svHidden;
-  svVeryHidden = ProRock.Calcite.Aspects.svVeryHidden;
-  ttNone = ProRock.Calcite.Aspects.ttNone;
-  ttSum = ProRock.Calcite.Aspects.ttSum;
-  ttAverage = ProRock.Calcite.Aspects.ttAverage;
-  ttCount = ProRock.Calcite.Aspects.ttCount;
-  ttCountNumbers = ProRock.Calcite.Aspects.ttCountNumbers;
-  ttMax = ProRock.Calcite.Aspects.ttMax;
-  ttMin = ProRock.Calcite.Aspects.ttMin;
-  ttStdDev = ProRock.Calcite.Aspects.ttStdDev;
-  ttVar = ProRock.Calcite.Aspects.ttVar;
-  ttCustom = ProRock.Calcite.Aspects.ttCustom;
-  soAscending = ProRock.Calcite.Aspects.soAscending;
-  soDescending = ProRock.Calcite.Aspects.soDescending;
-  ueKeep = ProRock.Calcite.Aspects.ueKeep;
-  ueDrop = ProRock.Calcite.Aspects.ueDrop;
+  {$REGION 'ProRock.Calcite.Types values aliases'}
+  ulNone = ProRock.Calcite.Types.ulNone;
+  ulSingle = ProRock.Calcite.Types.ulSingle;
+  ulDouble = ProRock.Calcite.Types.ulDouble;
+  ulSingleAccounting = ProRock.Calcite.Types.ulSingleAccounting;
+  ulDoubleAccounting = ProRock.Calcite.Types.ulDoubleAccounting;
+  haGeneral = ProRock.Calcite.Types.haGeneral;
+  haLeft = ProRock.Calcite.Types.haLeft;
+  haCenter = ProRock.Calcite.Types.haCenter;
+  haRight = ProRock.Calcite.Types.haRight;
+  haFill = ProRock.Calcite.Types.haFill;
+  haJustify = ProRock.Calcite.Types.haJustify;
+  haCenterAcrossSelection = ProRock.Calcite.Types.haCenterAcrossSelection;
+  haDistributed = ProRock.Calcite.Types.haDistributed;
+  vaTop = ProRock.Calcite.Types.vaTop;
+  vaCenter = ProRock.Calcite.Types.vaCenter;
+  vaBottom = ProRock.Calcite.Types.vaBottom;
+  vaJustify = ProRock.Calcite.Types.vaJustify;
+  vaDistributed = ProRock.Calcite.Types.vaDistributed;
+  beLeft = ProRock.Calcite.Types.beLeft;
+  beTop = ProRock.Calcite.Types.beTop;
+  beBottom = ProRock.Calcite.Types.beBottom;
+  beRight = ProRock.Calcite.Types.beRight;
+  beInsideVertical = ProRock.Calcite.Types.beInsideVertical;
+  beInsideHorizontal = ProRock.Calcite.Types.beInsideHorizontal;
+  lsNone = ProRock.Calcite.Types.lsNone;
+  lsContinuous = ProRock.Calcite.Types.lsContinuous;
+  lsDash = ProRock.Calcite.Types.lsDash;
+  lsDot = ProRock.Calcite.Types.lsDot;
+  lsDashDot = ProRock.Calcite.Types.lsDashDot;
+  lsDashDotDot = ProRock.Calcite.Types.lsDashDotDot;
+  lsDouble = ProRock.Calcite.Types.lsDouble;
+  lsSlantDashDot = ProRock.Calcite.Types.lsSlantDashDot;
+  bwHairline = ProRock.Calcite.Types.bwHairline;
+  bwThin = ProRock.Calcite.Types.bwThin;
+  bwMedium = ProRock.Calcite.Types.bwMedium;
+  bwThick = ProRock.Calcite.Types.bwThick;
+  cvEmpty = ProRock.Calcite.Types.cvEmpty;
+  cvNumber = ProRock.Calcite.Types.cvNumber;
+  cvDate = ProRock.Calcite.Types.cvDate;
+  cvText = ProRock.Calcite.Types.cvText;
+  cvBoolean = ProRock.Calcite.Types.cvBoolean;
+  cvError = ProRock.Calcite.Types.cvError;
+  svVisible = ProRock.Calcite.Types.svVisible;
+  svHidden = ProRock.Calcite.Types.svHidden;
+  svVeryHidden = ProRock.Calcite.Types.svVeryHidden;
+  ttNone = ProRock.Calcite.Types.ttNone;
+  ttSum = ProRock.Calcite.Types.ttSum;
+  ttAverage = ProRock.Calcite.Types.ttAverage;
+  ttCount = ProRock.Calcite.Types.ttCount;
+  ttCountNumbers = ProRock.Calcite.Types.ttCountNumbers;
+  ttMax = ProRock.Calcite.Types.ttMax;
+  ttMin = ProRock.Calcite.Types.ttMin;
+  ttStdDev = ProRock.Calcite.Types.ttStdDev;
+  ttVar = ProRock.Calcite.Types.ttVar;
+  ttCustom = ProRock.Calcite.Types.ttCustom;
+  soAscending = ProRock.Calcite.Types.soAscending;
+  soDescending = ProRock.Calcite.Types.soDescending;
+  ueKeep = ProRock.Calcite.Types.ueKeep;
+  ueDrop = ProRock.Calcite.Types.ueDrop;
   {$ENDREGION}
 
 type
@@ -97,23 +97,23 @@ type
   TWorkbook = class;
   TWorksheet = class;
 
-  {$REGION 'ProRock.Calcite.Aspects types aliases'}
+  {$REGION 'ProRock.Calcite.Types types aliases'}
   // a date is a number in a date format, as in Excel
-  TCellValueType = ProRock.Calcite.Aspects.TCellValueType;
+  TCellValueType = ProRock.Calcite.Types.TCellValueType;
   // Excel's XlSheetVisibility: svVeryHidden is shown again only from code
-  TSheetVisibility = ProRock.Calcite.Aspects.TSheetVisibility;
-  TTableTotal = ProRock.Calcite.Aspects.TTableTotal;
-  TSortOrder = ProRock.Calcite.Aspects.TSortOrder;
+  TSheetVisibility = ProRock.Calcite.Types.TSheetVisibility;
+  TTableTotal = ProRock.Calcite.Types.TTableTotal;
+  TSortOrder = ProRock.Calcite.Types.TSortOrder;
   // an extension (extLst) Insert and Delete do not know on the sheet they change: kept as read, or dropped
-  TUnknownExtensions = ProRock.Calcite.Aspects.TUnknownExtensions;
+  TUnknownExtensions = ProRock.Calcite.Types.TUnknownExtensions;
   // Excel's names: XlUnderlineStyle, XlHAlign, XlVAlign, XlBordersIndex, XlLineStyle, XlBorderWeight
-  TUnderline = ProRock.Calcite.Aspects.TUnderline;
-  THAlign = ProRock.Calcite.Aspects.THAlign;
-  TVAlign = ProRock.Calcite.Aspects.TVAlign;
-  TBorderEdge = ProRock.Calcite.Aspects.TBorderEdge;
-  TBorderEdges = ProRock.Calcite.Aspects.TBorderEdges;
-  TLineStyle = ProRock.Calcite.Aspects.TLineStyle;
-  TBorderWeight = ProRock.Calcite.Aspects.TBorderWeight;
+  TUnderline = ProRock.Calcite.Types.TUnderline;
+  THAlign = ProRock.Calcite.Types.THAlign;
+  TVAlign = ProRock.Calcite.Types.TVAlign;
+  TBorderEdge = ProRock.Calcite.Types.TBorderEdge;
+  TBorderEdges = ProRock.Calcite.Types.TBorderEdges;
+  TLineStyle = ProRock.Calcite.Types.TLineStyle;
+  TBorderWeight = ProRock.Calcite.Types.TBorderWeight;
   {$ENDREGION}
 
   // Excel's Range.Font: read from the first cell, written to every cell
@@ -884,7 +884,7 @@ type
 implementation
 
 uses System.Math, System.Variants, System.DateUtils, System.TypInfo, System.Character, System.Generics.Defaults, System.Zip,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Formats, ProRock.Calcite.Xlsx.Run,
+  ProRock.Calcite.Formulas, ProRock.Calcite.NumberFormats, ProRock.Calcite.Xlsx.Run,
   ProRock.Calcite.Xlsx.Tables;
 
 const

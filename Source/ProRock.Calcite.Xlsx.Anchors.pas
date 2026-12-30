@@ -98,7 +98,7 @@ procedure SettleVml(aBook: TXlsxBook; aStore: TXlsxSheet);
 implementation
 
 uses System.SysUtils, System.StrUtils, System.Math, System.TypInfo, System.Generics.Defaults, ProRock.Calcite.Utility, ProRock.Office.Ooxml,
-  ProRock.Calcite.Aspects, ProRock.Xmlite.Schema.Ooxml.SimpleTypes;
+  ProRock.Calcite.Types, ProRock.Xmlite.Schema.Ooxml.SimpleTypes;
 
 // a DrawingML coordinate (ST_Coordinate) in EMUs: a number of them, or a measure with its unit (2.5cm, 1in, 12pt)
 function CoordinateEmus(const aText: string; out aEmus: Int64): boolean;

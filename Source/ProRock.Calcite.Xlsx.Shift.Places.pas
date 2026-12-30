@@ -1,10 +1,10 @@
-﻿unit ProRock.Calcite.Xlsx.Places;
+﻿unit ProRock.Calcite.Xlsx.Shift.Places;
 
 { INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 
-uses System.Generics.Collections, ProRock.Xmlite, ProRock.Calcite.Places, ProRock.Calcite.Xlsx,
+uses System.Generics.Collections, ProRock.Xmlite, ProRock.Calcite.Shift.Places, ProRock.Calcite.Xlsx,
   ProRock.Calcite.Xlsx.Sheet;
 
 type

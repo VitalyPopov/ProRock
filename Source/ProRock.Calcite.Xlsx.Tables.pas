@@ -4,8 +4,8 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
-  ProRock.Calcite.Xlsx.Places, ProRock.Calcite.Xlsx.Objects, ProRock.Calcite.Xlsx.Run;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Types, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
+  ProRock.Calcite.Xlsx.Shift.Places, ProRock.Calcite.Xlsx.Objects, ProRock.Calcite.Xlsx.Run;
 
 type
   // a sort's key: the table's column from 0
@@ -63,7 +63,7 @@ implementation
 
 uses System.SysUtils, System.RegularExpressions, System.Character, System.Math, System.Generics.Collections,
   System.Generics.Defaults, ProRock.Xmlite, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Formats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows,
+  ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.NumberFormats, ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows,
   ProRock.Calcite.Xlsx.TableStyles;
 
 const

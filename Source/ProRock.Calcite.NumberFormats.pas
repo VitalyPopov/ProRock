@@ -1,4 +1,4 @@
-﻿unit ProRock.Calcite.Formats;
+﻿unit ProRock.Calcite.NumberFormats;
 
 { INTERNAL: use ProRock.Calcite; this unit may change in any release }
 

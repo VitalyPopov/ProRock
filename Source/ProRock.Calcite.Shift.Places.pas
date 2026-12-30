@@ -1,10 +1,10 @@
-﻿unit ProRock.Calcite.Places;
+﻿unit ProRock.Calcite.Shift.Places;
 
 { INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 
-uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas;
+uses System.Generics.Collections, ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Formulas;
 
 type
   // one address of a feature through one change: where it stood, where it stands

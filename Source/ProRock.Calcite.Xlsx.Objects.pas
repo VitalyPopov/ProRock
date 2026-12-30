@@ -4,8 +4,8 @@
 
 interface
 
-uses ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Formulas, ProRock.Calcite.Places, ProRock.Calcite.Xlsx,
-  ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Places;
+uses ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Formulas, ProRock.Calcite.Shift.Places, ProRock.Calcite.Xlsx,
+  ProRock.Calcite.Xlsx.Sheet, ProRock.Calcite.Xlsx.Shift.Places;
 
 type
   // a worksheet's element or a relationship's type as the run knows it: moved, refused with Why, or neither: nothing to move there
@@ -52,7 +52,7 @@ implementation
 
 uses System.SysUtils, System.Classes, System.Generics.Collections, System.StrUtils, System.Math,
   System.Generics.Defaults, System.RegularExpressions, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared,
+  ProRock.Xmlite.Schema.Ooxml.DmlChart, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.SharedFormulas,
   ProRock.Calcite.Xlsx.Drawings;
 
 type

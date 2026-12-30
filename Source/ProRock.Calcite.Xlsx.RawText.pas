@@ -1,10 +1,10 @@
-﻿unit ProRock.Calcite.Xlsx.Peek;
+﻿unit ProRock.Calcite.Xlsx.RawText;
 
 { INTERNAL: use ProRock.Calcite; this unit may change in any release }
 
 interface
 
-uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Bands;
+uses System.SysUtils, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Utility, ProRock.Calcite.Shift;
 
 type
   // pkUnknown: what is not looked into - the row's objects answer

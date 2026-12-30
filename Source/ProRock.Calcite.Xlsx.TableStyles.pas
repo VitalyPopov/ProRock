@@ -4,7 +4,7 @@
 
 interface
 
-uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Bands;
+uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Calcite.Shift;
 
 type
   TTableStylePart = sttstWholeTable..sttstLastTotalCell;

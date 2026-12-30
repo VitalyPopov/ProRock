@@ -5,8 +5,8 @@
 interface
 
 uses System.SysUtils, System.Generics.Collections, ProRock.Xmlite, ProRock.Office.Ooxml, ProRock.Xmlite.Schema.Ooxml.Sml,
-  ProRock.Calcite.Utility, ProRock.Calcite.Bands, ProRock.Calcite.Aspects, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Peek,
-  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.Shared;
+  ProRock.Calcite.Utility, ProRock.Calcite.Shift, ProRock.Calcite.Types, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.RawText,
+  ProRock.Calcite.Formulas, ProRock.Calcite.Xlsx.Rows, ProRock.Calcite.Xlsx.SharedFormulas;
 
 type
   // the areas Excel writes only by their own rules; akSpill: a dynamic array's, akTableRow: a table's header and totals rows

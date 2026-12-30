@@ -5,8 +5,8 @@
 interface
 
 uses System.Generics.Collections, ProRock.Xmlite, ProRock.Xmlite.Schema.Ooxml.Sml, ProRock.Xmlite.Schema.Ooxml.DmlSheet,
-  ProRock.Xmlite.Schema.Ooxml.Vml, ProRock.Calcite.Utility, ProRock.Calcite.Places, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
-  ProRock.Calcite.Xlsx.Places, ProRock.Calcite.Xlsx.Anchors;
+  ProRock.Xmlite.Schema.Ooxml.Vml, ProRock.Calcite.Utility, ProRock.Calcite.Shift.Places, ProRock.Calcite.Xlsx, ProRock.Calcite.Xlsx.Sheet,
+  ProRock.Calcite.Xlsx.Shift.Places, ProRock.Calcite.Xlsx.Anchors;
 
 type
   // the drawings' objects (xdr:twoCellAnchor, xdr:oneCellAnchor), each by its anchor's kind; the cells its shapes show, on every sheet
@@ -106,7 +106,7 @@ type
 implementation
 
 uses System.SysUtils, System.StrUtils, System.Math, System.Generics.Defaults, ProRock.Office.Ooxml,
-  ProRock.Xmlite.Schema.Ooxml.DmlMain, ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Bands;
+  ProRock.Xmlite.Schema.Ooxml.DmlMain, ProRock.Xmlite.Schema.Ooxml.VmlExcel, ProRock.Calcite.Shift;
 
 // a VML note's cells: from its own one to its box's last row and column; False for a shape that is no note
 function NoteCells(aItem: TBasite; out aCells: TArea): boolean;
