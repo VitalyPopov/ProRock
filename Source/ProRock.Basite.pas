@@ -615,9 +615,10 @@ type
     fClassItself: TClass;
     fCreateMethod: TRttiMethod;
 
-    procedure SaveMetaClass(aClass: TClass; aMeta: TMetaClass); inline;
+    procedure SaveMetaClass;
   public
     constructor Create(aClass: TClass); reintroduce; virtual;
+    destructor Destroy; override;
 
     property ClassItself: TClass read fClassItself;
     property CreateMethod: TRttiMethod read fCreateMethod;
@@ -676,6 +677,10 @@ type
 
   TMetaBank = class sealed
   private
+    // the metadata being built, in Items but not in its classes' slots: whole only when the outermost build ends
+    fUnfinished: TList<TMetaClass>;
+    fBuilds: integer; // builds within builds
+
     class var fRttiContext: TRttiContext;
 
     class constructor Create;
@@ -683,6 +688,11 @@ type
 
     class procedure CreateExtensions(aMeta: TMeta); overload;
     class procedure CreateExtensions(aProperty: TProperty); overload;
+
+    // under the lock, around one build
+    procedure BeginBuild;
+    procedure EndBuild;
+    procedure BuildRaised;
   protected
     class var Instance: TMetaBank;
   public
@@ -2916,24 +2926,34 @@ begin
   inherited Create(TMetaBank.RttiContext.GetType(fClassItself));
   fCreateMethod := RttiType.GetMethod('Create');
 
-  SaveMetaClass(aClass, Self);
+  // found there by a class that names itself
+  TMetaBank.Instance.Items.Add(aClass.ClassInfo, Self);
+  TMetaBank.Instance.fUnfinished.Add(Self);
 end;
 
-// the meta is cached in the class's VMT slot (vmtAutoTable); a VMT that cannot be made writable: TMetaBank finds it, only slower
-procedure TMetaClass.SaveMetaClass(aClass: TClass; aMeta: TMetaClass);
+destructor TMetaClass.Destroy;
 begin
-  var slot: PNativeUInt := PNativeUInt(NativeInt(aClass) + vmtAutoTable);
+  // its constructor raised: Items would free it again
+  if TMetaBank.Instance.fUnfinished.Remove(Self) >= 0 then
+    TMetaBank.Instance.Items.ExtractPair(fClassItself.ClassInfo);
+  inherited;
+end;
+
+// TRAP: other threads read the slot (vmtAutoTable) without the lock: whole metadata only, an atomic write; not writable: only slower
+procedure TMetaClass.SaveMetaClass;
+begin
+  var slot: PPointer := PPointer(NativeInt(fClassItself) + vmtAutoTable);
 
   {$IFDEF MSWINDOWS}
   var oldProtect: DWORD;
-  if not VirtualProtect(slot, SizeOf(NativeUInt), PAGE_EXECUTE_READWRITE, oldProtect) then
+  if not VirtualProtect(slot, SizeOf(Pointer), PAGE_EXECUTE_READWRITE, oldProtect) then
     Exit;
 
   try
-    slot^ := NativeUInt(aMeta); // Store meta pointer atomically
+    AtomicExchange(slot^, Pointer(Self));
   finally
     var dummy: DWORD;
-    VirtualProtect(slot, SizeOf(NativeUInt), oldProtect, dummy);
+    VirtualProtect(slot, SizeOf(Pointer), oldProtect, dummy);
   end;
   {$ENDIF}
   {$IFDEF POSIX}
@@ -2943,7 +2963,7 @@ begin
   if mprotect(page, NativeUInt(slot) - NativeUInt(page) + SizeOf(NativeUInt), PROT_READ or PROT_WRITE) <> 0 then
     Exit;
 
-  slot^ := NativeUInt(aMeta); // Store meta pointer atomically
+  AtomicExchange(slot^, Pointer(Self));
   {$ENDIF}
 end;
 
@@ -3330,6 +3350,34 @@ begin
   Locker := TCriticalSection.Create;
   Items := TObjectDictionary<Pointer, TMeta>.Create([doOwnsValues]);
   Extensions := TObjectList<TMetaBankExtension>.Create;
+  fUnfinished := TList<TMetaClass>.Create;
+end;
+
+procedure TMetaBank.BeginBuild;
+begin
+  Inc(fBuilds);
+end;
+
+procedure TMetaBank.EndBuild;
+begin
+  Dec(fBuilds);
+  if fBuilds > 0 then
+    Exit;
+  for var meta: TMetaClass in fUnfinished do
+    meta.SaveMetaClass;
+  fUnfinished.Clear;
+end;
+
+// all that was built together goes: each may name the one that raised
+procedure TMetaBank.BuildRaised;
+begin
+  Dec(fBuilds);
+  if fBuilds > 0 then
+    Exit;
+  var unfinished: TArray<TMetaClass> := fUnfinished.ToArray;
+  fUnfinished.Clear;
+  for var meta: TMetaClass in unfinished do
+    Items.Remove(meta.ClassItself.ClassInfo);
 end;
 
 class procedure TMetaBank.CreateExtensions(aMeta: TMeta);
@@ -3371,6 +3419,7 @@ begin
   Locker.Free;
   Extensions.Free;
   Items.Free;
+  fUnfinished.Free;
   inherited;
 end;
 
@@ -3387,9 +3436,15 @@ begin
   try
     if not Instance.Items.TryGetValue(aClass.ClassInfo, meta) or (meta.ClassType <> TMetaBasite) then
     begin
-      metaClass := TMetaBasite.Create(aClass);
-      Instance.Items.AddOrSetValue(aClass.ClassInfo, metaClass);
-      CreateExtensions(metaClass);
+      Instance.BeginBuild;
+      try
+        metaClass := TMetaBasite.Create(aClass);
+        CreateExtensions(metaClass);
+      except
+        Instance.BuildRaised;
+        raise;
+      end;
+      Instance.EndBuild;
     end;
   finally
     Instance.Locker.Leave;
@@ -3439,12 +3494,17 @@ begin
       if not rttiItemType.Handle.TypeData.ClassType.InheritsFrom(TBasite) then // that BasiteList contains non-TBasite items
         Exit;
 
-      Result := TMetaBasiteList.Create(aListClass);
-      // self-nested lists: the TMetaBasiteList is stored in vmtAutoTable first, only then the item meta is read/initialized
-      Result.fItemMeta := TBasiteClass(rttiItemType.Handle.TypeData.ClassType).Meta;
-
-      Instance.Items.AddOrSetValue(aListClass.ClassInfo, metaClass);
-      CreateExtensions(metaClass);
+      Instance.BeginBuild;
+      try
+        Result := TMetaBasiteList.Create(aListClass);
+        // self-nested lists: the TMetaBasiteList is in Items first, only then the item meta is read/initialized
+        Result.fItemMeta := TBasiteClass(rttiItemType.Handle.TypeData.ClassType).Meta;
+        CreateExtensions(metaClass);
+      except
+        Instance.BuildRaised;
+        raise;
+      end;
+      Instance.EndBuild;
     end;
   finally
     Instance.Locker.Leave;
